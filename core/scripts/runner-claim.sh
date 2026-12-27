@@ -23,10 +23,10 @@
 #               holds no runner-token for. Mutates nothing.
 #
 # ════════════════════════════════════════════════════════════════════════════
-# BACKEND-POLYMORPHIC — no feature flag. The daemon endpoint (_runner_preamble in
-# mind_api/src/endpoints/admin.py) returns {ok:true, noop:true} for any
-# non-own-cloud backend, so this wrapper ALWAYS calls the daemon and the daemon
-# decides: real DDB CAS under STORAGE_BACKEND=own-cloud, a clean no-op otherwise.
+# BACKEND-POLYMORPHIC — no feature flag. This wrapper ALWAYS calls the daemon and
+# the daemon decides (_runner_preamble in mind_api/src/endpoints/admin.py): a real
+# DDB CAS under STORAGE_BACKEND=own-cloud, a CAS on a git ref otherwise
+# (git_ref_claim.py), and {ok:true, noop:true} only where there is no git remote.
 # There is no OWNERSHIP_MODE switch (removed 2026-07-02, ) — single-
 # runner enforcement is unconditional, derived from STORAGE_BACKEND alone.
 # ════════════════════════════════════════════════════════════════════════════
@@ -38,7 +38,7 @@
 #   UUID4 at agents/<agent>/session/runner-token.
 #
 # Exit codes:
-#   0  — op succeeded, OR daemon no-op (non-own-cloud backend — nothing to claim).
+#   0  — op succeeded, OR daemon no-op (a local backend without a git remote).
 #        NOT SO FOR `status`: see below. The no-op -> 0 mapping is correct for the
 #        three MUTATING ops (there is nothing to mutate, so "done" is honest) and
 #        WRONG for the one ASSERTING op (there is nothing to read, so "a live

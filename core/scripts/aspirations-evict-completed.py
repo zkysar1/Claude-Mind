@@ -221,7 +221,7 @@ def _eligible(goal: dict, cutoff: datetime, keep=frozenset()) -> bool:
 
 
 # Sequence-space goal ids: g-NNN-NN..NNNN with an optional concurrent-mint /
-# decompose suffix letter (see coordination_merge._union_goals re-key grammar).
+# decompose suffix letter (coordination_merge._merge_goals names the shapes).
 # Widths are fully open-ended per guard-1161: a bounded form (\d{3}, \d{2,4})
 # silently drops both legacy low-end ids and any aspiration that outgrows the
 # ceiling. This pattern held `\d{3}-\d{2,4}` until , which left

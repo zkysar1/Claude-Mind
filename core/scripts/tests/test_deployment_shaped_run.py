@@ -545,6 +545,88 @@ def test_parse_invisible_reads_the_runner_verdicts():
                                          "test_d.sh": "PASS", "test_e.sh": "RED", "test_f.sh": "SKIP"}
 
 
+def test_parse_skip_reasons_reads_python_and_shell_skip_lines():
+    text = ("SKIP test_a.py — SKIP: needs a reachable daemon\n"
+            "SKIP test_b.sh (shell) — SKIP: needs a resident agent; the other 4 assertions passed\n"
+            "PASS test_c.py\n")
+    assert dsr.parse_skip_reasons(text) == {
+        "test_a.py": "SKIP: needs a reachable daemon",
+        "test_b.sh": "SKIP: needs a resident agent; the other 4 assertions passed"}
+
+
+def test_summarize_names_the_file_of_a_module_that_skips_or_breaks_at_import(tmp_path):
+    """A module that skips or errors at import is one junit testcase with an EMPTY classname. Read from a real
+    pytest run, because the shape is pytest's: a row filed under no name is re-run as a script and reads red."""
+    tests = tmp_path / "core" / "scripts" / "tests"
+    tests.mkdir(parents=True)
+    (tests / "test_needs_a_lib.py").write_text(
+        'import pytest\npytest.importorskip("no_such_module_zz")\n\ndef test_x():\n    pass\n', encoding="utf-8")
+    (tests / "test_broken_at_import.py").write_text(
+        "import no_such_module_zz\n\ndef test_x():\n    pass\n", encoding="utf-8")
+    xml = tmp_path / "r.xml"
+    subprocess.run([sys.executable, "-m", "pytest", "-p", "no:cacheprovider", "--no-header", "-q",
+                    "--continue-on-collection-errors", "--junitxml=%s" % xml, "core/scripts/tests"],
+                   cwd=tmp_path, capture_output=True, text=True)
+    res = dsr.summarize(xml)
+    assert res["files"] == {"test_needs_a_lib.py": {"tests": 1, "red": 0, "skipped": 1},
+                            "test_broken_at_import.py": {"tests": 1, "red": 1, "skipped": 0}}
+    reasons = res["skips"]["test_needs_a_lib.py"]
+    assert list(reasons.values()) == [1] and "no_such_module_zz" in next(iter(reasons)), reasons
+
+
+def test_the_marks_plugin_skips_a_marked_test_with_its_reason(tmp_path):
+    (tmp_path / (dsr.MARKS_PLUGIN + ".py")).write_text(dsr.marks_source(), encoding="utf-8")
+    (tmp_path / "test_marked.py").write_text(
+        "import pytest\n\n\n"  # apart: straight after a written \n the decorator reads as an email address to the seed's scan
+        "@pytest.mark.daemon_integration\ndef test_marked():\n    raise AssertionError\n"
+        "\n\ndef test_control():\n    raise AssertionError\n", encoding="utf-8")
+    xml = tmp_path / "r.xml"
+    subprocess.run([sys.executable, "-m", "pytest", "-p", "no:cacheprovider", "-p", dsr.MARKS_PLUGIN,
+                    "--no-header", "-q", "--junitxml=%s" % xml, "test_marked.py"],
+                   cwd=tmp_path, env=dict(os.environ, PYTHONPATH=str(tmp_path)), capture_output=True, text=True)
+    res = dsr.summarize(xml)
+    assert res["files"] == {"test_marked.py": {"tests": 2, "red": 1, "skipped": 1}}
+    assert res["skips"]["test_marked.py"] == {
+        "daemon_integration: %s" % dsr.SHAPE_SKIPPED_MARKS["daemon_integration"]: 1}
+
+
+def test_the_marks_the_shape_skips_are_the_ones_the_suite_runner_leaves_out(tmp_path):
+    """On a reshaped tree run-full-suite.py's own two decisions say a one-agent, non-frontier downstream, and its
+    default marker filter leaves daemon_integration out."""
+    path = SCRIPT.with_name("run-full-suite.py")
+    spec = importlib.util.spec_from_file_location("run_full_suite_for_marks", path)
+    suite = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(suite)
+    wt = tmp_path / "wt"
+    strategy = _dev_tree(wt)
+    dsr.reshape(wt, tmp_path / "skel", strategy)
+    names, why = suite._populated_agents(wt / "agents")
+    assert names is not None and len(names) < 2, (names, why)
+    role, why = suite._frontier_world_role(tmp_path / "skel" / "world")
+    assert role not in (None, "frontier"), (role, why)
+    assert 'marker_terms.append("not daemon_integration")' in path.read_text(encoding="utf-8")
+    assert set(dsr.SHAPE_SKIPPED_MARKS) == {"daemon_integration", "fleet_layout", "frontier_world"}
+
+
+def test_a_named_file_the_ref_lacks_is_missing_not_a_run_of_everything(tmp_path):
+    (tmp_path / "core").mkdir()
+    (tmp_path / "core" / "test_here.py").write_text("def test_x():\n    pass\n", encoding="utf-8")
+    args, missing = dsr.pytest_args(tmp_path, ["core/test_here.py", "core/test_gone.py", "core/test_gone.sh"])
+    assert args == ["core/test_here.py"] and missing == ["core/test_gone.py", "core/test_gone.sh"]
+    assert dsr.pytest_args(tmp_path, ["core/test_gone.py"]) == ([], ["core/test_gone.py"])
+    # only options left: bare pytest would collect every test path
+    assert dsr.pytest_args(tmp_path, ["core/test_gone.py", "-k", "x"]) == ([], ["core/test_gone.py"])
+    assert dsr.pytest_args(tmp_path, ["core/test_here.py::test_x"]) == (["core/test_here.py::test_x"], [])
+
+
+def test_only_a_file_pytest_collects_nothing_from_is_run_as_a_script(tmp_path):
+    (tmp_path / "test_main_style.py").write_text("def main():\n    return 0\n", encoding="utf-8")
+    (tmp_path / "test_pytest_style.py").write_text("def test_x():\n    pass\n", encoding="utf-8")
+    scripts, unmeasured = dsr.route_unentered(
+        tmp_path, ["test_main_style.py", "test_pytest_style.py", "test_shell.sh"])
+    assert scripts == ["test_main_style.py", "test_shell.sh"] and unmeasured == ["test_pytest_style.py"]
+
+
 def test_probes_are_green_in_a_dev_tree(tmp_path):
     _dev_tree(tmp_path / "dev")
     assert _probe_verdicts(tmp_path / "dev") == {f: "green" for f in dsr.FACTORS}

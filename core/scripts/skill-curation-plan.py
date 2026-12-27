@@ -3,6 +3,7 @@
 
     bash core/scripts/skill-curation-plan.sh --aspiration <asp>          # print the plan
     bash core/scripts/skill-curation-plan.sh --aspiration <asp> --file   # file the goals too
+    bash core/scripts/skill-curation-plan.sh ... --quality-bar           # then the quality bar
     (tests: --underperforming-json F --thresholds-json F --goals-json F --skill-goals-json F)
 
 Step 9.5 had the model read quality_thresholds from skill-gaps.yaml, run
@@ -30,6 +31,36 @@ Every line starts `SKILL CURATION:` (or `SKILL ALERT:` for BASE), the journal
 words verification looks for. --file sends each RETIRE / IMPROVE goal as stdin
 JSON to `aspirations-add-goal.sh --source <store> <asp>` (<store> from
 _escalation_target.source_flag) and stops at the first failure.
+
+--quality-bar (opt-in; without it nothing below runs) then makes Step 9.5's
+quality-bar tightening: `skill-evaluate.sh report`; IF summary.avg_overall >
+0.80 AND summary.total_skills_evaluated >= 5, `meta-read.sh
+skill-quality-strategy.yaml --field review_threshold --json`; IF that is < 0.60,
+meta-guarded-set's guarded_set(skill-quality-strategy.yaml, review_threshold,
+0.60, "Average quality <avg> supports higher bar"), the function behind
+`meta-guarded-set.sh`, with its cooldown and dead-end guards. One more line,
+`SKILL CURATION: quality-bar: met|not met (<each value and comparison>)`, a met
+bar followed by the guarded write's own line. A read that fails or a value that
+is not a number prints `quality-bar: not evaluated (<reason>)` and writes
+nothing, never "not met": the model then runs the step by hand. The bar never
+changes the exit code, and it runs only after the plan printed nothing wrong.
+
+The guard's reason, moved here from the skill with the code that applies it:
+
+        # DEAD-END GUARD (, 2026-08-04). This write is a meta-strategy
+        # threshold change like any other, so it needs the SAME guard Step 0.7
+        # already applies to its own writes — it did not have one, and the value
+        # it hardcodes is a REGISTERED dead end. Measured this pass: de-004
+        # (skill-quality-strategy.yaml / review_threshold / 0.6) carries
+        # failure_pattern "Rolled back 2 times" and times_matched 5, while the
+        # live file sits at review_threshold 0.5 and avg_quality reads 0.9706 —
+        # so the unguarded branch fires EVERY evolve pass and had already made
+        # five attempts at a twice-reverted value. The guard is the fix; do NOT
+        # "fix" this by raising the literal, which only renames the dead end.
+        # It runs Step 0.7's guards itself (cooldown, then active AND reviewed dead
+        # ends), since Step 0.7 is SKIPPED whole when curriculum-contract-check.sh
+        # denies allow_meta_edits. Log its line as "SKILL CURATION: <line>"; a
+        # blocked-dead-end leaves the bar at {review_threshold}.
 
 Exit: 0 plan printed (and filed); 2 an input could not be read or a filing failed.
 """
@@ -176,6 +207,68 @@ def render(plan, filed):
     return "\n".join(out)
 
 
+QB_FILE, QB_FIELD, QB_VALUE = "skill-quality-strategy.yaml", "review_threshold", "0.60"
+QB_AVG_OVER, QB_MIN_SKILLS, QB_THRESHOLD_UNDER = 0.80, 5, 0.60
+
+
+def _number(v):
+    return isinstance(v, (int, float)) and not isinstance(v, bool)
+
+
+def quality_bar(read=None, setter=None):
+    """Step 9.5's quality-bar tightening. Returns {verdict, line, compared[, write]}.
+
+    read(wrapper, *args) -> stdout (raises ReadError); setter(file, dotpath, value, reason)
+    -> guarded_set's result. Both injectable; the defaults are the live wrappers and
+    meta-guarded-set.guarded_set. Nothing is written unless every read parsed and every
+    comparison holds.
+    """
+    read = read or sdp._run_wrapper
+    compared = {}
+
+    def out(verdict, why):
+        return {"verdict": verdict, "compared": compared,
+                "line": f"SKILL CURATION: quality-bar: {verdict} ({why})"}
+
+    try:
+        rep = sdp._json(read("skill-evaluate.sh", "report"), "skill-evaluate report")
+    except ReadError as exc:
+        return out("not evaluated", str(exc))
+    summ = rep.get("summary") if isinstance(rep, dict) else None
+    avg = summ.get("avg_overall") if isinstance(summ, dict) else None
+    n = summ.get("total_skills_evaluated") if isinstance(summ, dict) else None
+    if not _number(avg) or not isinstance(n, int) or isinstance(n, bool):
+        return out("not evaluated", "skill-evaluate report: summary.avg_overall or "
+                                    "summary.total_skills_evaluated missing or not a number")
+    compared.update(avg_overall=avg, total_skills_evaluated=n)
+    why = (f"avg_overall {avg} > {QB_AVG_OVER:.2f}: {'yes' if avg > QB_AVG_OVER else 'no'}; "
+           f"total_skills_evaluated {n} >= {QB_MIN_SKILLS}: {'yes' if n >= QB_MIN_SKILLS else 'no'}")
+    if not (avg > QB_AVG_OVER and n >= QB_MIN_SKILLS):
+        return out("not met", why)
+    try:
+        t = sdp._json(read("meta-read.sh", QB_FILE, "--field", QB_FIELD, "--json"), f"meta-read {QB_FIELD}")
+    except ReadError as exc:
+        return out("not evaluated", f"{why}; {exc}")
+    if not _number(t):
+        return out("not evaluated", f"{why}; {QB_FILE} {QB_FIELD} is not a number: {t!r}")
+    compared[QB_FIELD] = t
+    why += f"; {QB_FIELD} {t} < {QB_THRESHOLD_UNDER:.2f}: {'yes' if t < QB_THRESHOLD_UNDER else 'no'}"
+    if not t < QB_THRESHOLD_UNDER:
+        return out("not met", why)
+    mgs = _load("meta_guarded_set", "meta-guarded-set.py")
+    setter = setter or mgs.guarded_set
+    try:
+        res = setter(QB_FILE, QB_FIELD, QB_VALUE, f"Average quality {avg} supports higher bar")
+        said = mgs.line(res)
+    except Exception as exc:  # noqa: BLE001 -- the plan's exit code never depends on the bar
+        res = {"result": "raised", "error": type(exc).__name__}
+        said = f"guarded write raised {type(exc).__name__}; outcome unknown, read {QB_FILE} {QB_FIELD}"
+    r = out("met", why)
+    r["write"] = res
+    r["line"] += f": {said}"
+    return r
+
+
 def main(argv=None):
     import datetime
     ap = argparse.ArgumentParser(description="Plan (and optionally file) aspirations-evolve Step 9.5's "
@@ -183,6 +276,8 @@ def main(argv=None):
     ap.add_argument("--aspiration", help="the aspiration RETIRE/IMPROVE goals go into (required with --file)")
     ap.add_argument("--file", action="store_true")
     ap.add_argument("--json", action="store_true")
+    ap.add_argument("--quality-bar", action="store_true",
+                    help="after the plan, make the quality-bar tightening through meta-guarded-set's guards")
     ap.add_argument("--underperforming-json")
     ap.add_argument("--thresholds-json")
     ap.add_argument("--goals-json", help="goal rows with title/description/status, for the follow-up dedup")
@@ -207,8 +302,14 @@ def main(argv=None):
         except ReadError as exc:
             print(f"[skill-curation-plan] {exc}", file=sys.stderr)
             return 2
-    print(json.dumps({"plan": plan, "filed": filed}, indent=1, ensure_ascii=False) if a.json
-          else render(plan, filed))
+    qb = quality_bar() if a.quality_bar else None
+    if a.json:
+        doc = {"plan": plan, "filed": filed}
+        if qb is not None:
+            doc["quality_bar"] = qb
+        print(json.dumps(doc, indent=1, ensure_ascii=False))
+    else:
+        print(render(plan, filed) + (f"\n{qb['line']}" if qb else ""))
     return 0
 
 

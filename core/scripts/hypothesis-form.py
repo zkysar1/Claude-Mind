@@ -66,6 +66,7 @@ from __future__ import annotations
 import argparse
 import importlib.util
 import json
+import os
 import re
 import subprocess
 import sys
@@ -317,6 +318,14 @@ def build(formation, args, today, windows, agent_dir, pipeline=None):
         "resolves_no_earlier_than": rne, "resolves_by": rby,
         "origin_signal": args.origin,
     })
+    # An agent-queue filing must name its executor: with no intended_agent the daemon's
+    # capability router stamps a different agent by content, and the agent-queue routing
+    # gate refuses that row (agent_queue_routing_blocked), so the pipeline record lands
+    # and the resolve goal does not — exit 3 partial (measured on , two categories
+    # on 2026-12-21; same fix as cargo-cult-detector's add, which cites ).
+    # A caller-set value passes through goal_extra untouched (the router skips it).
+    if args.source == "agent" and "intended_agent" not in goal:
+        goal["intended_agent"] = os.environ.get("MIND_AGENT", "").strip() or "either"
     if args.blocked_by:
         goal["blocked_by"] = args.blocked_by
     claim_line = " ".join(rec["claim"].split())[:200]

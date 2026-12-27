@@ -107,9 +107,11 @@ chosen it, so the goal is a gap like the key and the phrase, with the goals to c
 left in it is refused by the shell as a whole: no aspire goes out and nothing is recorded.
 
 The refusals of `character-record.sh` had the same fault later in the act: they printed the kept aspire's record for the goal
-the Mind had named, right or not. There the words are known, so they are compared with the titles of the open goals. The goal that
-shares the most of them is named. When two share as many, or none shares any, the Mind chooses. It is a hint and never a write: the
-text says "if you sent it for that one".
+the Mind had named, right or not. There the words are known, so they are compared with the titles of the open goals. Where another
+goal shares the most of them, both are named, that one and the one the Mind named. Where several share as many, or none shares any,
+those are named. The goal in the command stays a gap in each case, because words alone can mislead: an aspire that lights the lamp
+to cheer up the gardener shares its words with "Write a poem about the lamp by the gate", and a ready command for that goal would
+have made the lamp's entry close the poem (g-374-18035).
 
 ## Why the ask lists the keys
 

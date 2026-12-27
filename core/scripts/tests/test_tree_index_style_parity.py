@@ -135,8 +135,13 @@ def index(tmp_path, monkeypatch):
 
 
 def _write_with_write_tree(index: Path, doc: dict) -> None:
-    tree_mod.write_tree(copy.deepcopy(doc))
-    assert index.is_file()
+    index.write_text("nodes: {}\n", encoding="utf-8")
+
+    def _all_of_it(tree):
+        tree.clear()
+        tree.update(copy.deepcopy(doc))
+
+    tree_mod.write_tree(_all_of_it)
 
 
 def _write_with_merge_dump(index: Path, doc: dict) -> None:

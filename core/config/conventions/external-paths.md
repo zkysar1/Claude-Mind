@@ -64,12 +64,12 @@ agent dirs at `PROJECT_ROOT/agents/` (`AGENTS_PARENT_DIR`); only the M4
 ```bash
 # Paths to external world and meta directories
 # Written by /start — edit manually to change locations
-WORLD_PATH=C:/Users/Shared/my-mind/world
-META_PATH=C:/Users/Shared/my-mind/meta
+WORLD_PATH="C:/Users/Shared/my-mind/world"
+META_PATH="C:/Users/Shared/my-mind/meta"
 ```
 
 - Location: inside each agent's directory (gitignored via `**/local-paths.conf`)
-- Format: shell-sourceable key=value (use forward slashes on all platforms)
+- Format: shell-sourceable key="value" (use forward slashes on all platforms, and the quotes: without them bash reads nothing from a path with a space)
 - Created by `/start` during first boot (Phase B)
 - Each agent can point to different world/meta locations
 

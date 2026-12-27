@@ -539,6 +539,39 @@ def _owner_wait_start(goal: Dict[str, Any], now: datetime) -> Optional[datetime]
     return _rl.when(goal.get("created_at"))
 
 
+def _already_landed(world_dir: Path, commits: Dict[str, str]) -> set:
+    """The shas of commits ({sha: the repo path the closing box recorded}) already on the branch they must reach,
+    read by the close gate's own three tests: an ancestor, the same content, or listed by a squash. A box whose
+    checkouts sit elsewhere finds the repo among its delivery repos by name. Anything this box cannot read stays
+    out, so the commit still counts: a missing or stale clone can only raise the reading (g-378-20109)."""
+    try:
+        from gates import uncommitted_work as gate
+    except ImportError as exc:
+        sys.stderr.write("risk-lines: could not import gates.uncommitted_work (%s): no commit reads as landed\n" % exc)
+        return set()
+    by_name = {p.name: p for p in gate._delivery_repo_roots(world_dir)}
+    here: Dict[Path, List[str]] = {}
+    for sha, repo in commits.items():
+        path = Path(repo) if repo and (Path(repo) / ".git").exists() else by_name.get(
+            repo.replace("\\", "/").rsplit("/", 1)[-1])
+        if path is not None:
+            here.setdefault(path, []).append(sha)
+    done: set = set()
+    for path, shas in here.items():
+        try:
+            ref = gate._repo_landing_ref(path, world_dir)
+            if ref is None:
+                continue
+            on = {s for s in shas if subprocess.run(["git", "-C", str(path), "merge-base", "--is-ancestor", s, ref],
+                                                    capture_output=True, timeout=15).returncode == 0}
+            on.update(gate._landed_by_content(path, ref, [s for s in shas if s not in on]))
+            on.update(gate._listed_in_landed_squash(path, ref, [s for s in shas if s not in on]))
+        except (OSError, subprocess.TimeoutExpired):
+            continue
+        done |= on
+    return done
+
+
 def cmd_measure(w: World, args) -> int:
     goals = w.shared_goals()
     if not goals:
@@ -548,16 +581,19 @@ def cmd_measure(w: World, args) -> int:
     if args.name == "oldest-unlanded-days":
         # Two records of finished work that has not landed. Commits whose goal closed while another goal still has to
         # land them (the close gate's audit rows), each counted from the first close that left it: handing it on does
-        # not make it younger. And the open findings of the stranded-commit sweep, from the day it filed each.
-        first, waiting = {}, set()
+        # not make it younger. A commit already on its branch is not waiting, however long its carrier stays open.
+        # And the open findings of the stranded-commit sweep, from the day it filed each.
+        first, waiting = {}, {}
         for r in _jsonl(w.dir / "uncommitted-work-overrides.jsonl"):
             own = r.get("own_commits") or {}
             if own.get("kind") != "carried-by":
                 continue
-            for sha in (str(c).rsplit(":", 1)[-1] for c in own.get("commits") or []):
+            for repo, _, sha in (str(c).rpartition(":") for c in own.get("commits") or []):
                 first.setdefault(sha, _rl.when(r.get("ts")))
                 if (goals.get(own.get("carrier")) or {}).get("status") in OPEN:
-                    waiting.add(sha)
+                    waiting[sha] = repo
+        for sha in _already_landed(w.dir, waiting):
+            del waiting[sha]
         found = [_rl.when(g.get("created_at")) for g in goals.values() if g.get("status") in OPEN
                  and str(g.get("origin_signal") or "").startswith(SWEEP_ORIGINS)]
         value = _days_since([first[sha] for sha in waiting] + found, w.now)

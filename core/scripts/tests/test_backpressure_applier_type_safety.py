@@ -137,7 +137,7 @@ def test_list_and_bool_rollbacks_are_json_encoded(monkeypatch):
     assert MY._coerce_set_value(args["modes"], False) == ["a", "b"]
     # str(True) is "True", which the parser keeps as a STRING.
     assert MY._coerce_set_value(args["enabled"], False) is True
-    assert result["rollbacks_applied"] == ["modes", "enabled"]
+    assert result["rollbacks_applied"] == ["enabled", "modes"]
 
 
 def test_scalar_rollbacks_keep_their_encoding_and_skip_the_readback(monkeypatch):
@@ -147,7 +147,7 @@ def test_scalar_rollbacks_keep_their_encoding_and_skip_the_readback(monkeypatch)
     args = {c[2]: c[3] for c in fake.named("meta-set.sh")}
     assert args == {"weights.priority": "0.3", "note": "2026-07-28"}
     assert fake.named("meta-read.sh") == []
-    assert result["rollbacks_applied"] == ["weights.priority", "note"]
+    assert result["rollbacks_applied"] == ["note", "weights.priority"]
 
 
 # ── (A) a null prior is zeroed only when the field is numeric ────────────────
@@ -187,7 +187,7 @@ def test_null_prior_on_string_and_bool_fields_is_skipped(monkeypatch):
                   _action(field="enabled", rollback_to="None", failed_value=True)])
     result = _run(monkeypatch, fake)
     assert fake.named("meta-set.sh") == []
-    assert [s["field"] for s in result["rollbacks_skipped"]] == ["roi_history_note", "enabled"]
+    assert [s["field"] for s in result["rollbacks_skipped"]] == ["enabled", "roi_history_note"]
     assert result["rollbacks_applied"] == []
 
 

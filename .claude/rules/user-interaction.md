@@ -1,5 +1,5 @@
 ---
-description: "Never invoke /start, /stop or /open-questions or write session-state files; answer the user first via /respond with retrieval, then resume."
+description: 'A person wrote? Use Bash: bash core/scripts/retrieve.sh --category "<topic>" --depth shallow, then answer them. Never run /start or /stop.'
 ---
 
 # User Interaction Protocol

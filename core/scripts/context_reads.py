@@ -870,9 +870,19 @@ def run_invalidate(scope: Scope, file_path: str, session_id=None,
     return PASS
 
 
-def run_check(scope: Scope, names: Sequence[str], session_id=None) -> Result:
-    """check: print convention file paths NOT yet in tracker."""
-    tracked = read_tracker(scope, session_id=session_id)
+def run_check(scope: Scope, names: Sequence[str], session_id=None, peek: bool = False) -> Result:
+    """check: print convention file paths NOT yet in tracker.
+
+    peek (loop-entry-gates.py --conventions, a call that must write nothing): the same
+    answer, but a tracker naming another session is treated as empty and left on disk
+    (peek_tracker), not deleted; the next Read's record deletes it, as it does today.
+    """
+    if peek:
+        stored_sid, tracked, _partial = peek_tracker(scope, session_id)
+        if session_id and stored_sid and session_id != stored_sid:
+            tracked = set()
+    else:
+        tracked = read_tracker(scope, session_id=session_id)
     out = []
     for name in names:
         # Framework conventions take priority — continue skips domain fallback.
@@ -1083,4 +1093,45 @@ def run_provenance_check(scope: Scope, query: str, session_id=None,
             lines.append(f"RETRIEVED\t{kind}\t{when}\t{value}\n")
         return (0, "".join(lines), "")
     return (0, "", "")
+
+
+def run_provenance_checks(scope: Scope, queries, session_id=None, quiet: bool = False,
+                          runner=run_provenance_check) -> Result:
+    """provenance-check with several queries: one verdict line each, in order (item 505).
+
+    One query is run_provenance_check itself, unchanged. With several, each line names
+    its query: `RETRIEVED this session: <q>` with the hit lines indented under it,
+    `NOT RETRIEVED this session: <q>`, or `unknown (<reason>): <q>` when the query could
+    not be checked (no manifest to read, a store that will not read, a runner that
+    raised or answered another exit). Exit 0 only when every query was retrieved, so a
+    miss or an unchecked query is never hidden behind the others. --quiet prints no
+    stdout; an unknown still goes to stderr, so a blind read is never silent.
+    """
+    queries = list(queries)
+    if len(queries) == 1:
+        return runner(scope, queries[0], session_id=session_id, quiet=quiet)
+    blind = None if tracker_path(scope, session_id) is not None else "no agent bound: no manifest to read"
+    out, err, all_retrieved = [], [], True
+    for raw in queries:
+        q = raw.strip()
+        reason = blind
+        if reason is None:
+            try:
+                rc, text, _e = runner(scope, raw, session_id=session_id, quiet=False)
+            except Exception as exc:  # any failure to check is unknown, never a negative
+                reason = f"{type(exc).__name__}: {exc}".replace("\n", " ").strip()
+            else:
+                if rc == 0:
+                    out.append(f"RETRIEVED this session: {q}\n")
+                    out.extend("  " + ln[len("RETRIEVED\t"):] + "\n"
+                               for ln in text.splitlines() if ln.startswith("RETRIEVED\t"))
+                    continue
+                if rc == 1:
+                    out.append(f"NOT RETRIEVED this session: {q}\n")
+                    all_retrieved = False
+                    continue
+                reason = f"exit {rc}"
+        all_retrieved = False
+        (err if quiet else out).append(f"unknown ({reason}): {q}\n")
+    return (0 if all_retrieved else 1, "" if quiet else "".join(out), "".join(err))
 

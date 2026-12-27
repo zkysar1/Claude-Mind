@@ -46,9 +46,13 @@ core/config/domain-term-blocklist.txt text eol=lf
 # silently REVERTED to its pre-edit form). What actually applies a removal is the
 # driver reading %O and dropping a record the BASE holds that one side no longer
 # does — which is why this routing is safe now and was not before.
+# The insight-score feature log (item 516) is append-only: one writer, one row per scored insight.
+agents/*/curator-gate-features.jsonl merge=union
 agents/*/skill-invocations.jsonl merge=union
 agents/*/skill-reloads.jsonl merge=union
 agents/*/health/*.jsonl merge=union
+# The retrieval-verdict feature log (item 514) is append-only: one writer, one row per verdict.
+agents/*/retrieval-utility-features.jsonl merge=union
 # standing-release.log is append-only by contract: its only writers are the
 # stop-failure-hook.sh flushes (`>>` redirect, core/scripts/stop-failure-hook.sh),
 # and the zero-deleted-lines evidence gate passes across full history (probe:
@@ -58,6 +62,8 @@ agents/*/health/*.jsonl merge=union
 # (g-306-743, merge-wedge escalation msg-20261216-214328-alpha-1123: one content
 # conflict, both sides appended, union settles it).
 agents/*/logs/standing-release.log merge=union
+# The board-disposition feature log (item 515) is append-only: one writer, one row per disposition.
+agents/*/board-triage-features.jsonl merge=union
 
 # Record-level cross-machine merge for the RMW agent ledgers that merge=union
 # CANNOT safely handle (id-keyed records, counter rollups, pruned/archived
@@ -252,3 +258,7 @@ agents/*/journal/**/*.md merge=ayoai-journal-md
 # exact. The append-ledger driver keeps a shared line on both sides (g-115-10135's empty-base
 # prefix dedup is fixed in the driver), where merge=union would drop one copy of it.
 core/config/verify-learning-checks.jsonl merge=ayoai-append-ledger
+
+# The program-alignment verdict feature log (item 517) is append-only, like the union block near
+# the top: one writer, one row per verdict, nothing rewrites or removes a row.
+agents/*/program-alignment-features.jsonl merge=union

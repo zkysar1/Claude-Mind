@@ -470,8 +470,8 @@ echo '{"operations": [
 Output: plain JSON array if no propagate ops (backward compat), or
 `{"updated_nodes": [...], "propagate": [{source_node, ancestors_updated, capability_changes}]}` if propagate ops included.
 
-`write_tree()` includes retry-with-backoff (5 attempts, exponential 50-800ms) for transient
-`PermissionError`/`OSError` from OneDrive file sync locking.
+The writers of the index try a refused rename up to 10 times (about 17 s, `_atomic_write_with_fallback` in
+`_fileops.py`): a file sync, or a reader on Windows, may hold the file for a moment.
 
 ### Propagate
 

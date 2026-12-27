@@ -516,3 +516,39 @@ def test_embedding_channel_flips_dead_to_alive_when_the_stack_appears(
     after = json.loads(_get(port, "/v1/retrieve", q)[1])["meta"]["embedding_channel"]
     assert after == "alive", after
     er.clear_caches()
+
+
+# ---------------------------------------------------------------------------
+# The lines handed back to a Mind that has a body ()
+# ---------------------------------------------------------------------------
+
+def test_the_trace_names_the_lines_a_counted_lookup_handed_to_a_mind_with_a_body(running_daemon, monkeypatch):
+    """body_manners.py joins these ids to how the Mind's next act ended. They are the lines whose retrieval_count the lookup
+    raised, no more and no fewer. A Mind without a body and a lookup that counts nothing leave the row as it was."""
+    import body_manners
+    monkeypatch.delenv("UTILIZATION_COUNTERS_SPOOLED", raising=False)  # the count is read from the record itself
+    project_root, port = running_daemon
+    trace = project_root / "world" / "retrieval-trace.jsonl"
+    bank = project_root / "world" / "reasoning-bank.jsonl"
+    lines = bank.read_text(encoding="utf-8")  # both active lines of the fixture are meta lessons: add one that is not
+    lesson = {**json.loads(lines.splitlines()[0]), "id": "rb-004", "applies_to": "specific"}
+    bank.write_text(lines + json.dumps(lesson) + "\n", encoding="utf-8")
+
+    def looked_up(body, **query):
+        monkeypatch.setattr(body_manners, "body_present", lambda root=None: body)
+        _, answer = _get(port, "/v1/retrieve", {"category": "alpha-cat,infra", "depth": "shallow", **query})
+        return json.loads(answer), json.loads(trace.read_text(encoding="utf-8").splitlines()[-1])
+
+    def handed(world_file):
+        lines = (project_root / "world" / world_file).read_text(encoding="utf-8").splitlines()
+        return {r["id"]: (r.get("utilization") or {}).get("retrieval_count", 0) for r in map(json.loads, filter(None, lines))}
+
+    before = {**handed("reasoning-bank.jsonl"), **handed("guardrails.jsonl")}
+    answer, row = looked_up(True, goal="g-001-01")
+    after = {**handed("reasoning-bank.jsonl"), **handed("guardrails.jsonl")}
+    lanes = [[r["id"] for r in answer[lane]] for lane in ("reasoning_bank", "meta_lessons", "guardrails")]
+    assert all(lanes), answer  # each kind of line is there, so a kind that is left out shows
+    assert sorted(row["line_ids"]) == sorted(sum(lanes, [])) == sorted(i for i in after if after[i] == before[i] + 1)
+    assert "line_ids" not in looked_up(False, goal="g-001-01")[1]
+    assert "line_ids" not in looked_up(True, goal="g-001-01", read_only="1")[1]
+    assert "line_ids" not in looked_up(True)[1]

@@ -1545,6 +1545,56 @@ def test_archives_are_deleted_after_the_retention_and_never_while_in_progress(tm
     assert (gc["runs"], gc["in_progress_kept"]) == (1, 1)
 
 
+def _far_archives(env, tmp_path):
+    """core/logs/scratch-archive as a link to a folder on another drive, the way a machine short of space keeps it."""
+    far, home = tmp_path / "second-drive" / "scratch-archive", env.root / "core" / "logs" / "scratch-archive"
+    (far / "alpha").mkdir(parents=True)
+    home.parent.mkdir(parents=True)
+    if not try_symlink(far, home):
+        pytest.skip("no symlink privilege here")
+    return far, home
+
+
+@pytest.mark.skipif(not HAVE_LIVE, reason="needs /proc or psutil")
+def test_an_archive_home_behind_a_link_is_written_to_and_expired(tmp_path, monkeypatch, capsys):
+    env = Env(tmp_path)
+    far, home = _far_archives(env, tmp_path)
+    old = _mk_run(far / "alpha", "scratch-archive-" + _stamp(31))
+    young = _mk_run(far / "alpha", "scratch-archive-" + _stamp(10))
+    env.entry("it559")
+    env.cite("scratch/it559")
+    assert env.run(monkeypatch, "--apply") == 0
+    assert "archives: 1 older than 30 days deleted" in capsys.readouterr().out
+    assert home.is_symlink() and not old.exists() and young.exists()
+    new = [p for p in (far / "alpha").iterdir() if p != young]
+    assert len(new) == 1 and sums_ok(new[0]) and (new[0] / LABEL / "it559" / "out.log").stat().st_size == 100
+
+
+def test_a_link_inside_the_archive_home_is_never_followed(tmp_path):
+    base, far = tmp_path / "arch", tmp_path / "far"
+    kept = _mk_run(far, "scratch-archive-" + _stamp(31))
+    (base / "bravo").mkdir(parents=True)
+    if not (try_symlink(far, base / "alpha") and try_symlink(kept, base / "bravo" / kept.name)):
+        pytest.skip("no symlink privilege here")
+    assert SW.gc_archives(base, NOW, 30, apply=True)["runs"] == 0
+    assert (kept / "tombstones" / "x.txt").is_file()
+
+
+@pytest.mark.skipif(not HAVE_LIVE, reason="needs /proc or psutil")
+def test_an_archive_home_whose_drive_is_gone_holds_cited_entries_whole(tmp_path, monkeypatch, capsys):
+    env = Env(tmp_path)
+    far, home = _far_archives(env, tmp_path)
+    (far / "alpha").rmdir()
+    far.rmdir()
+    env.entry("it559")
+    env.cite("scratch/it559")
+    assert env.run(monkeypatch, "--apply") == 0
+    capsys.readouterr()
+    assert home.is_symlink() and not far.exists()                # nothing was written where the drive should be
+    hold = [p for p in env.graveyard.iterdir() if p.name.startswith("scratch-hold-alpha-")]
+    assert len(hold) == 1 and (hold[0] / "tombstones" / LABEL / "it559" / "out.log").is_file()
+
+
 @pytest.mark.skipif(not HAVE_LIVE, reason="needs /proc or psutil")
 def test_an_empty_idle_root_is_removed_and_a_young_or_occupied_one_is_not(tmp_path, monkeypatch, capsys):
     env = Env(tmp_path)

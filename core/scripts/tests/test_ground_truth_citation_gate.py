@@ -895,3 +895,43 @@ def test_g378_18232_the_sampler_reads_its_extension_list_from_the_checker():
     for ext in ("lua", "luau", "py"):
         assert q4_provenance_sample._FILE_CITATION_EXT.search(f"src/server/Module.{ext}"), ext
     assert not q4_provenance_sample._FILE_CITATION_EXT.search("src/server/Module.luax")
+
+
+# ---------------------------------------------------------------------------
+# : test files are citable (__tests__ directories, leading
+# underscores, dotted stems such as name.test.ts)
+# ---------------------------------------------------------------------------
+
+def test_g378_19845_a_test_or_underscore_path_is_extracted_whole_as_a_node_key():
+    """The two strings measured on 2026-12-23 matched nothing: the directory
+    begins with underscores and the file name carries a second dot. The same
+    segment rule also rejected a file name that begins with an underscore."""
+    for line, tok in (("__tests__/keys-page-contract.test.tsx:12",
+                       "__tests__/keys-page-contract.test.tsx"),
+                      ("__tests__/api-keys.test.ts:3", "__tests__/api-keys.test.ts"),
+                      ("app/__tests__/_helpers.test.ts", "app/__tests__/_helpers.test.ts"),
+                      ("core/scripts/_paths.sh", "core/scripts/_paths.sh"),
+                      ("src/pkg/__init__.py", "src/pkg/__init__.py"),
+                      ("src/server/Module.spec.luau", "src/server/Module.spec.luau")):
+        toks = [v for k, v in source_tokens(line) if k == "node-key"]
+        assert toks == [tok], (line, toks)
+
+
+def test_g378_19845_a_claim_citing_only_a_test_file_is_cited_not_missing():
+    """The verdict the sampler acts on: unopened is decorative-citation, opened is
+    clean. Before the widening both read missing-citation."""
+    text = ("## Findings\n\n"
+            "Globex Industries employs 12,000 people as of 2025 "
+            "(__tests__/api-keys.test.ts:3).\n")
+    assert _kinds(analyze(text, retrieved=_retrieved)) == ["decorative-citation"]
+    assert analyze(text, retrieved=lambda k, v: True) == []
+
+
+def test_CONTROL_g378_19845_underscores_and_dots_alone_do_not_make_a_citation():
+    """Non-vacuity for the widening: the extension list stays exact, and a run
+    with no listed extension and no kebab segment is still prose."""
+    for line in ("__tests__/api-keys.test.tsz",
+                 "__init__/__main__ dunder pairs",
+                 "the read/write_ split and __dunder__/name",
+                 "release.notes/v2.final"):
+        assert source_tokens(line) == [], (line, source_tokens(line))

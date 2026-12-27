@@ -267,7 +267,10 @@ def shim_env(world, tmp_path):
     return dict(os.environ, PATH=str(bin_dir) + os.pathsep + os.environ["PATH"], MIND_WORLD=str(world),
                 MIND_AGENT="test-agent", STORAGE_BACKEND="local",
                 FAKE_CRONTAB=(tmp_path / "crontab.txt").as_posix(),
-                CLOCK_STATE_DIR=(tmp_path / "state" / "box-a").as_posix())
+                CLOCK_STATE_DIR=(tmp_path / "state" / "box-a").as_posix(),
+                # --uninstall also removes this checkout's systemd units: on a box whose real clock is a systemd
+                # timer, a test run took that timer away (2026-12-25).
+                CLOCK_SYSTEMD_DIR=(tmp_path / "no-units").as_posix(), CLOCK_SYSTEMCTL_CMD="no-such-systemctl-command")
 
 
 def script(name, env, *args):

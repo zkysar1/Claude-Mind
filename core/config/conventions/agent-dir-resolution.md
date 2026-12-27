@@ -194,7 +194,7 @@ per-session paths use `agent_session_dir(name, sid)`.
      joined with sessions, session or temp, as a quoted literal (no
      constant rename reaches it) or through a layout constant (g-115-14901). -->
 
-Derived cross-agent consumers (41 glob sites, 16 layout-join sites, 40 files):
+Derived cross-agent consumers (42 glob sites, 16 layout-join sites, 41 files):
 
 - `core/scripts/_cross_agent_attribution_filter.py:295` — `agents_dir.glob('*/session/uncommitted-edits.jsonl')`
 - `core/scripts/_frontier.py:190` — `root.glob('*/sessions/*/body-manifest.yaml')`
@@ -230,6 +230,7 @@ Derived cross-agent consumers (41 glob sites, 16 layout-join sites, 40 files):
 - `core/scripts/pending_questions_migrate.py:355` — `d / 'session'`
 - `core/scripts/pending_questions_migrate.py:356` — `d / 'session'`
 - `core/scripts/predicate.py:399` — `_agents_root().glob('*/aspirations.jsonl')`
+- `core/scripts/release_wip.py:110` — `agents_root().glob('*/session/uncommitted-edits.jsonl')`
 - `core/scripts/repo-hygiene-sweep.py:221` — `Path(agents_root()).glob('*/aspirations.jsonl')`
 - `core/scripts/session-scratch-sweep.py:497` — `adir / 'temp'`
 - `core/scripts/session-scratch-sweep.py:497` — `adir / SESSION_DIRNAME`

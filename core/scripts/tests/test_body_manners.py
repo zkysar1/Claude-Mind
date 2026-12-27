@@ -22,6 +22,7 @@ test_init_backfill.py): their guarded seeding step is replayed from the script's
 
 from __future__ import annotations
 
+import collections
 import hashlib
 import importlib
 import importlib.util
@@ -408,6 +409,19 @@ def test_the_keep_ask_names_the_other_stores_and_asks_for_the_entry_it_came_from
         assert name in keep, name
 
 
+def test_the_keep_ask_names_the_three_things_a_line_says_and_grows_no_longer():
+    """: 17 of 68 kept lines (25.0%) named both an act and a result (), so the ask names what a line has
+    to say: the situation, the act, and what the body log showed. It comes on a clock, so it may not grow: without those
+    words it was 958 characters long when the log could not be read, and 1,059 with these three acts to cite. Only the
+    short form with nothing to cite grew by them, from 383. g-391-403 then added one line, the save run alone."""
+    acts = ("rowan-1.a", [_goal_entry(30), _goal_entry(20, "failed", title="fetch water"), _goal_entry(8, "stuck", title="light the lamp")])
+    for read, showed, most in ((None, "what your body log showed", 958), (acts, "what your body log showed", 1059),
+                               (("rowan-1.a", []), "what came of it", 465)):
+        ask = bm.keep_text({"since": iso(NOW)}, acts=read)
+        assert f"that says three things: what the situation was, what you did, and {showed}." in " ".join(ask.split())
+        assert len(ask) <= most + len(f"  Run the save {bm.SAVE_ALONE}.\n")
+
+
 def test_a_whole_environments_mind_is_asked_to_keep_with_the_one_writer_it_has(commons):
     """: two such Minds were given the long form. One went for the body log, the other for the small loop's
     writer, both calls failed and neither kept a line. The ask names the writer that works there, and only that."""
@@ -423,11 +437,12 @@ def test_a_whole_environments_mind_is_asked_to_keep_with_the_one_writer_it_has(c
         assert name not in keep, name
 
 
-def test_the_keep_command_of_a_whole_environment_runs_as_printed_and_runs_nothing_in_the_lesson(tmp_path):
+@pytest.mark.parametrize("ask", [bm.keep_text({"since": iso(NOW)}, character=False),
+                                 bm.event_text({"trigger": "person", "at": iso(NOW)}, character=False)], ids=["clock", "person"])
+def test_the_keep_command_of_a_whole_environment_runs_as_printed_and_runs_nothing_in_the_lesson(tmp_path, ask):
     """The command is taken out of the ask as it stands, and only the three placeholders are filled. A lesson that holds
     quotes, a price and command marks must reach the writer unchanged, and nothing in it may run."""
-    keep = bm.keep_text({"since": iso(NOW)}, character=False)
-    command = keep[keep.index("bash bin/note-lesson.sh"):keep.index("\n  If nothing")]
+    command = ask[ask.index("bash bin/note-lesson.sh"):ask.rindex("\n  If ")]
     lesson = "Don't guess: the \"starter\" costs $250, `touch ran-a` and $(touch ran-b) stay text."
     when = "When a member's plan names a price"
     for old, new in (("<topic-slug>", "prices"), ("<the lesson, in one sentence>", lesson), ("<when it applies>", when)):
@@ -506,6 +521,436 @@ def test_a_printed_ask_is_not_offered_again_until_the_next_due(vessel):
     # The clock stands at the last print moment (run+31), not the clock's stale `since`.
     state = json.loads((vessel.session / bm.LEARN_STATE).read_text(encoding="utf-8"))
     assert state["offered_at"] == iso(at(31))
+
+
+# --- the event ask: a person wrote again () -------------------------------------------------------------------
+
+SAID = "No, that is not the note I meant."
+TALK = (0, 13, 31)   # seconds: a request, a correction and a thank-you, spaced as in the run that kept no line about them
+
+
+def transcript_row(at, who, text=SAID):
+    """One line of the runtime's record. at carries a part of a second, as the runtime's own times do."""
+    opener = {"person": "[user message \u2014 arrived mid-task]\n", "viewer": "[viewer suggestion \u2014 arrived mid-task]\n",
+              "frame": "[perception \u2014 from your vessel, not from a person]\n"}
+    block = ({"type": "tool_result", "content": opener["person"] + text} if who == "result" else
+             {"type": "text", "text": opener.get(who, "") + text})
+    role = "assistant" if who == "mind" else "user"
+    return json.dumps({"type": role, "timestamp": iso(at) + ".445674Z", "message": {"role": role, "content": [block]}})
+
+
+def write_transcript(vessel, rows, now=NOW):
+    """rows: (seconds before NOW, who wrote it). Only what is written by now is there to read."""
+    (vessel.session / "running-session-id").write_text("s-1\n", encoding="utf-8")
+    home = vessel.root / ".zakcode" / "transcripts"
+    home.mkdir(parents=True, exist_ok=True)
+    lines = [transcript_row(NOW - timedelta(seconds=s), who) for s, who in rows if NOW - timedelta(seconds=s) <= now]
+    (home / "s-1.jsonl").write_text("".join(line + "\n" for line in lines), encoding="utf-8")
+
+
+def talk(ago, turns=2):
+    """A talk whose newest message came `ago` seconds before NOW, the Mind taking `turns` turns after each message."""
+    rows = []
+    for at in TALK:
+        since = ago + TALK[-1] - at
+        rows += [(since, "person")] + [(since - 1 - n, "mind") for n in range(turns)]
+    return rows
+
+
+def ended(seq, outcome, name="fetch water", ago=60, **fields):
+    """One goal entry of the body log: how an aspire of the Mind's ended, ago seconds before NOW."""
+    return {"seq": seq, "t": iso(NOW - timedelta(seconds=ago)) + ".120Z", "kind": "goal", "goal": "mind-aspire", "title": name,
+            "outcome": outcome, "origin": "mind", **fields}
+
+
+def _well_into_its_run(place, monkeypatch):
+    """A Mind with a body, 40 minutes into its run, whose keep clock asked 5 minutes ago."""
+    monkeypatch.delenv("ZAKCODE_HOME", raising=False)
+    monkeypatch.setenv("HOME", str(place.base))
+    give_body(place)
+    start_run(place, 40)
+    write_diary(place, [(3, "did a thing")])
+    (place.session / bm.LEARN_STATE).write_text(json.dumps(
+        {"run": iso(NOW - timedelta(minutes=40)), "offered_at": iso(NOW - timedelta(minutes=5))}), encoding="utf-8")
+    assert bm.stamp_first(place.agent, NOW - timedelta(minutes=40))
+    return place
+
+
+@pytest.fixture()
+def talked(vessel, monkeypatch):
+    return _well_into_its_run(vessel, monkeypatch)
+
+
+def test_a_talk_with_a_person_is_one_keep_ask_and_it_comes_after_the_answer(talked):
+    """The three messages of setup run 2 (), which kept 9 lines and none about them. The loop enters every 20 s:
+    one ask, at the first entry a minute after the newest message, and none for the next 15 minutes."""
+    rows, asked = talk(900), []
+    for ago in range(960, -1, -20):
+        at = NOW - timedelta(seconds=ago)
+        write_transcript(talked, rows, now=at)
+        asked += [ago for line in _acted(talked, at) if line.startswith("KEEP (a person):")]
+    assert asked == [820]
+
+
+@pytest.mark.parametrize("name, rows, due", [
+    ("THE CONTROL", talk(61), True),
+    ("the person may still be writing", talk(60), False),   # and a part of a second: not a minute yet
+    ("the Mind has not answered", talk(61, turns=1), False),
+    ("one message is a request", [(61, "person"), (59, "mind"), (58, "mind")], False),
+    ("the first message was in an earlier run", [(2500, "person"), (61, "person"), (59, "mind"), (58, "mind")], False),
+    ("a viewer is no person of this Mind's", [(90, "person"), (61, "viewer"), (59, "mind"), (58, "mind")], False),
+    ("a perception is no person", [(90, "person"), (61, "frame"), (59, "mind"), (58, "mind")], False),
+    ("a tool printed the same words", [(90, "person"), (61, "result"), (59, "mind"), (58, "mind")], False),
+])
+def test_the_person_ask_is_due_only_for_a_person_who_wrote_again_and_was_answered(talked, name, rows, due):
+    write_transcript(talked, rows)
+    event = bm.event_due(talked.agent, talked.root, NOW)
+    assert event == ({"trigger": "person", "at": iso(NOW - timedelta(seconds=61))} if due else None), name
+
+
+@pytest.mark.parametrize("slot", bm.STAGED_FRAMES)
+def test_the_person_ask_does_not_come_beside_a_perception_and_does_not_wait_for_ever(talked, slot):
+    """30 of 30 asks that came with a frame were not taken ()."""
+    assert bm.STAGED_FRAMES == cl.DELIVERED_SLOTS
+    write_transcript(talked, talk(61))
+    (talked.root / slot).write_text("{}", encoding="utf-8")
+    assert bm.event_due(talked.agent, talked.root, NOW) is None
+    assert bm.event_due(talked.agent, talked.root, NOW + timedelta(seconds=bm.FRAME_HOLD_S - 1)) is None
+    assert bm.event_due(talked.agent, talked.root, NOW + timedelta(seconds=bm.FRAME_HOLD_S)) is not None
+
+
+def test_event_asks_stop_at_their_cap_and_the_clock_goes_on(talked):
+    write_transcript(talked, talk(61))
+    state = talked.session / bm.MANNERS_STATE
+    rows = [["person", iso(NOW - timedelta(minutes=m)), iso(NOW - timedelta(minutes=m - 1))] for m in range(39, 39 - bm.EVENT_ASKS_MAX, -1)]
+    state.write_text(json.dumps({**bm._json_file(state), "event_asks": rows[1:]}), encoding="utf-8")
+    assert bm.event_due(talked.agent, talked.root, NOW) is not None  # one short of the cap
+    state.write_text(json.dumps({**bm._json_file(state), "event_asks": rows}), encoding="utf-8")
+    assert bm.event_due(talked.agent, talked.root, NOW) is None
+    later = _acted(talked, NOW + timedelta(minutes=15))  # the clock's own ask, 20 minutes after its last
+    assert [line.split(":")[0] for line in later] == ["KEEP"]
+
+
+@pytest.mark.parametrize("slot", bm.STAGED_FRAMES)
+@pytest.mark.parametrize("asked, did, waits", [(21, 15, 9), (None, 3, 7)], ids=["due a minute ago", "due since an act 3 minutes ago"])
+def test_the_clocks_ask_waits_while_a_message_from_the_game_lies_unread(talked, slot, asked, did, waits):
+    """An ask beside a message is spent: the Mind answers the message (). So it comes once the message was taken, or
+    FRAME_HOLD_S after it fell due, for in a busy world the next message always lies there already."""
+    clock, frame = talked.session / bm.LEARN_STATE, talked.root / slot
+    before = {"run": iso(NOW - timedelta(minutes=40)), **({"offered_at": iso(NOW - timedelta(minutes=asked))} if asked else {})}
+    clock.write_text(json.dumps(before), encoding="utf-8")
+    write_diary(talked, [(did, "did a thing")])
+    frame.write_text("{}", encoding="utf-8")
+    assert bm.status(talked.agent, talked.root, talked.world, NOW)["due"] == []
+    assert _acted(talked) == ["body-manners: nothing is due."] and json.loads(clock.read_text(encoding="utf-8")) == before
+    over = NOW + timedelta(minutes=waits)
+    for now, due in ((over - timedelta(seconds=1), []), (over, ["keep"])):
+        assert bm.status(talked.agent, talked.root, talked.world, now)["due"] == due
+    frame.unlink()  # the runtime took it
+    assert [line.split(":")[0] for line in _acted(talked)] == ["KEEP"]
+
+
+def test_an_event_ask_starts_the_clock_again_and_is_counted(talked):
+    """Both are due: the event's ask is made and the clock's is not. status then shows the cause and both times, so the
+    minutes from the event to the ask can be read."""
+    (talked.session / bm.LEARN_STATE).unlink()
+    write_transcript(talked, talk(61))
+    st = bm.status(talked.agent, talked.root, talked.world, NOW)
+    assert st["keep"] and st["event"] and st["due"] == ["keep"]
+    out = _acted(talked)
+    assert len(out) == 1 and out[0].startswith("KEEP (a person): someone wrote to you again at %s" % iso(NOW - timedelta(seconds=61)))
+    st = bm.status(talked.agent, talked.root, talked.world, NOW)
+    assert st["event_asks"] == [["person", iso(NOW - timedelta(seconds=61)), iso(NOW)]] and st["due"] == []
+    assert bm._json_file(talked.session / bm.LEARN_STATE)["offered_at"] == iso(NOW)
+    assert _acted(talked) == ["body-manners: nothing is due."]
+
+
+def test_an_event_ask_that_was_never_printed_leaves_the_clocks_ask_due(talked):
+    """As the clock's own ask does ( item 3): the clock starts again from the print, never from the stamp."""
+    (talked.session / bm.LEARN_STATE).unlink()
+    write_transcript(talked, talk(61))
+
+    def killed(_text):
+        raise KeyboardInterrupt
+    with pytest.raises(KeyboardInterrupt):
+        bm.act(talked.agent, talked.root, talked.world, NOW, FakeRunner(talked), killed)
+    assert not (talked.session / bm.LEARN_STATE).exists()
+    assert [line.split(":")[0] for line in _acted(talked)] == ["KEEP"]
+
+
+@pytest.mark.parametrize("log, cited, commands", [
+    ([ended(11, "done", ago=99), ended(12, "stuck", ago=90)], "rowan-1.a:12", 2),   # its newest act, and a reply
+    ([], None, 1),                                                                  # nothing of its own to cite
+    (None, "<logId>:<seq>", 2)], ids=["an act", "no act", "unreadable"])            # it has to look itself
+def test_the_person_ask_prints_what_the_mind_can_cite(talked, log, cited, commands):
+    """, for this ask too: offered --not-an-act beside an unfilled <logId>:<seq>, run 4's Mind took the way out."""
+    write_transcript(talked, talk(61))
+    [ask] = _entered(talked, FakeBody(UNREADABLE[2:3]) if log is None else BodyLog(*log))
+    assert ask.startswith("KEEP (a person):") and len(_printed_record_commands(ask)) == commands
+    assert re.findall(r"--body-entry (\S+)", ask) == ([cited] if cited else [])
+    assert ask.count("--not-an-act") == 1 and "note-lesson" not in ask
+
+
+def test_a_person_who_wrote_to_a_whole_environments_mind_is_asked_about_with_the_writer_that_works_there(commons, monkeypatch):
+    """, for this ask too: it keeps no body log, and the small loop's writer fails there."""
+    write_transcript(_well_into_its_run(commons, monkeypatch), talk(61))
+    [ask] = _acted(commons)
+    assert ask.startswith("KEEP (a person):") and "bash bin/note-lesson.sh" in ask
+    for name in ("character-record.sh", "body log", "logId", "--not-an-act"):
+        assert name not in ask, name
+
+
+def test_an_event_ask_that_did_not_stamp_is_not_made(talked):
+    write_transcript(talked, talk(61))
+    (talked.session / bm.MANNERS_STATE).unlink()
+    (talked.session / bm.MANNERS_STATE).mkdir()  # the state file cannot be written
+    assert not any(line.startswith("KEEP (a person):") for line in _acted(talked))
+
+
+def test_what_the_person_said_is_neither_printed_nor_stored(talked):
+    write_transcript(talked, talk(61))
+    printed = "\n".join(_acted(talked)) + json.dumps(bm.status(talked.agent, talked.root, talked.world, NOW))
+    stored = "".join(p.read_text(encoding="utf-8") for p in talked.session.iterdir() if p.is_file())
+    assert "KEEP (a person):" in printed and SAID not in printed + stored
+
+
+def _entered(place, body, now=NOW):
+    """What one loop entry prints: act, with body answering the verb's calls."""
+    out = []
+    assert bm.act(place.agent, place.root, place.world, now, FakeRunner(place), out.append, body_run=body) == 0
+    return out
+
+
+WORKED = {"verdict": "evidence"}
+
+
+@pytest.mark.parametrize("name, ends, asked", [
+    ("it arrived without the end the Mind named", [("unmet", {})], [("a surprise", 1)]),
+    ("three failures in a row are asked about once", [("failed", {})] * 5, [("3 in a row", 3)]),
+    ("a missed end counts as a failure of the three", [("failed", {}), ("failed", {}), ("unmet", {})], [("3 in a row", 3)]),
+    ("the first success after a failure", [("failed", {}), ("done", WORKED), ("done", WORKED)], [("it worked", 2)]),
+    ("a success starts the three again", [("failed", {}), ("failed", {}), ("done", WORKED), ("failed", {})], [("it worked", 3)]),
+    ("arriving alone is no success", [("failed", {}), ("done", {"verdict": "hollow"})], []),
+    ("a success at the first try", [("done", WORKED)], []),
+    ("stuck is said every 30 seconds and is no failure", [("stuck", {})] * 5, []),
+    ("failures of two aspires", [("failed", {}), ("failed", {"title": "find the well"}), ("failed", {})], []),
+    ("a goal that is not the Mind's own", [("unmet", {"origin": "operator"}), ("unmet", {"origin": None})], []),
+    ("it ended before this run began", [("unmet", {"t": iso(NOW - timedelta(minutes=41)) + ".120Z"})], []),
+])
+def test_how_an_aspire_ended_is_a_keep_ask_in_the_same_loop_turn(talked, name, ends, asked):
+    """The loop enters after every entry the log gets. asked: the cause of each ask and the entry it came at."""
+    assert bm.STREAK_ASK_AT == 3
+    body, got = BodyLog(), []
+    for seq, (outcome, fields) in enumerate(ends, 1):
+        body.add(ended(seq, outcome, **fields))
+        got += [(line.split("(")[1].split(")")[0], seq) for line in _entered(talked, body) if line.startswith("KEEP (")]
+    assert got == asked, name
+    assert body.counted == []  # none of it is one of the Mind's own recalls
+
+
+def test_a_result_ask_hands_over_the_citation_and_the_event_is_counted(talked):
+    out = _entered(talked, BodyLog(ended(12, "unmet", ago=90)))
+    assert out[0].splitlines()[0] == 'KEEP (a surprise): your aspire "fetch water" reached its target without the end you named.'
+    assert '--learn --body-entry rowan-1.a:12 "<line>"' in out[0] and len(out) == 1
+    st = bm.status(talked.agent, talked.root, talked.world, NOW)
+    assert st["event_asks"] == [["surprise", iso(NOW - timedelta(seconds=90)), iso(NOW)]]
+    assert bm._json_file(talked.session / bm.LEARN_STATE)["offered_at"] == iso(NOW)
+
+
+def test_a_result_is_asked_about_once_and_a_peek_uses_none_up(talked):
+    body = BodyLog(ended(1, "unmet"))
+    for _ in range(2):  # the battery's peeks before act
+        assert bm.status(talked.agent, talked.root, talked.world, NOW, run=body)["due"] == ["keep"]
+    assert _entered(talked, body)[0].startswith("KEEP (a surprise)")
+    assert _entered(talked, body) == ["body-manners: nothing is due."]  # the log still holds the entry
+    fresh = BodyLog(ended(1, "unmet"), log_id="rowan-2.b")  # a new body starts a new log at 1
+    assert _entered(talked, fresh)[0].startswith("KEEP (a surprise)")
+
+
+def test_a_result_that_comes_with_a_perception_is_asked_about_when_it_is_gone(talked):
+    body, slot = BodyLog(ended(1, "unmet")), talked.root / bm.STAGED_FRAMES[0]
+    slot.write_text("{}", encoding="utf-8")
+    assert _entered(talked, body) == ["body-manners: nothing is due."] and not any("goal" in args for args in body.asked)
+    slot.unlink()
+    assert _entered(talked, body)[0].startswith("KEEP (a surprise)")
+
+
+def test_a_person_comes_before_a_result_and_neither_is_lost(talked):
+    write_transcript(talked, talk(61))
+    body = BodyLog(ended(1, "unmet"))
+    assert [_entered(talked, body)[0].split(":")[0] for _ in range(2)] == ["KEEP (a person)", "KEEP (a surprise)"]
+    assert _entered(talked, body) == ["body-manners: nothing is due."]
+
+
+@pytest.mark.parametrize("trailer", ["cursor=? logId=rowan-1.a", "cursor=1 logId=$(id)"])
+def test_a_log_whose_place_or_name_is_not_plain_is_not_asked_about(talked, trailer):
+    """The log's id is printed in a command the Mind copies, and the place is what the next look sends back."""
+    page = raw_page([json.dumps(ended(1, "unmet"))], trailer + " more=false gap=none reset=false")
+    assert _entered(talked, FakeBody([(log_page([]), 0), (page, 0)])) == ["body-manners: nothing is due."]
+    assert "log_read" not in bm._json_file(talked.session / bm.MANNERS_STATE)
+
+
+def test_the_log_is_not_read_for_results_while_the_body_is_not_known_to_be_up(talked):
+    body = FakeBody([("ERROR: log: no answer from the env server (curl rc 7)\n", 2)])
+    assert _entered(talked, body) == ["body-manners: nothing is due."] and not any("goal" in args for args in body.seen)
+
+
+# --- the use counts: what followed a line that was handed back () ---------------------------------------------
+
+def looked_up(place, *rows, file="retrieval-trace.jsonl"):
+    """The retrieval trace as retrieve.py leaves it. rows: (seconds before NOW, the ids handed back, other fields)."""
+    lines = [json.dumps({"ts": iso(NOW - timedelta(seconds=ago)), "agent": place.agent.name, "line_ids": ids, **more})
+             for ago, ids, more in rows]
+    (place.world / file).write_text("".join(line + "\n" for line in lines), encoding="utf-8")
+
+
+@pytest.fixture()
+def counts(monkeypatch):
+    """What the bank is asked to count: {"<store> <line> <counter>": how often}."""
+    import _rt
+    asked = collections.Counter()
+    monkeypatch.setattr(_rt, "store_increment", lambda store, line, field: asked.update([f"{store} {line} {field}"]))
+    return asked
+
+
+NOTHING = ["body-manners: nothing is due."]
+
+
+def test_a_line_that_was_used_and_ones_that_were_not_read_apart(rowan, counts):
+    """The planted control. The Mind looked up, aspired two minutes ago and the aspire worked: both banks' lines say so. A line
+    handed back after that send, another agent's and one from before the run are not counted, and the Mind sees nothing. The
+    trace turned to a new day's file between the two lookups."""
+    looked_up(rowan, (200, ["rb-9"], {}), (150, ["rb-1"], {}))
+    looked_up(rowan, (145, ["guard-2"], {}), (140, ["rb-8"], {"agent": "yan"}), (130, None, {}), (90, ["rb-7"], {}),
+              file="retrieval-trace-2026-12-19.jsonl")
+    keep_aspire(rowan)
+    assert _entered(rowan, BodyLog(ended(1, "done", **WORKED))) == NOTHING
+    assert counts == {f"{line} utilization.{counter}": 1 for line in ("reasoning-bank rb-1", "guardrails guard-2")
+                      for counter in ("times_followed", "times_followed_worked")}
+
+
+@pytest.mark.parametrize("outcome, fields", [("done", {"verdict": "hollow"}), ("failed", {}), ("stuck", {}), ("unmet", {})])
+def test_an_act_that_did_not_work_is_still_an_act(rowan, counts, outcome, fields):
+    looked_up(rowan, (150, ["rb-1"], {}))
+    keep_aspire(rowan)
+    _entered(rowan, BodyLog(ended(1, outcome, **fields), ended(2, "done", ago=30, **WORKED)))  # the first end is the act's
+    assert counts == {"reasoning-bank rb-1 utilization.times_followed": 1}
+
+
+@pytest.mark.parametrize("name, sent", [
+    ("the body went round again with the aspire it had", {}),
+    ("the body took no aspire", {"minutes_ago": 1.2, "marked_after": None}),
+    ("the mark is from before the Mind's newest call", {"minutes_ago": 1.2, "marked_after": -60}),
+    ("the Mind sent it in the run before", {"minutes_ago": 3.5}),
+])
+def test_an_end_with_no_new_send_of_the_minds_behind_it_is_no_act(rowan, counts, name, sent):
+    looked_up(rowan, (100, ["rb-1"], {}))
+    keep_aspire(rowan, **sent)
+    for _ in range(2):
+        bm.stamp_first(rowan.agent, NOW)  # FIRST was asked for just now, so it does not come between and the log is read
+    body = BodyLog(ended(1, "done", **WORKED), ended(2, "done", ago=30, **WORKED))
+    _entered(rowan, body)
+    assert counts == {} and bm._json_file(rowan.session / bm.MANNERS_STATE)["log_read"] == ["rowan-1.a", 2], name
+    keep_aspire(rowan, minutes_ago=0.4)
+    body.add(ended(3, "stuck", ago=10))
+    _entered(rowan, body)
+    assert counts == {"reasoning-bank rb-1 utilization.times_followed": 1}, "the line waited for an act"
+
+
+def test_a_line_waits_for_the_end_of_its_act_and_is_counted_once(rowan, counts):
+    looked_up(rowan, (150, ["rb-1"], {}), (120, ["rb-3"], {}), (100, ["rb-1", "rb-2"], {}))  # rb-3 in the second of the send
+    keep_aspire(rowan)
+    body = BodyLog(ended(1, "done", ago=125, **WORKED))  # the end of an older aspire, from before the send
+    _entered(rowan, body)
+    assert counts == {}
+    body.add(ended(2, "done", ago=110, verdict="hollow"))
+    for _ in range(2):  # a peek counts nothing
+        bm.status(rowan.agent, rowan.root, rowan.world, NOW, run=body)
+    assert counts == {}
+    _entered(rowan, body)
+    body.add(ended(3, "done", ago=80, **WORKED))  # round again
+    _entered(rowan, body)
+    assert counts == {"reasoning-bank rb-1 utilization.times_followed": 1, "reasoning-bank rb-3 utilization.times_followed": 1}
+    keep_aspire(rowan, minutes_ago=1)  # the next act: only what was handed back since the last one is joined to it
+    body.add(ended(4, "done", ago=20, **WORKED))
+    _entered(rowan, body)
+    assert counts == {"reasoning-bank rb-1 utilization.times_followed": 2, "reasoning-bank rb-3 utilization.times_followed": 1,
+                      "reasoning-bank rb-2 utilization.times_followed": 1,
+                      "reasoning-bank rb-1 utilization.times_followed_worked": 1,
+                      "reasoning-bank rb-2 utilization.times_followed_worked": 1}
+
+
+def test_the_counts_go_on_when_the_event_asks_are_used_up(rowan, counts):
+    looked_up(rowan, (150, ["rb-1"], {}))
+    keep_aspire(rowan)
+    bm.stamp_first(rowan.agent, NOW)
+    state = rowan.session / bm.MANNERS_STATE
+    asks = [["person", iso(NOW), iso(NOW)]] * bm.EVENT_ASKS_MAX
+    state.write_text(json.dumps({**bm._json_file(state), "event_asks": asks}), encoding="utf-8")
+    assert _entered(rowan, BodyLog(ended(1, "unmet"))) == NOTHING
+    assert counts == {"reasoning-bank rb-1 utilization.times_followed": 1}
+
+
+def test_a_count_that_act_could_not_note_down_is_not_made_until_it_can(rowan, counts):
+    """Else each act would count the same lines again."""
+    looked_up(rowan, (150, ["rb-1"], {}))
+    keep_aspire(rowan)
+    body = BodyLog(ended(1, "stuck"))
+    (rowan.session / bm.MANNERS_STATE).mkdir()  # the state file cannot be written
+    _entered(rowan, body)
+    assert counts == {}
+    (rowan.session / bm.MANNERS_STATE).rmdir()
+    _entered(rowan, body)
+    assert counts == {"reasoning-bank rb-1 utilization.times_followed": 1}
+
+
+def test_a_bank_that_does_not_answer_is_asked_once_and_the_mind_goes_on(rowan, monkeypatch, capsys):
+    import _rt
+    asked = []
+
+    def no_answer(store, line, field):
+        asked.append(line)
+        raise _rt.RtError("daemon not reachable")
+    monkeypatch.setattr(_rt, "store_increment", no_answer)
+    looked_up(rowan, (150, ["rb-1", "rb-2"], {}))
+    keep_aspire(rowan)
+    assert _entered(rowan, BodyLog(ended(1, "done", **WORKED))) == NOTHING
+    assert asked == ["rb-1"] and "use counts stopped at rb-1" in capsys.readouterr().err
+
+
+def _run_line(place, body):
+    return bm.status(place.agent, place.root, place.world, NOW, run=body)["uses_run"]
+
+
+def test_the_runs_line_states_the_share_of_the_handed_back_lines_an_act_followed(rowan, counts):
+    """What a DEV run's report quotes: rb-4 was handed back after the send, so no act has followed it yet. The next act's
+    result does not work, and only what worked before stays counted as worked. A new run starts again."""
+    looked_up(rowan, (150, ["rb-1", "rb-2"], {}), (130, ["rb-3"], {}), (90, ["rb-4"], {}))
+    keep_aspire(rowan)
+    body = BodyLog(ended(1, "done", **WORKED))
+    assert _run_line(rowan, body) is None  # a peek reads nothing into the record
+    _entered(rowan, body)
+    first = "lines handed back this run: 4, followed by an act: 3 (75%), by one that worked: 3"
+    assert _run_line(rowan, body) == first
+    assert bm._json_file(rowan.session / bm.MANNERS_STATE)["uses_run"]["line"] == first  # what is read off a finished run
+    keep_aspire(rowan, minutes_ago=1)
+    body.add(ended(2, "done", ago=20, verdict="hollow"))
+    _entered(rowan, body)
+    assert _run_line(rowan, body) == "lines handed back this run: 4, followed by an act: 4 (100%), by one that worked: 3"
+    start_run(rowan, 0.1)
+    assert _run_line(rowan, body) is None
+
+
+def test_the_runs_line_counts_lines_no_act_has_followed_and_is_not_there_without_a_hand_back(rowan, counts):
+    keep_aspire(rowan)
+    body = BodyLog(ended(1, "done", ago=125, **WORKED))  # an older aspire's end: no act of this send has ended
+    _entered(rowan, body)
+    assert _run_line(rowan, body) is None and "uses_run" not in bm._json_file(rowan.session / bm.MANNERS_STATE)
+    looked_up(rowan, (100, ["rb-1", "rb-2"], {}))
+    body.add(ended(2, "done", ago=122, **WORKED))  # still before the send
+    _entered(rowan, body)
+    assert _run_line(rowan, body) == "lines handed back this run: 2, followed by an act: 0 (0%), by one that worked: 0"
+    assert counts == {}
 
 
 # --- the first aspire -------------------------------------------------------------------------------------------
@@ -905,7 +1350,7 @@ def test_without_a_body_every_entry_point_answers_nothing_and_writes_nothing(ves
     run, out = FakeRunner(vessel), []
     assert bm.status(vessel.agent, vessel.root, vessel.world, NOW) == {
         "body": False, "seeds": [], "seeds_with_history": [], "world_seeds": [], "park": None, "park_over": False,
-        "first_due": False, "hold": None, "late": [], "keep": None, "due": []}
+        "first_due": False, "hold": None, "late": [], "keep": None, "event": None, "event_asks": [], "uses_run": None, "due": []}
     assert bm.entry_payload(vessel.agent, vessel.root, vessel.world, NOW) is None
     assert bm.act(vessel.agent, vessel.root, vessel.world, NOW, run, out.append) == 0
     assert len(out) == 1 and out[0].startswith("body-manners: no body here")
@@ -1050,9 +1495,13 @@ def test_every_character_record_command_a_manner_prints_runs_through_the_real_pa
     texts = [bm.first_text(vessel.agent), bm.hold_text({"goal": "g-001-01", "until": iso(NOW)}, "zed", NOW),
              *(bm.hold_text({"goal": "g-001-01", "until": iso(NOW)}, "zed", NOW, None, ("world", "rowan-1.a:9", {"outcome": how}))
                for how in ("done", "stuck")),
-             bm.keep_text({"since": iso(NOW)})]
+             *(bm.event_text({"trigger": trigger, "aspire": "fetch water", "times": 3, "ref": "rowan-1.a:12"})
+               for trigger in ("surprise", "streak", "first_success"))]
+    # the log could not be read, it shows an act of the Mind's, and it shows none: 2, 2 and 1 commands in each of the two asks
+    for acts in (None, ("rowan-1.a", [_goal_entry(30)]), ("rowan-1.a", [])):
+        texts += [bm.keep_text({"since": iso(NOW)}, acts=acts), bm.event_text({"trigger": "person", "at": iso(NOW)}, acts=acts)]
     commands = [c for text in texts for c in _printed_record_commands(text)]
-    assert len(commands) >= 4  # sent, done and the two keep forms: a text that lost its command fails here, not silently
+    assert len(commands) >= 9  # sent, done and each ask's keep forms: a text that lost its command fails here, not silently
     for args, values in commands:
         replay = _replayed(args, monkeypatch)
         assert isinstance(replay, tuple), (args, "the parser refused it: exit %s" % replay)
@@ -1249,6 +1698,12 @@ def test_the_battery_registers_one_manners_row_before_the_selector():
     rows = [c for c in oeb.ENTRY_CHECKS if c["name"] == "body_manners"]
     assert len(rows) == 1 and rows[0]["kind"] == "body" and rows[0]["phase"] == "-0.5c.4"
     assert "body-manners.sh act" in rows[0]["skill_section"]
+
+
+def test_the_manners_row_keeps_the_spelling_the_vessels_recipe_looks_for():
+    """The vessel's birth recipe looks for this text in an installed battery to pick a Mind's loop (;
+    conventions/character-loop.md section 1). Respelled, those Minds go back to the small loop with no error."""
+    assert '"body_manners"' in (CORE_SCRIPTS / "orchestrator-entry-battery.py").read_text(encoding="utf-8")
 
 
 def test_the_manners_row_is_silent_without_a_body(battery, monkeypatch, capsys):
@@ -2267,6 +2722,55 @@ def test_the_kept_lines_are_read_by_the_tag_and_field_the_learn_verb_writes():
     assert bm.INACTIVE_STATUSES == cl.INACTIVE_STATUSES
 
 
+# --- the use counts choose which kept lines are pushed () -----------------------------------------------
+
+def _used(day, handed=0, followed=0, worked=0):
+    """A kept line of day `day` with its use counts."""
+    return {"id": "rb-%d" % day, "title": "lesson of day %d" % day, "tags": ["kept-line"], "status": "active",
+            "created": "2026-12-%02dT10:00:00" % day,
+            "utilization": {"retrieval_count": handed, "times_followed": followed, "times_followed_worked": worked}}
+
+
+def _shown(vessel):
+    """The days of the lines the push hands the Mind, in the order it prints them."""
+    return [int(row[10:12]) for row in bm.kept_for(vessel.agent, vessel.world, vessel.root)[1:-1]]
+
+
+@pytest.mark.parametrize("name, uses, shown", [
+    ("an act that worked followed it", (1, 1, 1), [17, 16, 15, 14, 11]),
+    ("an act that did not work followed it", (1, 1, 0), [17, 16, 15, 14, 13]),
+    ("no act followed it", (1, 0, 0), [17, 16, 15, 14, 13]),
+    ("a count that is no number reads as none", (1, 1, "1"), [17, 16, 15, 14, 13]),
+])
+def test_the_push_prefers_a_line_that_worked_to_newer_ones(vessel, name, uses, shown):
+    """The planted control: the oldest of seven lines."""
+    give_body(vessel)
+    _bank(vessel, [_used(11, *uses)] + [_used(day) for day in range(12, 18)])
+    assert _shown(vessel) == shown, name
+
+
+@pytest.mark.parametrize("name, uses, shown", [
+    ("handed back three times and no act followed", (3, 0, 0), [17, 15, 14, 13, 12]),
+    ("handed back twice", (2, 0, 0), [17, 16, 15, 14, 13]),
+    ("an act followed it once", (9, 1, 0), [17, 16, 15, 14, 13]),
+])
+def test_a_line_never_used_is_left_out_of_the_push_first_and_stays_in_the_bank(vessel, name, uses, shown):
+    assert bm.NEVER_USED_AFTER == 3
+    give_body(vessel)
+    _bank(vessel, [_used(day) if day != 16 else _used(day, *uses) for day in range(11, 18)])
+    bank = (vessel.world / "reasoning-bank.jsonl").read_bytes()
+    assert _shown(vessel) == shown, name
+    assert (vessel.world / "reasoning-bank.jsonl").read_bytes() == bank
+    assert len(bm.kept_records(vessel.world, vessel.agent.name)) == 7
+
+
+def test_the_newest_line_is_pushed_whatever_its_counts_say(vessel):
+    """The lesson kept last has had no chance yet."""
+    give_body(vessel)
+    _bank(vessel, [_used(day, 1, 1, 1) for day in range(11, 17)] + [_used(17, 9)])
+    assert _shown(vessel) == [17, 16, 15, 14, 13]
+
+
 # --- the texts of the wait and the keep ask say what to do () ---------------------------------------------------
 
 def test_the_wait_names_the_next_step_before_anything_else(vessel):
@@ -2680,7 +3184,9 @@ def test_a_wait_whose_act_is_over_names_its_entry_and_the_whole_record(rowan, en
     _log_of(rowan, _goal_entry(4, title="light the lamp"), entry, _goal_entry(11, origin="seed"))
     said = _acted(rowan)
     lines = said[0].splitlines()
-    assert len(said) == 1 and lines[0] == f"HOLD: your body log says how your aspire for g-201-01 went: entry rowan-1.a:9 reads {reads}."
+    # an act that ended otherwise than the Mind had said is asked about at once as well, by the same entry ()
+    assert [text.split(":")[0] for text in said] == ["HOLD", *["KEEP (a surprise)"] * (entry["outcome"] == "unmet")]
+    assert lines[0] == f"HOLD: your body log says how your aspire for g-201-01 went: entry rowan-1.a:9 reads {reads}."
     assert lines[2] == f"    bash core/scripts/character-record.sh --source world {record}"
     assert "Send no other aspire before this record." in lines[3] and "goal-selector.sh" in said[0]
     # a body may try a failed or stuck act again, so the wait may go on: only then is there a goal to pass over
@@ -3245,9 +3751,10 @@ def test_a_send_recorded_in_other_words_is_not_offered_for_a_goal_the_kept_words
     keep_aspire(rowan, goal="light the lamp")
     _recording(monkeypatch, rowan)
     said = _asked_after_sent(capsys, "--source", "world", "g-001-01", "sent", "write the letter")
-    assert 'About "light the lamp": Those are words of another goal, g-001-02 (world) Light the lamps by the gate.' in said
-    assert said.endswith("record it there, or its proof will not be found: "
-                         "bash core/scripts/character-record.sh --source world g-001-02 sent 'light the lamp'")
+    assert ('About "light the lamp": Its words fit another goal better, g-001-02 (world) Light the lamps by the gate, '
+            "than the one you named, g-001-01 (world) Write a letter home.") in said
+    assert said.endswith("the one you sent it for, or its proof will not be found: "
+                         "bash core/scripts/character-record.sh --source <its source> <goal-id> sent 'light the lamp'")
 
 
 @pytest.mark.parametrize("before", [None, "fill the well"], ids=["the first", "after one that another goal records"])

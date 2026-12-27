@@ -205,7 +205,7 @@ PYLAUNCH="$(rt_python_launcher)" || PYLAUNCH=python3
 REPO="${ITERATION_PUSH_REPO:-${PROJECT_ROOT:-$(cd "$SCRIPT_DIR/../.." && pwd)}}"
 
 # One spelling that native git and python both read (; the block iteration-push.sh
-# carries). A caller that sourced _platform.sh exports MSYS_NO_PATHCONV=1 (iteration-close.sh does), so
+# carries). A caller that sourced _platform.sh exports MSYS_NO_PATHCONV=1, so
 # a /c/... path reaches git.exe and python.exe as-is: every python3 "$SCRIPT_DIR/x.py" below failed
 # "can't open file" (the carry ledger read UNREADABLE, the merge audit UNMEASURED, the retire gate refused),
 # and a /c/... REPO read as "not a git repo". Converted here, below the source above, because _paths.sh
@@ -464,9 +464,24 @@ if [ -n "$CARRY_REF" ]; then
   exit $?
 fi
 
+# An unfinished framework change on a ref (a commit titled "wip") would come along with a merge, and
+# core/githooks/pre-push would then refuse this checkout's next push to main; carried as a single file it would even
+# pass that hook (). $1 = the ref, $2 = the commit of it that would come; the rest: --only <carried file>...
+# True on the check's own verdict (exit 3); anything else goes on.
+_wip_refused() {
+  local rc=0 ref="$1" tip="$2"; shift 2
+  $PYLAUNCH "$SCRIPT_DIR/wip_commit_gate.py" --repo "$REPO" --range "HEAD..$tip" --ref "$ref" "$@" >&2 || rc=$?
+  [ "$rc" = 3 ]
+}
+
 if [ -n "$PORT_REF" ]; then
   git -C "$REPO" rev-parse --verify "$PORT_REF" >/dev/null 2>&1 || {
     log "no such ref locally: $PORT_REF (run without --port first to fetch+list)" >&2; exit 1; }
+  wip_args=()
+  for wp in ${WANTED_PATHS[@]+"${WANTED_PATHS[@]}"}; do wip_args+=(--only "$wp"); done
+  if [ "${#wip_args[@]}" -gt 0 ] && _wip_refused "$PORT_REF" "${PORT_FROM:-${CARRY_TIP:-$PORT_REF}}" "${wip_args[@]}"; then
+    log "REFUSED: a file named here holds an unfinished framework change (above); nothing was carried" >&2; exit 1
+  fi
   # The path carry (header; worker_ref_port.py owns it). --tip is the audited tip. Exit 3 from the helper =
   # refused with nothing changed = this script's 1; 0 and 4 pass through.
   port_args=(--repo "$REPO" --ref "$PORT_REF")
@@ -484,6 +499,9 @@ fi
 if [ -n "$MERGE_REF" ]; then
   git -C "$REPO" rev-parse --verify "$MERGE_REF" >/dev/null 2>&1 || {
     log "no such ref locally: $MERGE_REF (run without --merge first to fetch+list)" >&2; exit 1; }
+  if _wip_refused "$MERGE_REF" "${CARRY_TIP:-$MERGE_REF}"; then
+    log "REFUSED: $MERGE_REF holds an unfinished framework change (above); nothing was merged" >&2; exit 1
+  fi
   if [ "$DO_HOLD" = 1 ]; then
     # The hold route (header; worker_ref_drain_hold.py owns it). --tip is the audited tip, the same
     # meaning it has for --carry. Exit 3 from the helper = refused with nothing changed = this
@@ -986,15 +1004,10 @@ CHECK_BREACHES=()
 # : memoize the content-bearing-merge verdict by merge sha. `git show
 # --remerge-diff` re-does the whole merge to print what the merge added, and the loop
 # below runs it once per merge commit on every ref on every run: 139 calls, ~78 of the
-# 87 s one --check took on a 12-ref box (load 28-33), against the 45 s bound
-# iteration-close.sh puts on its hourly call. So the check was killed before its
-# report finished on every box measured (one box 66 s, another 49-88 s, a developer
-# workstation 76-119 s) while the cadence marker, touched first, had already consumed
-# the slot. A recorded merge never changes, so its verdict is cached by sha in an
-# append-only file under the common git dir (derived data: deleting the file re-derives
-# every verdict). Each verdict is appended the moment it is known: a run killed at the
-# bound keeps its progress and the next slot resumes, which is what makes touch-first
-# (a failed attempt still consumes its slot) safe. Only a
+# 87 s one --check took on a 12-ref box (load 28-33). A recorded merge never changes, so
+# its verdict is cached by sha in an append-only file under the common git dir (derived
+# data: deleting the file re-derives every verdict). Each verdict is appended the moment
+# it is known, so a killed run keeps its progress and the next one resumes. Only a
 # SUCCESSFUL show is cached; a failed one keeps the old reading (content-free) and is
 # recomputed next run. The output is read in full (wc -c), never closed early
 # (head -c 1), so git's exit status is clean on every platform.
@@ -1614,10 +1627,9 @@ else
 fi
 
 if [ "$DO_CHECK" = 1 ] && [ ${#CHECK_BREACHES[@]} -gt 0 ]; then
-  # Advisory banner, exit 0 regardless: the wired caller is the reducer's close
-  # path, which must never fail on a visibility probe. The ACTING lane is the
-  # recurring consume/disposition goal ( shape b) — this banner exists
-  # so a growing backlog is impossible to not-see between that goal's runs.
+  # Advisory banner, exit 0 regardless: a finding is not a failure of the report.
+  # The ACTING lane is the recurring consume/disposition goal (), which
+  # runs this. No close runs it ().
   echo ""
   log "⚠ STRANDED WORKER WORK past thresholds (depth>$MAX_DEPTH or oldest>${MAX_AGE_H}h):"
   for b in "${CHECK_BREACHES[@]}"; do
@@ -1639,8 +1651,7 @@ fi
 # side-effect-free, or every diagnostic probe of this instrument would perturb
 # the ranking it is being used to diagnose.
 #
-# STRICTLY ADVISORY: rc swallowed. This is the reducer's close path, which must
-# never fail on a visibility instrument.
+# STRICTLY ADVISORY: rc swallowed, so a stamp that fails never fails the report.
 if [ "$DO_CHECK" = 1 ] && [ "$pull_tip_count" -gt 0 ]; then
   # --- PRODUCER GATE ( outcome 2; guard-5797, guard-5953) ---------
   # Everything above this point is a BOX-LOCAL git measurement. Everything below
@@ -1670,7 +1681,7 @@ if [ "$DO_CHECK" = 1 ] && [ "$pull_tip_count" -gt 0 ]; then
   if [ -z "$pull_this_repo" ] || [ "$pull_this_repo" != "$pull_bound_repo" ]; then
     pull_skip="SKIP-foreign-repo (--repo resolves to '${pull_this_repo:-<unresolvable>}', not the bound agent repo '$pull_bound_repo'; refusing to stamp a shared field from a foreign tree)"
   # (2) BEHIND BASE. ahead-ness here is computed against the LOCAL branch and
-  # this path deliberately does not fetch (the close path throttles), so a local
+  # this path deliberately does not fetch origin/main, so a local
   # branch behind origin MANUFACTURES outstanding tips out of already-landed
   # commits (guard-5797). Uses the last-known origin ref already in the ref
   # store — no new fetch, per the outcome's own constraint. An unresolvable

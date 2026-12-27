@@ -511,13 +511,14 @@ def test_stale_pair_positive_control_another_live_process_of_this_host(project_r
 
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="the folder of a program is read from /proc")
 @pytest.mark.parametrize("marker", ["this-host", "none"])
-@pytest.mark.parametrize("answers", [False, True], ids=["silent-port", "a-daemon-answers"])
+@pytest.mark.parametrize("answers, stale", [(None, True), ("this-homes-daemon", False), ("it-wants-a-token", False),
+                                            ("another-homes-daemon", True), ("a-daemon-with-another-number", True), ("a-web-server", True)])
 @pytest.mark.parametrize("whose", ["any-program", "another-homes-daemon", "ended-daemon"])
-def test_stale_pair_whose_number_another_program_has_now(project_root, tmp_path_factory, marker, answers, whose):
+def test_stale_pair_whose_number_another_program_has_now(project_root, tmp_path_factory, marker, answers, stale, whose):
     """After a reboot the machine has its old name, and the number can be any program's: that pair is stale. Homes
     on one machine start together, so it is easily the daemon of another one. Seen from a sealed unit, the number of
     a live daemon in another unit is some program of its own too. That daemon answers on its port, and the refusal
-    stands."""
+    stands. But the port can be somebody else's by now as well: that program doesn't answer for this home."""
     name = [] if whose == "any-program" else ["mind_api.src"]
     program = subprocess.Popen([sys.executable, "-c", "import time; print(flush=True); time.sleep(60)", *name],
                                cwd=tmp_path_factory.mktemp("neighbour") if whose == "another-homes-daemon" else project_root,
@@ -526,7 +527,21 @@ def test_stale_pair_whose_number_another_program_has_now(project_root, tmp_path_
     if whose == "ended-daemon":  # and nobody has waited for it: it still has its number
         program.kill()
         os.waitid(os.P_PID, program.pid, os.WEXITED | os.WNOWAIT)
-    server = http.server.HTTPServer(("127.0.0.1", 0), http.server.BaseHTTPRequestHandler)  # 501 is an answer too
+    said = {"this-homes-daemon": (200, b'{"ok": true, "pid": %d}' % program.pid), "it-wants-a-token": (401, b"{}"), "another-homes-daemon": (421, b"{}"),
+            "a-daemon-with-another-number": (200, b'{"ok": true, "pid": 1}'), "a-web-server": (200, b"<p>The ferry leaves at noon.</p>")}
+
+    class Answer(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):  # noqa: N802
+            status, body = said[answers] if self.headers["X-Mind-Home"] == str(project_root) else (500, b"")
+            self.send_response(status)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *_a):
+            pass
+
+    server = http.server.HTTPServer(("127.0.0.1", 0), Answer)
     if answers:
         threading.Thread(target=server.serve_forever, daemon=True).start()
     else:
@@ -536,13 +551,93 @@ def test_stale_pair_whose_number_another_program_has_now(project_root, tmp_path_
         if marker == "none":
             lifecycle.host_file(project_root).unlink()
         assert lifecycle.is_daemon_alive(project_root), "precondition: the number exists here"
-        assert lifecycle.stale_pair_reason(project_root) == (None if answers else "other-program")
+        assert lifecycle.stale_pair_reason(project_root) == ("other-program" if stale else None)
     finally:
         program.kill()
         program.communicate()
         if answers:
             server.shutdown()
             server.server_close()
+
+
+@pytest.mark.parametrize("does", ["it streams for ever", "its first lines never end", "it sends on to another address"])
+def test_what_has_the_old_port_by_now_gets_no_hold_of_the_start(project_root, monkeypatch, does):
+    """The question whether this home's daemon answers there carries the home's token. It is asked before every start
+    over an old pair: it has to come to an end, and may not follow anybody."""
+    monkeypatch.setenv("MIND_API_TOKEN", "of-this-home")
+    seen, over = [], threading.Event()
+
+    class Answer(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):  # noqa: N802
+            seen.append(self.path)
+            if does == "it streams for ever":
+                self.send_response(200)
+                self.end_headers()
+                with contextlib.suppress(OSError):
+                    while not over.wait(0.001):
+                        self.wfile.write(b"The ferry leaves at noon.\n")
+            elif does == "its first lines never end":
+                with contextlib.suppress(OSError):
+                    self.wfile.write(b"HTTP/1.1 200 OK\r\n")
+                    while not over.wait(0.001):
+                        self.wfile.write(b"X-Ferry: at noon\r\n")
+            else:
+                self.send_response(302 if self.path == "/v1/admin/health" else 200)
+                self.send_header("Location", f"http://127.0.0.1:{self.server.server_address[1]}/elsewhere")
+                self.end_headers()
+
+        def log_message(self, *_a):
+            pass
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Answer)
+    server.daemon_threads = True
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        lifecycle.write_pid_and_port_atomic(project_root, _dead_pid(), server.server_port)
+        said = []
+        asking = threading.Thread(target=lambda: said.append(lifecycle.published_health(project_root)), daemon=True)
+        asking.start()
+        asking.join(20)
+        assert said == [(302, None) if does == "it sends on to another address" else (200, None)], (said, seen)
+        assert seen == ["/v1/admin/health"], seen
+    finally:
+        over.set()
+        server.shutdown()
+        server.server_close()
+
+
+def test_the_answer_on_the_old_port_is_read_to_its_end_and_not_without_end(project_root):
+    """It can come in pieces. And what has the port by now can send as fast as it likes: that isn't all kept."""
+    sent = []
+
+    class Answer(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):  # noqa: N802
+            said = [b'{"ok": true, ', b'"pid": ', b"4321}"] if len(sent) == 0 else [b" " * (1 << 16)] * 1024
+            sent.append(0)
+            self.send_response(200)
+            self.end_headers()
+            with contextlib.suppress(OSError):
+                for piece in said:
+                    self.wfile.write(piece)
+                    self.wfile.flush()
+                    sent[-1] += len(piece)
+                    if len(said) == 3:
+                        time.sleep(0.1)
+
+        def log_message(self, *_a):
+            pass
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Answer)
+    server.daemon_threads = False  # so that server_close waits for the answers to end
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        lifecycle.write_pid_and_port_atomic(project_root, _dead_pid(), server.server_port)
+        assert lifecycle.published_health(project_root) == (200, 4321)
+        assert lifecycle.published_health(project_root, timeout=60) == (200, None)  # so that only the size can end it
+    finally:
+        server.shutdown()
+        server.server_close()
+    assert sent[1] < 1 << 25, f"{sent[1] >> 20} of 64 MiB went out"
 
 
 def test_stale_pair_without_a_pair(project_root):

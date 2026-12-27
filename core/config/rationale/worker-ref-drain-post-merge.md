@@ -52,9 +52,11 @@ not measure; the 4 is for faults outside any check.
 
 ## Why the touched tests run in addition to the scoped suite
 
-The scoped runner maps from changed SOURCE files to the tests that reference them, and drops test
-files from the changed set. A test file nothing else changed is selected by nothing: one the merge
-added for a module outside the diff, or one it modified for unchanged code. The g-306-284 record's own
+Until 2026-12-24 the scoped runner mapped only from changed SOURCE files to the tests that reference
+them. A test file nothing else changed was selected by nothing: one the merge added for a module
+outside the diff, or one it modified for unchanged code. It runs a changed test file itself now, but
+is silent about one whose tests all carry the `daemon_integration` mark, so nothing of it ran. This
+check names such a file. The g-306-284 record's own
 correction (occurrence 129) names the verification as "the test files the merge ADDED, plus direct
 coverage of every module it CHANGED". The scoped suite is the second half; the first half is run
 directly. Modified files are included because the blind spot is the same for them. The filter is

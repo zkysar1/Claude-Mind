@@ -6,12 +6,9 @@ cmd_init / cmd_reset / cmd_clear_identity / cmd_ages. Working memory is
 PER-AGENT: ctx.paths.agent / session / working-memory.yaml.
 
 BYTE-COMPATIBILITY: wm.py does NOT use _fileops.locked_modify_yaml — it has
-its own write path (wm.py write_yaml): plain `yaml.dump(data, f,
-default_flow_style=False, allow_unicode=True, sort_keys=False)` with the
-DEFAULT Dumper (NOT CSafeDumper), atomic PER-WRITER-tmp+replace, and NO
-history/changelog. _write_wm below replicates that EXACTLY. Using CSafeDumper
-here would be a silent divergence — wm.py uses the default Dumper, so we must
-too.
+its own write path (wm.py write_yaml): the text of _yaml_dump.dump_text,
+atomic PER-WRITER-tmp+replace, and NO history/changelog. _write_wm below
+replicates that EXACTLY, through the same dump_text.
 
 The temp name was `tmp(.yaml.tmp)` — deterministic and shared — until
 g-115-10223 ported wm.py's `mkstemp` here. Read that as a standing warning
@@ -48,6 +45,7 @@ import yaml
 from .. import file_locks
 from ..agent_paths import assert_not_cruft
 # file_locks put core/scripts on sys.path above, so this bare import resolves.
+from _yaml_dump import dump_text  # noqa: E402
 from _yaml_load import safe_load as _yaml_safe_load  # noqa: E402
 from storage_backend import replace_with_retry  # noqa: E402
 import wm_temp_hygiene as _tmp_hygiene  # noqa: E402
@@ -58,8 +56,7 @@ import wm_temp_hygiene as _tmp_hygiene  # noqa: E402
 #: working-memory write re-parsed the whole file pure-Python: alpha's 8.6 MB
 #: working memory took 18.19 s against 1.53 s, identical objects ().
 #: Both twins read through _yaml_load, which retries the pure scanner when
-#: libyaml refuses a document. The WRITER stays on the default Dumper: CDumper's
-#: bytes differ.
+#: libyaml refuses a document.
 _SAFE_LOADER = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
 
 # --- Constants lifted verbatim from wm.py ---------------------------------
@@ -629,7 +626,7 @@ def _read_yaml(path: Path) -> dict:
 
 
 def _write_wm(path: Path, data: dict) -> None:
-    """Port of wm.py write_yaml: default Dumper, PER-WRITER tmp + replace.
+    """Port of wm.py write_yaml: _yaml_dump.dump_text, PER-WRITER tmp + replace.
 
     THIS is the production working-memory writer. wm-set.sh / wm-append.sh are
     daemon-only (no Python CLI fallback), so every production WM write lands
@@ -721,7 +718,7 @@ def _write_wm(path: Path, data: dict) -> None:
             raise
         try:
             with f:
-                yaml.dump(data, f, default_flow_style=False, allow_unicode=True, sort_keys=False)
+                f.write(dump_text(data))
                 # : fsync before rename — a bare tmp.replace survives a crash
                 # in metadata only (NTFS all-0x00 signature). Local durability concern;
                 # the raw-local-write rationale above is unaffected.
@@ -1015,34 +1012,6 @@ def _carrier_mod(ctx):
         return None
 
 
-def _body_merge_mod(ctx):
-    """core/scripts/body-merge.py, or None ().
-
-    Lazily file-loaded for the same reason `_carrier_mod` above does it: this
-    package's relative imports make a top-level `import` of a core/scripts
-    module fail (the filename carries a hyphen, so a plain import cannot name
-    it at all). Cached in sys.modules by the module itself, so the drain pays a
-    dict lookup per write. Returning None on any failure is the contract —
-    the hash ring is an accelerator in front of a merge that still happens, so
-    a missing helper degrades to today's behaviour rather than failing a drain.
-    """
-    try:
-        mod_path = (ctx.paths.project_root / "core" / "scripts"
-                    / "body-merge.py")
-        cached = sys.modules.get("body_merge_ring")
-        if cached is not None:
-            return cached
-        spec = importlib.util.spec_from_file_location(
-            "body_merge_ring", mod_path)
-        mod = importlib.util.module_from_spec(spec)
-        sys.modules["body_merge_ring"] = mod
-        spec.loader.exec_module(mod)
-        return mod
-    except (ImportError, OSError, AttributeError):
-        sys.modules.pop("body_merge_ring", None)
-        return None
-
-
 #  — the drain must record what it removed, or the next merge of
 # that Body re-delivers it.
 #
@@ -1056,13 +1025,12 @@ def _body_merge_mod(ctx):
 #
 # THE FIX: every entry the drain removes gets its content hash into
 # `capture_consumed_hashes[slot]` under the same lock, so `merge_wm`'s existing
-# watermark path suppresses it. `body-merge.py` owns the hash function
-# (`_content_hash`); this helper loads that module by path (hyphenated
-# filename — a plain import cannot name it) and falls back to a local replica
-# of the SAME sha1(json.dumps(..., sort_keys=True, default=str,
-# ensure_ascii=True)) expression if the module cannot be loaded. The replica is
-# the same formula, not a second source of truth, and the drift test in
-# core/scripts/tests/test_drain_consumed_ring.py pins agreement.
+# watermark path suppresses it. `_content_hash` below is a verbatim copy of
+# `body-merge.py::_content_hash`, not an import: body-merge.py imports wm, which
+# raises at import without an agent name, and the daemon has none. A load inside
+# a broad except made every ring write a silent no-op (2026-12-25; guard-547:
+# daemon code copies the CLI helper).
+# mind_api/tests/test_drain_consumed_ring_g115_15978.py pins agreement.
 #
 # Bounded append: the ring is keyed by slot and must stay bounded. New hashes
 # are appended and the list capped at CONSUMED_HASHES_CEILING (the same hard
@@ -1071,6 +1039,15 @@ def _body_merge_mod(ctx):
 # are the ones that matter. A cap that evicted newest-first would re-open the
 # defect for exactly the entries most recently drained.
 _CONSUMED_RING_CEILING = 20000
+
+
+def _content_hash(item) -> str:
+    """Verbatim copy of body-merge.py `_content_hash` (see the note above)."""
+    try:
+        blob = json.dumps(item, sort_keys=True, default=str, ensure_ascii=True)
+    except (TypeError, ValueError):
+        blob = repr(item)
+    return hashlib.sha1(blob.encode("utf-8")).hexdigest()
 
 
 def _record_removed_hashes(ctx, data, slot, removed_entries) -> None:
@@ -1084,18 +1061,7 @@ def _record_removed_hashes(ctx, data, slot, removed_entries) -> None:
     happens today.
     """
     try:
-        bmg = _body_merge_mod(ctx)
-        if bmg is not None:
-            hashes = [bmg._content_hash(e) for e in removed_entries]
-        else:
-            def _replica(item):
-                try:
-                    blob = json.dumps(item, sort_keys=True, default=str,
-                                      ensure_ascii=True)
-                except (TypeError, ValueError):
-                    blob = repr(item)
-                return hashlib.sha1(blob.encode("utf-8")).hexdigest()
-            hashes = [_replica(e) for e in removed_entries]
+        hashes = [_content_hash(e) for e in removed_entries]
         slots = data.get("slots")
         if not isinstance(slots, dict):
             slots = {}
@@ -1265,7 +1231,7 @@ def set_slot(ctx) -> "Response":  # type: ignore[name-defined]
                 # stall lets a peer stale-break this lock and write, the token
                 # re-read catches it and the cycle re-reads fresh + re-runs the
                 # merge-gate + set on the peer's landed loop_state. The
-                # byte-compat _write_wm (default Dumper) is preserved unchanged.
+                # atomic _write_wm is preserved unchanged.
                 from _fileops import loop_state_cas_retry
 
                 err_box = {}

@@ -31,7 +31,10 @@ from gates import goal_duplication as gate  # noqa: E402
 
 _OBJECT = {"id": "g-001-09", "title": "A whole goal", "description": "its text"}
 _NOT_TEXT = [("description", _OBJECT), ("description", ["a"]), ("description", 7),
-             ("description", True), ("title", _OBJECT), ("title", 7), ("title", None)]
+             ("description", True), ("title", _OBJECT), ("title", 7), ("title", None),
+             ("progress_note", _OBJECT), ("outcome_note", 7), ("outcome_notes", ["a"]),
+             ("notes", True), ("evidence_note", _OBJECT), ("coordination_note", 1.5),
+             ("verification_notes", ["a"])]
 
 
 class _StubCtx:
@@ -76,8 +79,9 @@ def test_update_refuses_and_names_the_field_and_the_form(field, value):
 @pytest.mark.parametrize("value", [
     "plain", "", "{braces} that are prose", "[appended:note] prose", None])
 def test_update_keeps_text_and_the_null_that_clears(value):
-    resp, _ref, _cap = _run_update_goal_gates(_StubCtx(), "g-001-01", "description", value)
-    assert resp is None
+    for field in ("description", "progress_note"):
+        resp, _ref, _cap = _run_update_goal_gates(_StubCtx(), "g-001-01", field, value)
+        assert resp is None, field
 
 
 @pytest.mark.parametrize("field,value", _NOT_TEXT)
@@ -130,17 +134,17 @@ def _new_goal(**kw):
                  "priority": "MEDIUM", "origin_signal": "user_directive"}, **kw)
 
 
-def _break_stored(root, value):
+def _break_stored(root, value, field="description"):
     """Store the bad value behind the daemon's back, as an older daemon did."""
     store = root / "world" / "aspirations.jsonl"
     recs = [json.loads(x) for x in store.read_text(encoding="utf-8").splitlines() if x.strip()]
     for rec in recs:
         if rec["id"] == "asp-001":
-            rec["goals"][0]["description"] = value
+            rec["goals"][0][field] = value
     store.write_text("".join(json.dumps(r) + "\n" for r in recs), encoding="utf-8")
 
 
-@pytest.mark.parametrize("field", ["title", "description"])
+@pytest.mark.parametrize("field", ["title", "description", "progress_note", "outcome_note"])
 def test_add_goal_refuses_an_object(running_daemon, field):
     _root, port = running_daemon
     status, text = _post(port, "add-goal", _ASP, _new_goal(**{field: _OBJECT}))
@@ -166,6 +170,34 @@ def test_one_broken_record_does_not_stop_a_filing(running_daemon, capfd):
     assert status == 200, text
     lines = [x for x in capfd.readouterr().err.splitlines() if "holds no text in" in x]
     assert len(lines) == 1 and "g-001-01" in lines[0] and "description" in lines[0]
+
+
+# ── search ──
+
+def _query(port, **params):
+    req = urllib.request.Request(
+        f"http://127.0.0.1:{port}/v1/aspirations/query?{urllib.parse.urlencode(params)}")
+    req.add_header("X-Mind-Agent", "alpha")
+    try:
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            return resp.status, resp.read().decode("utf-8")
+    except urllib.error.HTTPError as e:
+        return e.code, e.read().decode("utf-8")
+
+
+@pytest.mark.parametrize("field", ["title", "description"])
+@pytest.mark.parametrize("param,needle,expected", [
+    ("description_contains", "two", "g-001-02"),
+    ("title_contains", "second", "g-001-02"),
+])
+def test_search_answers_past_a_broken_record(running_daemon, field, param, needle, expected):
+    root, port = running_daemon
+    goals = [_BASE[0], dict(_BASE[1], description="two")]
+    assert _post(port, "update", _ASP, {"goals": goals})[0] == 200
+    _break_stored(root, _OBJECT, field)
+    status, text = _query(port, **{param: needle})
+    assert status == 200, text
+    assert [g["goal_id"] for g in json.loads(text)] == [expected], text
 
 
 # ── the duplicate searches that read stored goals ──
@@ -211,6 +243,34 @@ def test_one_broken_record_does_not_stop_a_defer_from_filing_its_unblock(
     status, text = _post(port, "update-goal", {
         "id": "g-001-02", "field": "defer_reason", "source": "world"}, "blocked on user feedback")
     assert status == 400 and json.loads(text).get("filed_unblock_id"), text
+
+
+# ── the query ──
+
+def _query(port, **params):
+    req = urllib.request.Request(
+        f"http://127.0.0.1:{port}/v1/aspirations/query?{urllib.parse.urlencode(params)}")
+    req.add_header("X-Mind-Agent", "alpha")
+    try:
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            return resp.status, resp.read().decode("utf-8")
+    except urllib.error.HTTPError as e:
+        return e.code, e.read().decode("utf-8")
+
+
+@pytest.mark.parametrize("field,value", [("title", _OBJECT), ("title", None),
+                                         ("description", _OBJECT), ("description", ["a"])])
+def test_a_text_search_answers_past_a_broken_record(running_daemon, capfd, field, value):
+    root, port = running_daemon
+    rows = [dict(g, title="Needle " + g["title"], description="needle") for g in _BASE]
+    assert _post(port, "update", _ASP, {"goals": rows})[0] == 200
+    _break_stored(root, value, field)
+    status, text = _query(port, **{field + "_contains": "needle"})
+    assert status == 200, text
+    assert [row["goal_id"] for row in json.loads(text)] == ["g-001-02"]
+    warned = [x for x in capfd.readouterr().err.splitlines() if "holds no text in" in x]
+    assert len(warned) == (0 if value is None else 1), warned  # a null is no broken record
+    assert all("g-001-01" in x and field in x for x in warned)
 
 
 # ── the check ──

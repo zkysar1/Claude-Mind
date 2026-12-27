@@ -985,6 +985,11 @@ class OwnCloudBackend:
         # so it always reflects the latest refresh — which, in an RMW cycle,
         # immediately precedes the _put that reads it under the same lock.
         self._diverged_keys: set = set()
+        # g-378-15801: S3 key -> (store ETag, mirror md5) the version-identity adopt said
+        # "does not apply" to on a declined read (_adopt_peer_mirror), and the keys whose
+        # adopt is in flight, so a declined state costs one version listing per process.
+        self._peer_adopt_na: dict = {}
+        self._peer_adopt_busy: set = set()
         # g-328-21: CAS (If-Match compare-and-swap) conflict telemetry. Per-process
         # counters (reset on daemon restart); the durable cross-restart measurement
         # surface is the per-event _LOG line emitted from _merge_reconcile_put.
@@ -1918,6 +1923,7 @@ class OwnCloudBackend:
         ledger; `restored` is never expected to be non-empty, and when it is the pass has met the 412 window."""
         key = self._s3_key(path)
         rel = self._rel_of_key(key)
+        tm = self.gc_last_timings = {}  # seconds per phase of THIS pass, read by the runner (g-374-18143); empty when it stopped early
 
         def result(stopped, plan=None, led=None, run_id=None, deleted=(), restored=(), skipped=None):
             return _composite.GcApplied(stopped, plan, dict(ledger if led is None else led), run_id,
@@ -1927,12 +1933,15 @@ class OwnCloudBackend:
             return result("gc-not-enabled")
         if not _composite.gc_grace_ok(grace_s):
             return result("grace-below-floor")
+        t_phase = time.monotonic()
         enum = self.composite_gc_enumerate(path, ledger, now, grace_s=grace_s, max_delete=max_delete)
+        tm["enumerate_s"] = round(time.monotonic() - t_phase, 3)
         plan = enum.plan
         if plan.refused:
             return result(plan.refused[0], plan, plan.ledger)
         env_root = self._customer_prefix() + self.env_id + "/"
         run_id = _composite.gc_run_id(now, plan.delete)
+        t_phase = time.monotonic()
         archived: dict = {}
         skipped: dict = {}
         for name in plan.delete:
@@ -1978,6 +1987,7 @@ class OwnCloudBackend:
                               "version_id": version_id, "versions": versions,
                               "last_modified": enum.items[name]["last_modified"],
                               "first_seen": enum.items[name]["first_seen"]}
+        tm["archive_s"] = round(time.monotonic() - t_phase, 3)
         if not archived:
             return result(None, plan, plan.ledger, skipped=skipped)
         receipt_key = _composite.gc_receipt_key(env_root, run_id)
@@ -1992,7 +2002,10 @@ class OwnCloudBackend:
                                "into a local mirror: the sync layer would push it as a file. On a versioned store "
                                "the pass deletes by version id: `versions` names what was removed, and no "
                                "noncurrent copy remains, so the archive object is the only copy.")}
+        t_phase = time.monotonic()
         self._gc_put_receipt(receipt_key, receipt)
+        tm["receipt_s"] = round(time.monotonic() - t_phase, 3)
+        t_phase = time.monotonic()
         deleted: list = []
         restored: list = []
         stopped = None
@@ -2047,13 +2060,41 @@ class OwnCloudBackend:
             exc.gc_progress = {"run_id": run_id, "deleted": deleted, "skipped": skipped}
             raise
         finally:
+            tm["delete_s"] = round(time.monotonic() - t_phase, 3)  # head reads, per-object looks, deletes and read-backs
+            t_phase = time.monotonic()
             try:
                 restored = self.composite_gc_restore(path, run_id)
             finally:
+                tm["restore_s"] = round(time.monotonic() - t_phase, 3)
                 receipt.update(status=status, deleted=deleted, restored=restored, skipped=skipped)
                 self._gc_put_receipt(receipt_key, receipt)
         return result(stopped, plan, {n: t for n, t in plan.ledger.items() if n not in deleted}, run_id,
                       deleted, restored, skipped)
+
+    def composite_missing_segments(self, path: PathLike) -> List[str]:
+        """The segment names the head at `path` names and the store lacks (g-378-15917): one HEAD per name, so it costs what the
+        head names and not what the segment directory holds. A name counts only when a second read of the head still names it.
+        Nothing for a store off the allowlist, no head, or a whole object."""
+        key = self._s3_key(path)
+        if not _composite.reads_composite(self._rel_of_key(key)):
+            return []
+
+        def named() -> frozenset:
+            head = self._gc_read_head(key)
+            return _composite.head_object_names(head) if head is not None and _composite.is_head(head) else frozenset()
+
+        def lacks(name: str) -> bool:
+            return not self._gc_present(_composite.segment_s3_key(key, name))
+
+        missing = [n for n in sorted(named()) if lacks(n)]
+        if not missing:
+            return []
+        still = named()
+        return [n for n in missing if n in still and lacks(n)]
+
+    def composite_head_writer(self, path: PathLike) -> str:
+        """Which box wrote the head at `path`: its copy of the store holds every byte that head names (g-378-15917)."""
+        return self._head_writer(self._s3_key(path))
 
     def composite_gc_restore(self, path: PathLike, run_id: str) -> List[str]:
         """g-358-202 (U2e): put back from the archive of delete pass `run_id` every object that the CURRENT head
@@ -2589,6 +2630,10 @@ class OwnCloudBackend:
                 # baseline that cannot be READ; multipart with local == baseline
                 # or no baseline returns "download" so its fence refreshes --
                 # see _overwrite_decision, 2026-07-02 freeze fix, g-115-13154.)
+                # g-378-15801: unless the mirror is a copy of a version the store still
+                # retains (git checks out a peer agent's committed queue): then adopt it.
+                if self._adopt_peer_mirror(path, local, key, etag):
+                    return local
                 self._diverged_keys.add(key)
                 return local
             # decision == "download" -> fall through to the pull below.
@@ -2879,6 +2924,70 @@ class OwnCloudBackend:
         except Exception as e:  # noqa: BLE001 - unknown is not current
             _LOG.debug("manifest peek for %s failed: %s", path, e)
             return False
+
+    def _adopt_peer_mirror(self, path: PathLike, local: Path, key: str, etag: str) -> bool:
+        """A read declined a file under the agents root as both-diverged: adopt the
+        store copy when the version listing proves the mirror holds nothing the store
+        never held (g-378-15801). True when the mirror now holds the store's bytes.
+
+        Git tracks a peer agent's queue, and the bytes it checks out are that agent's
+        own, committed after its runner wrote them to the store. So the mirror equals a
+        RETAINED store version while the baseline is the older version this box last
+        pulled, and every read lands in `no_clobber`. The lane that repairs exactly that
+        state (owncloud_sync._version_identity_adopt, g-115-6827) ran only in the push
+        sweep, which skips a peer agent's files (H4a), and the pull sweep covers world
+        and meta only, so nothing on the box ever adopted it (one copy measured stuck
+        from 2026-11-02 to 2026-11-24). This calls the lane and copies none of its steps
+        (guard-2676): it archives the mirror, re-stamps the baseline under the manifest
+        lock, then pulls, and it declines a multipart or transport-encoded object, a
+        delete marker, a revert, and bytes no version holds (a CRLF checkout among them).
+
+        The agents root only: the sweep runs the lane on every world and meta file each
+        pass, and telling a peer's dir from this box's own would cost a claim-table read
+        per declined read. An owned agent's file that reaches here is repaired the same
+        lossless way the sweep would repair it. A state the lane declined is remembered
+        per (store ETag, mirror md5), so it costs one version listing per process, not
+        one per read; any error keeps the mirror as found."""
+        if key in self._peer_adopt_busy or not self._under_agents_root(local):
+            return False                # busy: the lane's own pull re-entered this branch
+        try:
+            local_md5 = hashlib.md5(local.read_bytes()).hexdigest()
+        except OSError:
+            return False
+        if self._peer_adopt_na.get(key) == (etag, local_md5):
+            return False
+        self._peer_adopt_busy.add(key)
+        try:
+            import owncloud_sync as ocs
+            _mtime, baseline_md5 = ocs._manifest_entry(ocs._manifest_peek(self._rel(path)))
+            if baseline_md5 is None:
+                got = ocs._ADOPT_NA     # a no_clobber with no baseline is the fail-closed read
+            else:
+                got = ocs._version_identity_adopt(
+                    self, local, local_md5=local_md5, baseline_md5=baseline_md5,
+                    store_etag=etag, stats={}, dry_run=False)
+            if got is ocs._ADOPT_NA:
+                self._peer_adopt_na[key] = (etag, local_md5)
+                return False
+            return got is not None
+        except Exception as e:  # noqa: BLE001 -- a failed adopt keeps the no_clobber read
+            self._peer_adopt_na[key] = (etag, local_md5)
+            _LOG.warning("owncloud _refresh: mirror adopt failed for %s (%s: %s); kept as "
+                         "found (g-378-15801)", self._rel(path), type(e).__name__, e)
+            return False
+        finally:
+            self._peer_adopt_busy.discard(key)
+
+    def _under_agents_root(self, local: Path) -> bool:
+        """Is `local` inside the agents root (g-378-15801)?"""
+        for root, prefix in self._roots:
+            if prefix == "agents":
+                try:
+                    Path(local).relative_to(root)
+                    return True
+                except ValueError:
+                    return False
+        return False
 
     def _overwrite_decision(self, path: PathLike, local: Path, etag: str,
                             remote_plain_md5: Optional[str] = None,
@@ -3568,7 +3677,8 @@ class OwnCloudBackend:
         plan = None
         if len(body) >= _composite.MIN_RAW_BYTES:
             held = self._composite_heads.get(key)
-            old_head = held[1] if held is not None and held[0] == kw.get("IfMatch") else None
+            old_head = (held[1] if held is not None and held[0] == kw.get("IfMatch")
+                        else self._replaced_head(kw))
             try:
                 plan = _composite.plan_write(old_head, body)
             except _composite.NotSplittable as exc:
@@ -3605,6 +3715,28 @@ class OwnCloudBackend:
         r = self.s3.put_object(**self._stamped(hkw))
         self._composite_heads[key] = (r["ETag"], head)
         return r
+
+    def _replaced_head(self, kw: dict) -> Optional[bytes]:
+        """The composite head the write `kw` begins is about to replace, read from the store under the write's own
+        fence, for a process that does not hold it (g-378-15917): after a restart, or when another process on the box
+        put the newest file on the mirror. Without it the plan names every segment, and each one costs a refused PUT
+        and a HEAD, one after another, with the store's lock held (326 requests on a 164-segment store).
+
+        The bytes only say which segments may be left out, and IfMatch ties them to the version the head PUT is
+        fenced on, so a head that moves in between fails that PUT as before. None (a create, a whole object, a refused
+        or failed read) leaves the plan as it was: every segment, created if absent."""
+        if not kw.get("IfMatch"):
+            return None
+        try:
+            obj = self.s3.get_object(Bucket=self.bucket, Key=kw["Key"], IfMatch=kw["IfMatch"])
+            if obj.get("ContentEncoding"):  # a head is stored plain: this is a whole object, so do not download it
+                obj["Body"].close()
+                return None
+            return obj["Body"].read()
+        except Exception as exc:  # noqa: BLE001 - only a shortcut; the write below meets any real fault itself
+            _LOG.warning("owncloud composite: the head of %s could not be read before the write (%s); every segment "
+                         "is offered", kw["Key"], type(exc).__name__)
+            return None
 
     def _freshen_segment(self, skw: dict) -> None:
         """g-358-202 (e): a segment PUT answered 412, so the object is already there, and the head this write is

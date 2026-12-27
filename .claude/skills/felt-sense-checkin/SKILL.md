@@ -103,120 +103,56 @@ INERT without `--full`. Same applies to `defer_reason` / `blocked_by` /
 `blocker_ref` in Phase 3.
 
 **BOTH queries carry signal — do not skim the first expecting nothing**
-(guard-2467). The claim path itself does not flip status: it writes
-`claimed_by` / `claimed_at` / `started` and leaves status at `pending`. But the
-loop does not stop there — `aspirations-loop-digest.md` Phase 4 issues a
-SEPARATE `aspirations-update-goal.sh status in-progress` immediately after the
-claim. So `in-progress` IS occupied in the ordinary configuration, routinely,
-and on a busy fleet it is the LARGER of the two partner-work surfaces. A zero
-from it is a timing artifact — the window between a partner's claim and that
-second call — never a fact about the fleet. (This paragraph read "the first one
-is usually empty" until 2026-08-19; that was measured wrong the day after it was
-written, 0 rows → 9 rows on the same box, and the correction is folded in here
-rather than left downstream of it.)
+(guard-2467). Do NOT "fix" this by deleting the first query. Read its zero as
+"no worker Bodies active", never as "no out-of-cycle work found" — the
+guard-1715 class, where a scan with an empty population reports clean
+identically to one that examined everything.
 
 > **The dated readings that used to live here — every box, kernel, count,
 > composition and tally, verbatim — moved to
 > `world/readings/felt-sense-readings.md` on 2026-08-19 (g-115-5766).**
-> Nothing was deleted; 91,652 B of snapshots had pushed this file to 146,036 B
-> against a 65,536 B injection ceiling, so the skill was arriving TRUNCATED and a
-> third of the series was unreachable by the ritual that appends to it. Read the
-> ledger when you are checking whether a reading is stale, tracing how a rule
-> below was derived, or adding a reading. **Append new readings THERE, never
+> Read the ledger when you are checking whether a reading is stale, tracing how a
+> rule below was derived, or adding a reading. **Append new readings THERE, never
 > here** — this block asked for exactly that while offering nowhere else to put
 > one, which is why forty-one arrived anyway.
 >
-> What follows is the METHOD, which is what a reader needs at the moment of use.
->
 > **1. THE COUNT IS A STOCK, NEVER A FLOW — so no delta between two readings is
-> a rate.** `status` is written by later writes, so records migrate INTO and OUT
-> OF this view continuously: arrivals and drains are both invisible and only the
-> net is observed. `180 → 201` is not "+21 arrivals". This also makes the series
-> UNREPRODUCIBLE BY CONSTRUCTION, so guard-1835's remedy (re-derive the prior
-> point with your current predicate) cannot be executed on it — the moving-census
-> shape its 2026-08-08 amendment names, where numerator and denominator both move
-> under a byte-identical query. Record your instant beside your count.
+> a rate.** Record your instant beside your count.
 >
-> **2. THE VANTAGE DECIDES WHICH COLUMN CARRIES THE PROTECTION.** The partner and
-> foreign-sid counters swap ENTIRELY with who is asking: one agent reading its OWN
-> queue measured *0 partner / 196 foreign-sid*; another agent reading the SAME
-> population a day later measured *207 partner / 0 foreign-sid*. Neither column
-> alone describes the population, and no successor can inherit either row's column
-> advice. Check whose name fills `claimed_by` before deciding which counter means
-> anything. This is why rule 4 of the Multi-Agent Safety Rule mandates all four
-> counters rather than a single skip count — the four-reason tally is readable
-> from any vantage, which is what makes the series survivable at all.
+> **2. THE VANTAGE DECIDES WHICH COLUMN CARRIES THE PROTECTION.** Check whose
+> name fills `claimed_by` before deciding which counter means anything.
 >
-> **3. AN IDENTICAL COUNT IS NOT A STILL QUEUE — DIFF THE COMPOSITION.** Two
-> readings have come back byte-identical on the count and differed on every
-> claimant (`alpha 24 + echo 4 + zeta 1` → `alpha 28 + echo 1`). Observed as a
-> positive case on both queries now. An "identical" reading bounds the NET at
-> zero and says nothing about the flow.
+> **3. AN IDENTICAL COUNT IS NOT A STILL QUEUE — DIFF THE COMPOSITION.** An
+> "identical" reading bounds the NET at zero and says nothing about the flow.
 >
 > **4. PROBE CLAIMANT LIVENESS BEFORE A BIG NUMBER BECOMES A CONCLUSION ABOUT A
 > PARTNER.** `liveness-check.sh --agent <claimant>` in the same breath as the
-> count. Depth here is throughput (arrivals outpacing reducer drain), and it has
-> been confirmed as throughput rather than a wedge on every reading that probed.
-> The check is REAL and THRESHOLD-FRAGILE: it has read the same agent `dormant`
-> at 7.9h while that agent was claimed-then-worked-then-quiet, not stale. Record
-> the age, not just the verdict.
+> count. Record the age, not just the verdict.
 >
 > **5. DO NOT READ THE AGGREGATE ALONE — THERE ARE TWO COMPARTMENTS**
 > (guard-4128). A small total can be a drained first compartment sitting beside a
 > replenishing second one, and reading the sum inverted the verdict once already.
-> Every reading before the 34th measured ONE compartment.
 >
-> **6. A SMALL MUTABLE COUNT IS THE GATES WORKING, NEVER A SMALL POPULATION.**
-> Readings of 141, 180 and 201 rows have returned 2, 1 and 0 mutable. Do not read
-> the ownership gates' correct refusal as an empty queue.
+> **6. A SMALL MUTABLE COUNT IS THE GATES WORKING, NEVER A SMALL POPULATION.** Do
+> not read the ownership gates' correct refusal as an empty queue.
 >
-> **7. RECORD `hostname` AND `uname -r` VERBATIM, NEVER A NICKNAME.** A nickname has
-> named at least two different machines. A reading you cannot attribute is a
-> reading you cannot trust.
+> **7. RECORD `hostname` AND `uname -r` VERBATIM, NEVER A NICKNAME.**
 
+On a fleet running worker Bodies, a worker finishes a goal and DELIBERATELY
+leaves it at `in-progress` for its reducer Mind to close. **(a) The
+discriminator is `outcome_note`, not claim age** — age looks like staleness
+under both readings, and reading 64h as abandonment is how a false "the
+partner's close path is broken" goal gets filed (nearly filed here, one probe
+short). Probe field presence across STATUSES, not within one, before calling
+anything schema-absent. The fields that do carry worker/reducer attribution here
+are `completed_by` / `executed_by` and their `_sid` twins; `completed_date` is a
+partial legacy twin of `completed_at` (3628/4193) and is not a substitute for
+it. **(c) `claimed_by is null` does NOT make a worker-delivered goal free to
+close.** Read `executed_by` and the `outcome_note` before the null claim
+persuades you.
 
-**93 of 95 carried a non-empty `outcome_note`, and the notes state their own
-holder contract verbatim** — *"Held in-progress for the reducer; completed_by NOT
-set"*, *"worker never sets completed_by, g-306-233"*. On a fleet running worker
-Bodies, a worker finishes a goal and DELIBERATELY leaves it at `in-progress` for
-its reducer Mind to close. So this query returns a standing **delivery queue**,
-not the claim→status window the 2026-08-06 reading described (ledger), and its
-depth tracks reducer drain rate rather than partner health.
-
-Three operational consequences. **(a) The discriminator is `outcome_note`, not
-claim age** — age looks like staleness under both readings, and reading 64h as
-abandonment is how a false "the partner's close path is broken" goal gets filed
-(nearly filed here, one probe short). **(b) A zero from a field-presence probe on
-THIS population is about the population, not about the schema — and I got that
-backwards in the first version of this paragraph, which said `verified_at` and
-`completed_at` "are NOT in this schema at all".** Corrected by measuring all 6,157
-goals the same day: `verified_at` really is absent (**0/6157**, every status), but
-`completed_at` is present on **4193/4193 completed, 313/313 skipped, 17/17
-decomposed, 2/2 expired** — 100% of every TERMINAL status — and only 1/100 of
-in-progress. It is written by the close path (`aspirations-complete-by.sh`), so it
-is *correctly* near-zero here and the schema conclusion drawn from that zero was
-false. This is rb-245 turned on its author: invoking "verify the field exists
-before believing a zero" for one field and then extending the same zero to a
-neighbouring field that does exist. Probe field presence across STATUSES, not
-within one, before calling anything schema-absent. The fields that do carry
-worker/reducer attribution here are `completed_by` / `executed_by` and their
-`_sid` twins; `completed_date` is a partial legacy twin of `completed_at`
-(3628/4193) and is not a substitute for it. **(c) `claimed_by is null` does NOT make a worker-delivered goal
-free to close.** All 3 unclaimed rows here were the executing agent's work — one
-carried a literal `REDUCER:` instruction, one said "verdict NOT yet claimed", one
-had `executed_by` set — and closing any of them would appropriate the reducer's
-close and misattribute `completed_by` (guard-2931). Read `executed_by` and the
-`outcome_note` before the null claim persuades you.
-
-Do NOT "fix" this by deleting the first query. `in-progress` is a real
-status the update-goal path supports (`aspirations_write.py` carries an
-`old_status != "in-progress"` takeover guard), and worker-executed goals do
-occupy it (g-306-169) — so the query goes live the moment worker Bodies run,
-which is precisely when a two-writer race is most likely. It is empty in
-THIS configuration, not empty by construction. Read its zero as "no worker
-Bodies active", never as "no out-of-cycle work found" — the guard-1715 class,
-where a scan with an empty population reports clean identically to one that
-examined everything.
+The measurements and derivations behind these rules, verbatim:
+`core/config/rationale/felt-sense-phase2-readings.md`.
 
 ### Multi-Agent Safety Rule (MANDATORY)
 
@@ -229,15 +165,8 @@ partner work mid-execution, NOT orphan state. Before any mutation:
    If `claimed_by` is set AND `claimed_by != $MIND_AGENT`, the goal is
    partner work — SKIP it. Do NOT reset to pending. Do NOT mark completed.
 
-   **Why the name alone is not ownership (g-115-5147, measured).** Under the
-   Mind/Body split one agent runs several SESSIONS, so `claimed_by ==
-   $MIND_AGENT` is true for a LIVE peer instance of yourself, and the name
-   test reads that as "mine, safe to mutate". The same 32 records were counted
-   from two sessions minutes apart: the reducer saw foreign=13/13, the holding
-   worker Body saw foreign=0/17. **Identical records, opposite verdict, decided
-   only by which session is asking** — which is exactly why the name test
-   FEELS safe: from inside the holding session it is correct on every row, and
-   it is wrong on every row from anywhere else.
+   Why the name alone is not ownership (g-115-5147, measured):
+   `core/config/rationale/felt-sense-phase2-readings.md` § Multi-Agent Safety Rule.
 2. **Cross-reference `world/changelog.jsonl`** when `in_flight` is ambiguous
    (e.g., null but the goal status looks suspicious). The changelog records
    "who wrote what when" for THIS BOX only — `in_flight` is a snapshot that
@@ -304,27 +233,13 @@ Output: "  fields: claimed_by {n_name}/{n_candidates}, claimed_by_sid {n_sid}/{n
 # mutating anything, and do not assume the surviving field is the safe one to ignore.
 ```
 
-**Origin**: g-115-683 incident (2026-05-13, zeta iter 6 session 28). Felt-sense
-Phase 2 read `status=in-progress` mid-sequence on a goal alpha was completing
-(claimed at 03:25:51, completion sequence 03:32-03:36). Reset to pending at
-03:33:07 — racing with alpha's completion writes. Alpha had to re-execute
-close (3 extra writes at 03:36:00-10). Worse race window: if alpha's NEXT
-iteration claimed `status=pending` before alpha's in-flight re-detection,
-double-execution. See `zeta/experience/exp-g-115-685-investigate-rogue-status-flip.md`
-and `.claude/rules/check-team-state-before-silent.md`.
+**Origin**: the g-115-683 partner race (2026-05-13):
+`core/config/rationale/felt-sense-phase2-readings.md` § Multi-Agent Safety Rule.
 
 ### Sibling Scans Note
 
-Audited 2026-05-13 (g-115-687) for the same "scan in-progress goals →
-mutate status" pattern class:
-
-| Skill | Pattern present? | Notes |
-|-------|------------------|-------|
-| `/aspirations-verify` | No | Mutates status only on goal it just verified (Q1/Q2/Q3 paths operate on the in-flight goal, not orphan scans) |
-| `/aspirations-state-update` | No | Phase 8.5 reads narrative/findings, no in-progress scan |
-| `/aspirations-learning-gate` | No | Phase 9.5 audits retrieval-session.json, no goal mutation |
-| `/agent-completion-report` | No | Read-only report skill |
-| `/reflect-maintain` | Yes (fixed) | Scans `pending|blocked` goals (not `in-progress`), mutates via COMPLETE/SKIP/SCOPE-DOWN/UNBLOCK. Distinct race surface — a partner claiming a pending goal mid-grooming could race the COMPLETE write. Step 3 now has the same claimed_by guard pattern as Phase 2 here (g-115-689 close, 2026-05-13). |
+The 2026-05-13 audit of sibling skills for the same pattern (g-115-687):
+`core/config/rationale/felt-sense-phase2-readings.md` § Multi-Agent Safety Rule.
 
 Any new "scan candidates → mutate" pattern added to the framework MUST
 apply the `claimed_by` check above before mutating goal state.
@@ -379,16 +294,8 @@ drop the retired condition, record which grant retired it, and name what actuall
 remains — including any condition the last probe left INCONCLUSIVE, since
 unverified is neither clear nor live (rb-245).
 
-Measured 2026-07-29, and the reason this step exists: `g-250-03-c` was re-blocked
-by **this very lane** on 2026-07-28T15:55, citing "DEV env-server is DOWN (0
-running)" measured correctly with the canonical script — three days after
-grant-009 (2026-07-25) retired that exact sentence as a valid reason. The probe
-was right and the conclusion was wrong. Its other two conditions were left
-explicitly "inconclusive, not negative", so after the retired one is dropped the
-block rests on zero measured conditions. This is the canonical failure named in
-`.claude/rules/reclaim-routed-work.md`, occurring inside the lane whose job is to
-catch it — because the lane had a premise step and no rule step. guard-1783's
-`times_active` was 0 until this firing.
+The g-250-03-c case (2026-07-29) this step exists for:
+`core/config/rationale/felt-sense-block-signal-gates.md` § Step 3.0 and Gate 1.
 
 ### Gate 1 — Phase 2's Multi-Agent Safety Rule applies here too
 
@@ -396,7 +303,11 @@ This phase mutates goal status exactly as Phase 2 does, so the same guard
 applies. `felt-sense-ownership.sh --phase 3` applies every clause below, plus
 Phase 2's name-less-sid and chat-goal holds, to every row before you see it, and
 its tests pin each clause. The clauses stay **written out here rather than
-inherited by reference**, for the reason the Origin note below gives:
+inherited by reference**: a guard carried by REFERENCE is precisely the shape
+that keeps going missing in this file (g-115-5147, 2026-08-07; the g-335-315
+origin: `core/config/rationale/felt-sense-block-signal-gates.md` § Step 3.0 and
+Gate 1). Since 2026-12-18 both phases call the same script, so the predicate
+itself can no longer be present in one phase and absent in its twin. The clauses:
 
 1. If `claimed_by` is set AND `claimed_by != $MIND_AGENT` → SKIP (partner work).
 2. Ownership is the CONJUNCTION: mutate only when `claimed_by == $MIND_AGENT`
@@ -419,17 +330,6 @@ inherited by reference**, for the reason the Origin note below gives:
 The query feeding this phase MUST pass `--full` (the script does); the six-key default omits both
 `claimed_by` and `claimed_by_sid`, which inverts every clause above to "null →
 safe to mutate" silently (guard-1424 / guard-2467).
-
-Origin (g-335-315 window, 2026-07-27): the g-115-687 sibling-scan audit swept
-sibling SKILLS (`/reflect-maintain` et al., table above) and missed the sibling
-PHASE inside the very skill that carries the rule — this Phase 3 had no
-claimed_by guard at all while Phase 2, forty lines up, had a full one with an
-incident behind it. A guard on one scan and absent from its twin reads as
-covered, which is why it survived two audits. **That is also why the clauses
-above are written out instead of inheriting Phase 2 "verbatim": a guard carried
-by REFERENCE is precisely the shape that keeps going missing in this file**
-(g-115-5147, 2026-08-07). Since 2026-12-18 both phases call the same script, so
-the predicate itself can no longer be present in one phase and absent in its twin.
 
 ### Gate 2 — one resolved signal does not authorize an unblock
 
@@ -515,24 +415,10 @@ staleness scanner across the WHOLE skill surface:
 Bash: py -3 core/scripts/verify-learning-staleness.py --all-skills --text
 ```
 
-**`--all-skills`, not the default.** The scanner's default target is
-`verify-learning/SKILL.md` alone, and one of its four lanes — the
-`Parse <var>:` field-name lane added by g-115-3607 — has a population of
-**zero** in that file. Not "zero today": verify-learning has never contained
-a `Parse <var>:` line (`git log -S "Parse eval_json"` on it returns nothing),
-and all five real instances live in OTHER skills (aspirations-precheck,
-reflect, reflect-maintain, curriculum-gates, add-npc-task). So the default
-invocation reported `parse_lines_scanned: 0, stale_count: 0` — and a lane
-that scans nothing reports clean exactly like a lane that scans everything
-and finds nothing. That lane had therefore never once run in this sweep and
-never would. Same vacuous-population class as rb-245 / guard-645: read the
-sub-population counts, not just `stale_count`.
-
-Measured 2026-07-31 (zeta, one call each): default = 1 skill / 2500
-assertions / 0 parse-lines; `--all-skills` = 90 skills / 3648 assertions /
-5 parse-lines. Both found 0 stale, so widening cost one flag and bought
-+46% assertion coverage plus the only coverage the parse-line lane will
-ever get.
+**`--all-skills`, not the default.** Same vacuous-population class as rb-245 /
+guard-645: read the sub-population counts, not just `stale_count`. Why the
+default misses a lane, and the 2026-07-31 measurement:
+`core/config/rationale/felt-sense-phase2-readings.md` § Phase 5b: why --all-skills.
 
 The scanner reports each stale finding as
 `[L<lane>] line N: <stale_ref>` where the lane is:
@@ -602,72 +488,19 @@ the lane is made of. So before writing a finding:
   stop and run the canonical instrument, which has a documented recipe, a
   40-point series, and its own Decision Rules:
   `source core/scripts/_paths.sh && py -3 "$WORLD_PATH/scripts/directive-lane-share.py" --agent <self> --json`
-  Two non-negotiable riders. **(a) guard-1944 — run it TWICE, but the SECOND
-  run changed meaning on 2026-08-14 (g-115-6133) and this rider was stale
-  within hours.** It used to read: "`DEFAULT_LANE` is the directive's literal
-  ids (asp-335, asp-334), which is not necessarily your product vertical;
-  re-run with `--lane <your own vertical>`." The default is no longer a
-  literal — `lane_source` now reports `derived-from-strategic-focus` and the
-  derived set already spans the verticals the old rider told you to add by
-  hand (measured same day, zeta: `[asp-326, asp-335, asp-350,
-  asp-362]`). So re-running with "your own vertical" now re-measures what the
-  default already covered. **READ `lane_source` FIRST and let it pick the
-  second run**: `derived-from-strategic-focus` → the second run is
-  `--lane asp-335,asp-334` (LEGACY_LANE, named in the script's own `--help`),
-  which is what keeps your point comparable to every hand-recorded point
-  before 08-14; an `explicit-flag` or literal default → the original rider
-  stands and the second run is your vertical. Either way report BOTH, never
-  one alone under its printed label — that half is unchanged and is the whole
-  point of the rider. Measured spread on the same instant, 7d: derived
-  25.4% by aspiration-id / 38.7% by work_class, legacy 19.0% / 37.3% — a
-  6.4pp swing from the lane definition alone, so an inherited series point
-  compared against a differently-derived one is not a trend. **(b) guard-2692 —
-  never use `--series`** to reconstruct history: `lastAchievedAt` is
-  last-write-wins, so retrospective windowing erases earlier recurring closes
-  and its output must not be pasted into a durable node as history. Take ONE
-  live point and append it; the hand-recorded points are the only real series.
-  Measured 2026-08-05 (zeta, Linux 6.8.0-136-generic): a hand-rolled
-  9-point "trend" over `completed_at` + `completed_by` read 39.3% (68/173) and
-  rising, and was one edit away from being filed as a correction to self.md.
-  The canonical script at the same instant read **19.1% (38/199)** default /
-  **24.6% (49/199)** own-vertical — both breaching the 33.3% floor, matching
-  the series' independently-recorded N=40 point (19.6%) to within 0.5pp. The
-  hand-rolled series was the artifact; the series was right. Note the trap's
-  shape: the bullet above was *followed*, and following it is what produced
-  the wrong number.
-  **(c) `ordering_ok` is a NARROW predicate — never read it as "infra
-  dominates my work".** It computes exactly `lane > infra` (`share()` in that
-  script), so it is silent about `other`, and `other` is where a whole product
-  vertical can sit. Product work is `lane + other`. Measured 2026-08-11 (echo,
-  `uname -r` 6.8.0-137-generic), 7d: lane 76, infra 78,
-  other 40 — `ordering_ok: False` on a window where product (116) exceeds
-  infra (78) by half again. Reporting that boolean as pain would have been
-  false in the direction that matters. The script's own `share()` comment
-  documents this (it was measured on foxtrot 2026-08-04 and the label, not the
-  predicate, was fixed) — but nothing in THIS phase said to read `other`, so a
-  reader following these riders alone hits the trap the script already knows
-  about. Report the four numbers, not the boolean: a genuine infra tilt looks
-  like `infra > lane + other` (my 48h: infra 41 vs 30), which is a different
-  and much rarer condition than `ordering_ok: False`.
+  Before reporting that number, Read `core/config/felt-sense-directive-lane.md`
+  and follow its three riders: run it twice (guard-1944; read `lane_source`
+  first, it picks the second run, and report both runs), never with `--series`
+  (guard-2692), and report lane, infra and other (product work is lane +
+  other), never the `ordering_ok` boolean.
 - **Asserting a MECHANISM** ("the selector does not weigh X", "no gate
   covers Y") → GREP FOR IT first, in `core/scripts/`.
 
-Measured 2026-07-28 (alpha): a Lane 7 finding of "nine consecutive framework
-closes against a standing product directive" was about to be filed as
-MATERIAL. The window was actually 31 asp-115 / 30 asp-335 across 65 closes —
-balanced; the perceived run was the last 8. The accompanying claim that the
-standing directive is not scored was refuted by one grep
-(`goal-selector.py` `load_strategic_focus` + `strategic_focus_boost`,
-g-115-3136). Both errors pointed toward the MORE dramatic, more self-critical
-finding — treat that direction as the tell, not as evidence of rigor. A
-finding that flatters the narrative of vigilance earns the same probe as one
-that flatters performance.
-
-Sibling precedent: `/fresh-eyes-review` Phase 2.2b already carries this
-discipline (guard-1428, plus its completed_date-vs-lastAchievedAt counting
-rule) because it makes the same kind of claim. This lane had no measurement
-step at all — a guard present on one scan and absent from its twin, the same
-shape Phase 3 above documents (g-335-315).
+The 2026-07-28 alpha incident behind these bullets, and the sibling precedent,
+are in `core/config/felt-sense-directive-lane.md`. Both errors pointed toward
+the MORE dramatic, more self-critical finding — treat that direction as the
+tell, not as evidence of rigor. A finding that flatters the narrative of
+vigilance earns the same probe as one that flatters performance.
 
 Classify your answer:
 

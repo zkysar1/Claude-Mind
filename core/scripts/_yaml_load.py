@@ -37,11 +37,19 @@ def safe_load(stream, loader=None):
     """
     if loader is None:
         loader = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
+    name = getattr(stream, "name", None)
     if hasattr(stream, "read"):
         stream = stream.read()  # a retry must parse the same text again
     try:
-        return yaml.load(stream, Loader=loader)
-    except (yaml.YAMLError, UnicodeEncodeError):
-        if loader is yaml.SafeLoader:
-            raise
-        return yaml.load(stream, Loader=yaml.SafeLoader)
+        try:
+            return yaml.load(stream, Loader=loader)
+        except (yaml.YAMLError, UnicodeEncodeError):
+            if loader is yaml.SafeLoader:
+                raise
+            return yaml.load(stream, Loader=yaml.SafeLoader)
+    except yaml.YAMLError as err:
+        # The parser saw text, not the file, so put the file's name back where it stood.
+        for part in (err, getattr(err, "context_mark", None), getattr(err, "problem_mark", None)):
+            if name and hasattr(part, "name"):
+                part.name = name
+        raise

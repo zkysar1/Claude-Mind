@@ -26,8 +26,8 @@
 # SKIP-no-content.
 #
 # IDEMPOTENCE — skip iff a LIVE signal already exists (rb-662, claim-once).
-# The worker lane runs every work unit and the reducer lane every iteration
-# close, so an unguarded producer would rewrite a shared world-store field
+# The worker lane runs every work unit on every worker Body, so an
+# unguarded producer would rewrite a shared world-store field
 # several times an hour to no effect. A live signal already carries the boost;
 # rewriting it changes no ranking and only adds contention. When the signal has
 # aged out (or the consumer cleared it) and the dependency is STILL outstanding,

@@ -160,6 +160,32 @@ def test_second_read_failing_exits_1(capsys):
     assert rc == 1 and out == "" and "daemon down" in err and rt.named("wm-set.sh") == []
 
 
+@pytest.mark.parametrize("value,line", [("true", "BOOST: set (not cleared)\n"),
+                                        ('"true"', "BOOST: set (not cleared)\n"),
+                                        ("null", "BOOST: not set\n"),
+                                        ("false", "BOOST: not set\n")])
+def test_peek_reports_the_flag_and_never_clears_it(value, line, capsys):
+    """--peek (item 483, spark-open.sh --boost at Step 0.5): one read, no counter read,
+    no write, so the flag is still there for the consume call just before the handler."""
+    rt = FakeRuntime([ok(value)])
+    rc = bsc.main(["--peek"], run=rt)
+    out, err = capsys.readouterr()
+    assert (rc, out, err) == (0, line, "")
+    assert [c.split("core/scripts/")[1].split()[0] for c, _ in rt.calls] == ["wm-read.sh"]
+    assert rt.named("wm-set.sh") == [] and rt.named("wm-ages.sh") == []
+
+
+@pytest.mark.parametrize("answer,why", [((1, "", "daemon down"), "daemon down"),
+                                        ((0, "{}\n", ""), "neither a bool nor null"),
+                                        ((0, "True\n", ""), "not JSON")])
+def test_peek_that_cannot_tell_exits_1_and_never_says_not_set(answer, why, capsys):
+    rt = FakeRuntime([answer])
+    rc = bsc.main(["--peek"], run=rt)
+    out, err = capsys.readouterr()
+    assert rc == 1 and out == "" and err.startswith("BOOST: unknown - ") and why in err
+    assert rt.named("wm-set.sh") == []
+
+
 def test_unknown_flag_is_refused():
     with pytest.raises(SystemExit) as exc:
         bsc.main(["--dry-run"], run=FakeRuntime([ok("true")]))

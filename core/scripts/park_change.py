@@ -33,8 +33,9 @@ PATCH = PLAIN + ("--binary", "--unified=3")
 
 def git(*args: str, feed: bytes = None) -> bytes:
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
-    done = subprocess.run(["git", "-C", str(ROOT), "-c", "apply.whitespace=nowarn", *args], input=feed, capture_output=True,
-                          timeout=120, env=env)
+    # --literal-pathspecs: a name with [, * or ? in it means that one file, never others that fit the pattern.
+    done = subprocess.run(["git", "-C", str(ROOT), "--literal-pathspecs", "-c", "apply.whitespace=nowarn", *args], input=feed,
+                          capture_output=True, timeout=120, env=env)
     if done.returncode:
         raise SystemExit("park-change: git %s failed, nothing was put back: %s"
                          % (args[0], done.stderr.decode("utf-8", "replace").strip()[:300]))
@@ -47,10 +48,25 @@ def _named(name: str) -> str:
     return str(here) if here.is_relative_to(ROOT) and os.path.lexists(here) else name
 
 
+def unfinished() -> str:
+    """What is half done in this checkout: a merge, a cherry-pick, a revert, a rebase, or nothing."""
+    for mark, what in (("MERGE_HEAD", "merge"), ("CHERRY_PICK_HEAD", "cherry-pick"), ("REVERT_HEAD", "revert"),
+                       ("rebase-merge", "rebase"), ("rebase-apply", "rebase")):
+        if (ROOT / git("rev-parse", "--git-path", mark).decode("utf-8").strip()).exists():
+            return what
+    return ""
+
+
 def main(argv) -> int:
     if len(argv) < 2 or not re.match(r"g-[0-9]+-[0-9]+\Z", argv[0]):
         print("usage: park-change.sh <goal-id> <file>...", file=sys.stderr)
         return 2
+    half_done = unfinished()
+    if half_done:
+        print("park-change: a %s is not finished in this checkout. A file put back to HEAD would lose what it brings, and "
+              "its push would undo that on main (g-378-20032). Finish it first (a rebase: git rebase --quit). Nothing was "
+              "put back." % half_done, file=sys.stderr)
+        return 1
     goal, files = argv[0], [_named(name) for name in argv[1:]]
     names = [n for n in git("diff", *PLAIN, "--name-only", "-z", "HEAD", "--", *files).decode("utf-8").split("\0") if n]
     if not names:

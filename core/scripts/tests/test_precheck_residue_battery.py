@@ -1,10 +1,11 @@
 """Controls for core/scripts/precheck-residue-battery.sh (aspirations-precheck
 Phase 0-pre.0 early block, Phase 0.5.0-pre2 late block).
 
-The battery replaces seven fixed Bash calls the precheck skill had the model make
+The battery replaces eight fixed Bash calls the precheck skill had the model make
 one by one. What it must keep: each lane's own command and order, each lane's own
-output, and that one lane's failure (non-zero exit, timeout, spawn error, even a
-bug in the battery's handling of it) never hides the next lane's result. Every
+output, that one lane's failure (non-zero exit, timeout, spawn error, even a
+bug in the battery's handling of it) never hides the next lane's result, that no
+block outlives its call, and that a guardrail pass cut short never reads as done. Every
 lane here runs through an injected runner or a temp script; no Mind store, daemon
 or git state is read or written.
 """
@@ -14,6 +15,7 @@ import os
 import re
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -45,13 +47,74 @@ def _run(block, table=None, world_dir=""):
     return rc, calls, out.getvalue(), err.getvalue()
 
 
+def _caps(block):
+    return [lane.get("timeout", prb.LANE_TIMEOUT_S)
+            for lane in prb.BLOCKS[block] for _ in lane["cmds"]]
+
+
 def test_a_block_whose_every_command_hangs_still_ends_inside_one_call():
-    """One Bash call ends at 600 s: a block that could outlive it would lose the
-    status line of every lane, so the per-command cap times the longest block's
-    command count must stay under it."""
-    worst = max(sum(len(lane["cmds"]) for lane in lanes) for lanes in prb.BLOCKS.values())
-    assert worst == 7, "a command joined the longest block: re-check the cap"
-    assert worst * prb.LANE_TIMEOUT_S <= 580
+    """Each block's call allows 600 s (the Bash tool's maximum): a block that could
+    outlive it would lose the status line of every lane. So the sum of each block's
+    per-command caps stays 20 s inside the call, and the shared deadline that stops
+    every cap is that same 580 s."""
+    assert (_caps("early"), _caps("late")) == ([80] * 7, [80, 80, 300]), \
+        "a cap changed or a command joined a block: re-check the budget"
+    assert prb.BLOCK_BUDGET_S == 580
+    for block in prb.BLOCKS:
+        assert sum(_caps(block)) <= prb.BLOCK_BUDGET_S, block
+    # Step 0's conventions lane (--conventions, early only) adds its own 15 s cap
+    assert prb.CONVENTIONS_TIMEOUT_S + sum(_caps("early")) <= prb.BLOCK_BUDGET_S
+    text = SKILL.read_text(encoding="utf-8")
+    for block, flags in (("early", " --conventions"), ("late", "")):
+        assert f"precheck-residue-battery.sh --block {block}{flags}   # timeout 600000" in text
+
+
+def _timed_stub(calls, hang=(), slow=False):
+    """Runner on a fake clock: a command in `hang` times out at its cap; with `slow`
+    every other command also takes its whole cap, then exits 0."""
+    now = [0.0]
+
+    def clock():
+        return now[0]
+
+    def run(argv, timeout, stdin_text=None):
+        calls.append((argv[0], timeout))
+        if argv[0] in hang:
+            now[0] += timeout
+            return None, "", "", f"timeout {timeout}s"
+        now[0] += timeout if slow else 0
+        return 0, "", "", None
+    return run, clock
+
+
+def test_every_command_keeps_its_own_cap_when_each_runs_to_it():
+    for block in prb.BLOCKS:
+        calls = []
+        runner, clock = _timed_stub(calls, slow=True)
+        out = io.StringIO()
+        prb.run(block, runner=runner, world_dir="", out=out, err_out=io.StringIO(), clock=clock)
+        assert [t for _, t in calls] == _caps(block), block  # the deadline cut nothing
+        assert clock() <= prb.BLOCK_BUDGET_S
+        assert f"[residue-battery] {block}: " in out.getvalue()
+
+
+def test_the_shared_deadline_cuts_later_commands_and_still_prints_the_summary(monkeypatch):
+    calls = []
+    runner, clock = _timed_stub(calls, hang={"self-drift-gate.sh"})
+    monkeypatch.setattr(prb, "BLOCK_BUDGET_S", 150)
+    prb.run("late", runner=runner, world_dir="", out=io.StringIO(), err_out=io.StringIO(),
+            clock=clock)
+    assert calls == [("self-drift-gate.sh", 80), ("load-conventions.sh", 70),
+                     ("precheck-guardrail-pass.sh", 70)]  # each cut to the time left
+    calls.clear()
+    monkeypatch.setattr(prb, "BLOCK_BUDGET_S", 80)
+    out = io.StringIO()
+    prb.run("late", runner=runner, world_dir="", out=out, err_out=io.StringIO(), clock=clock)
+    text = out.getvalue()
+    assert calls == [("self-drift-gate.sh", 80)]  # nothing left: the rest never start
+    assert "[residue] signal-refresh (phase 0.5.0-pre): failed (block deadline)" in text
+    assert "guardrails: not run (block deadline)" in text
+    assert text.rstrip().endswith("[residue-battery] late: 3 lanes, 0 surfaced, 3 failed")
 
 
 def test_early_block_runs_each_phase_command_unchanged_in_phase_order():
@@ -69,13 +132,58 @@ def test_early_block_runs_each_phase_command_unchanged_in_phase_order():
     assert out.rstrip().endswith("[residue-battery] early: 5 lanes, 0 surfaced, 0 failed")
 
 
-def test_late_block_runs_self_drift_then_signal_refresh():
-    rc, calls, out, _ = _run("late")
+_PASS = (0, ("▸ 0.5a matched=3 hints=1 hints_run=0 alerts=0\n"
+             '{"hints_run": 0, "note": "0.5a matched=3 hints=1 hints_run=0 alerts=0"}\n'), "", None)
+
+
+def test_late_block_runs_self_drift_then_signal_refresh_then_the_guardrail_pass():
+    rc, calls, out, _ = _run("late", {"precheck-guardrail-pass.sh": _PASS})
     assert rc == 0
     assert [c[0] for c in calls] == [("self-drift-gate.sh",),
-                                     ("load-conventions.sh", "signal-refresh")]
+                                     ("load-conventions.sh", "signal-refresh"),
+                                     ("precheck-guardrail-pass.sh",)]
     assert "[residue] self-drift (phase 0.5.0-pre2): ok" in out
     assert "[residue] signal-refresh (phase 0.5.0-pre): ok" in out
+    assert ("▸ 0.5a matched=3 hints=1 hints_run=0 alerts=0\n" + _PASS[1].splitlines()[1] +
+            "\n[residue] guardrail (phase 0.5a): surfaced (2 lines)\n") in out
+    assert "not run" not in out
+    assert out.rstrip().endswith("[residue-battery] late: 3 lanes, 1 surfaced, 0 failed")
+
+
+def test_a_guardrail_pass_that_did_not_finish_never_reads_as_done():
+    for result, why in (((None, "", "", "timeout 300s"), "timeout 300s"),
+                        ((None, "", "", "error: no bash"), "error: no bash"),
+                        ((1, _PASS[1], "", None), "rc 1"),
+                        ((0, "▸ 0.5a matched=3 hints=1\n", "", None), "unparseable output"),
+                        ((0, "", "", None), "unparseable output"),
+                        ((0, "[1, 2]\n", "", None), "unparseable output")):
+        rc, _, out, _ = _run("late", {"precheck-guardrail-pass.sh": result})
+        assert rc == 0
+        assert (f"guardrails: not run ({why})\n"
+                f"[residue] guardrail (phase 0.5a): failed ({why})\n") in out, why
+        assert "[residue-battery] late: 3 lanes" in out
+
+
+def test_a_hung_guardrail_pass_gets_its_own_300s_cap_and_the_block_still_ends():
+    calls = []
+    runner, clock = _timed_stub(calls, hang={"precheck-guardrail-pass.sh"})
+    out = io.StringIO()
+    assert prb.run("late", runner=runner, world_dir="", out=out, err_out=io.StringIO(),
+                   clock=clock) == 0
+    assert calls[-1] == ("precheck-guardrail-pass.sh", 300)
+    assert "guardrails: not run (timeout 300s)" in out.getvalue()
+    assert out.getvalue().rstrip().endswith("late: 3 lanes, 0 surfaced, 1 failed")
+
+
+def test_a_battery_bug_in_the_guardrail_lane_still_says_not_run():
+    def runner(argv, timeout, stdin_text=None):
+        if argv[0] == "precheck-guardrail-pass.sh":
+            raise RuntimeError("bad runner")
+        return 0, "", "", None
+    out = io.StringIO()
+    prb.run("late", runner=runner, world_dir="", out=out, err_out=io.StringIO())
+    assert ("guardrails: not run (battery error: bad runner)\n[residue] guardrail "
+            "(phase 0.5a): failed (battery error: bad runner)") in out.getvalue()
 
 
 def test_a_pipeline_feeds_each_stdout_to_the_next_command():
@@ -194,6 +302,112 @@ def test_selftest_through_the_wrapper():
     assert "precheck-residue-battery selftest: ok" in r.stdout
 
 
+_EARLY_CMDS = [("team-state-read.sh", "--json"), ("partner-snapshot.sh",),
+               ("belief-contradiction-check.sh",),
+               ("wm-read.sh", "loop_state", "--json"), ("boredom-surface.sh",),
+               ("stash-carryover-probe.sh",), ("branch-stall-probe.sh",)]
+
+
+def _skill(tmp_path, front):
+    p = tmp_path / "SKILL.md"
+    p.write_text(front, encoding="utf-8")
+    return p
+
+
+def _run_conv(skill_path, table=None, runner=None, clock=time.monotonic):
+    calls, out, err = [], io.StringIO(), io.StringIO()
+    rc = prb.run("early", runner=runner or _stub(table or {}, calls), world_dir="",
+                 out=out, err_out=err, clock=clock, conventions=True, skill_path=skill_path)
+    return rc, calls, out.getvalue(), err.getvalue()
+
+
+def test_conventions_lane_runs_first_with_the_front_matter_names(tmp_path):
+    skill = _skill(tmp_path, "---\nname: x\nconventions: [aspirations, infrastructure, goal-schemas]\n---\n")
+    rc, calls, out, _ = _run_conv(skill)
+    assert rc == 0
+    assert [c[0] for c in calls] == [
+        ("load-conventions.sh", "aspirations", "infrastructure", "goal-schemas")] + _EARLY_CMDS
+    assert out.startswith("[residue] conventions (phase 0): ok\n")  # ok = all in context
+    assert out.rstrip().endswith("[residue-battery] early: 6 lanes, 0 surfaced, 0 failed")
+
+
+def test_conventions_lane_has_its_own_15s_cap_and_the_early_block_still_fits(tmp_path):
+    skill = _skill(tmp_path, "---\nconventions: [aspirations]\n---\n")
+    calls = []
+    runner, clock = _timed_stub(calls, slow=True)
+    _run_conv(skill, runner=runner, clock=clock)
+    assert [t for _, t in calls] == [15] + _caps("early")  # the deadline cut nothing
+    assert clock() <= prb.BLOCK_BUDGET_S
+
+
+def test_conventions_paths_pass_through_above_the_lane_status(tmp_path):
+    skill = _skill(tmp_path, "---\nconventions: [aspirations, goal-schemas]\n---\n")
+    table = {"load-conventions.sh": (0, "/r/core/config/conventions/aspirations.md\n"
+                                        "/r/core/config/conventions/goal-schemas.md\n", "", None)}
+    _, _, out, _ = _run_conv(skill, table)
+    assert ("/r/core/config/conventions/aspirations.md\n/r/core/config/conventions/goal-schemas.md\n"
+            "[residue] conventions (phase 0): surfaced (2 lines)\n") in out
+    assert "early: 6 lanes, 1 surfaced, 0 failed" in out
+
+
+def test_a_conventions_check_that_did_not_finish_is_failed_never_ok(tmp_path):
+    skill = _skill(tmp_path, "---\nconventions: [aspirations]\n---\n")
+    for result, why in (((1, "", "tracker boom\n", None), "rc 1"),
+                        ((None, "", "", "timeout 15s"), "timeout 15s"),
+                        ((None, "", "", "error: no bash"), "error: no bash")):
+        _, calls, out, err = _run_conv(skill, {"load-conventions.sh": result})
+        assert f"[residue] conventions (phase 0): failed ({why})\n" in out, why
+        assert "conventions (phase 0): ok" not in out
+        assert [c[0] for c in calls][1:] == _EARLY_CMDS  # the other lanes still run
+        assert "early: 6 lanes, 0 surfaced, 1 failed" in out
+
+
+def test_an_unreadable_or_empty_front_matter_fails_the_lane_and_runs_nothing_for_it(tmp_path):
+    for i, front in enumerate(("---\nconventions: []\n---\n", "---\nname: x\n---\n",
+                               "no front matter\n", "---\nconventions: aspirations\n---\n",
+                               "---\nconventions: [aspirations, 3]\n---\n", "---\n: [\n---\n")):
+        sub = tmp_path / str(i)
+        sub.mkdir()
+        _, calls, out, _ = _run_conv(_skill(sub, front))
+        assert out.startswith("[residue] conventions (phase 0): failed "
+                              "(no conventions: in front matter)\n"), front
+        assert [c[0] for c in calls] == _EARLY_CMDS, front
+        assert "early: 6 lanes, 0 surfaced, 1 failed" in out, front
+    _, calls, out, _ = _run_conv(tmp_path / "missing.md")
+    assert "[residue] conventions (phase 0): failed (no conventions: in front matter)" in out
+
+
+def test_conventions_names_come_from_the_precheck_skill_front_matter():
+    spec, why = prb.conventions_lane()
+    assert why is None and prb.CONVENTIONS_SKILL == SKILL
+    assert spec["cmds"] == (("load-conventions.sh", "aspirations", "infrastructure", "goal-schemas"),)
+    assert (spec["lane"], spec["phase"], spec["timeout"]) == ("conventions", "0", 15)
+
+
+def test_conventions_flag_is_early_only_and_absent_means_the_block_as_before(monkeypatch):
+    seen = []
+    monkeypatch.setattr(prb, "run", lambda block, conventions=False: seen.append((block, conventions)) or 0)
+    assert prb.main(["--block", "early"]) == 0
+    assert prb.main(["--block", "early", "--conventions"]) == 0
+    assert prb.main(["--conventions", "--block", "early"]) == 0
+    assert seen == [("early", False), ("early", True), ("early", True)]
+    for argv in (["--block", "late", "--conventions"], ["--selftest", "--conventions"]):
+        try:
+            prb.main(argv)
+        except SystemExit as exc:
+            assert exc.code == 2, argv
+        else:
+            raise AssertionError(argv)
+
+
+def test_step_0_names_the_lane_and_its_fallback_not_the_battery_call():
+    text = SKILL.read_text(encoding="utf-8")
+    step0 = _section(text, "**Step 0: Load Conventions**", "**Step 0-open:")
+    assert "`[residue] conventions`" in step0 and "`failed`" in step0
+    assert "`Bash: load-conventions.sh` with each name from the `conventions:` front matter" in step0
+    assert "precheck-residue-battery" not in step0
+
+
 def _section(text, start, end):
     return text[text.index(start):text.index(end)]
 
@@ -211,7 +425,11 @@ def test_skill_calls_each_block_at_its_phase_and_keeps_each_lane_command():
             ("## Phase 0-pre.0a:", "## Phase 0-pre.0b:", "bash core/scripts/belief-contradiction-check.sh"),
             ("## Phase 0-pre.0c.5:", "## Phase 0-pre.0d:", "bash core/scripts/branch-stall-probe.sh"),
             ("## Phase 0.5.0-pre2:", "## Phase 0.5.0-pre:", "bash core/scripts/self-drift-gate.sh 2>/dev/null || true"),
-            ("## Phase 0.5.0-pre:", "## Phase 0.5.0:", "load-conventions.sh signal-refresh")):
+            ("## Phase 0.5.0-pre:", "## Phase 0.5.0:", "load-conventions.sh signal-refresh"),
+            ("## Phase 0.5a:", "## Phase 0.5b:", "Bash: bash core/scripts/precheck-guardrail-pass.sh"),
+            ("## Phase 0.5a:", "## Phase 0.5b:", "`guardrails: not run`"),
+            ("## Phase 0.5a:", "## Phase 0.5b:",
+             "guardrail-check.sh --context any --phase pre-selection --type both")):
         assert cmd in _section(text, start, end), cmd
     # verification-checklist item 59: each exactly once
     assert text.count("Phase 0-pre.0c.5") == 1

@@ -1,8 +1,8 @@
 """An assistant session at work keeps the goals it holds: its claims are renewed for it.
 
-Such a session is no Body and writes no carrier, so every door that judges a claim read it as
-gone, and a worker took over goals it was still working on (g-306-819 on 2026-12-22, 4 h 1 min
-after the claim; earlier rb-100277, rb-101472, rb-102124).
+No carrier keeps a claim for such a session, so every door that judges a claim read it as gone,
+and a worker took over goals it was still working on (g-306-819 on 2026-12-22, 4 h 1 min after
+the claim; earlier rb-100277, rb-101472, rb-102124; with a carrier of its own: g-353-13836).
 """
 from __future__ import annotations
 
@@ -110,7 +110,8 @@ def _seat(tmp_path: Path, monkeypatch, mode, *, carrier=False, forked=False):
     if mode:
         (sess / "binding.yaml").write_text(f"agent: {AGENT}\nmode: {mode}\n", encoding="utf-8")
     if carrier:
-        (state / f"body-heartbeat-{SID}.json").write_text(json.dumps({"sid": SID}), encoding="utf-8")
+        (state / f"body-heartbeat-{SID}.json").write_text(
+            json.dumps({"sid": SID, "body_state": "active" if carrier is True else carrier}), encoding="utf-8")
     if forked:
         (sess / "working-memory.yaml").write_text("{}\n", encoding="utf-8")
     monkeypatch.setenv("MIND_DIARY_SHARED_TICK_TEST", "1")
@@ -135,16 +136,33 @@ def test_an_assistant_session_starts_one_renewal_per_interval(tmp_path, monkeypa
     assert tick() == ["seat-claims", "seat-claims"]
 
 
+@pytest.mark.parametrize("carrier", [True, "closed-graceful"])
+def test_an_assistant_session_with_a_carrier_renews_too(carrier, tmp_path, monkeypatch):
+    """An observer's live carrier keeps no claim, nor does the closed one of a worker life."""
+    tick, _, _ = _seat(tmp_path, monkeypatch, "assistant", carrier=carrier)
+    assert tick() == ["seat-claims", "body-only"]
+
+
+@pytest.mark.parametrize("carrier, ticks", [(False, []), (True, ["body-only"])])
 @pytest.mark.parametrize("mode", ["reader", "autonomous", None])
-def test_no_other_session_without_a_carrier_starts_one(mode, tmp_path, monkeypatch):
-    tick, _, _ = _seat(tmp_path, monkeypatch, mode)
-    assert tick() == []
+def test_no_other_session_starts_one(mode, carrier, ticks, tmp_path, monkeypatch):
+    tick, _, _ = _seat(tmp_path, monkeypatch, mode, carrier=carrier)
+    assert tick() == ticks
 
 
-def test_the_bash_hook_leaves_it_to_the_hook_after_every_tool_call(tmp_path, monkeypatch):
+@pytest.mark.parametrize("carrier, ticks", [(False, []), (True, ["body-only"])])
+def test_the_bash_hook_leaves_it_to_the_hook_after_every_tool_call(carrier, ticks, tmp_path, monkeypatch):
     """_bash_inject_fast.py mirrors the Bash hook's decision by hand and knows no renewal."""
-    tick, _, _ = _seat(tmp_path, monkeypatch, "assistant")
-    assert tick(full_allowed=True) == []
+    tick, _, _ = _seat(tmp_path, monkeypatch, "assistant", carrier=carrier)
+    assert tick(full_allowed=True) == ticks
+
+
+def test_a_renewal_that_fails_does_not_cost_a_body_its_tick(tmp_path, monkeypatch):
+    def boom(*_a, **_k):
+        raise OSError("no space left on device")
+    tick, _, _ = _seat(tmp_path, monkeypatch, "autonomous", carrier=True, forked=True)
+    monkeypatch.setattr(_shared_tick, "_maybe_renew_seat_claims", boom)
+    assert tick() == ["body-only"]
 
 
 def test_a_worker_its_stop_landed_as_assistant_renews_and_does_not_tick(tmp_path, monkeypatch):

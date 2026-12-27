@@ -29,9 +29,11 @@ throwaway directory; nothing here touches the live daemon.
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 import sys
 import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -191,7 +193,8 @@ def test_a_healthy_start_still_starts_its_sweep(project_root, tmp_path, files):
     """The positive twin: a normal start publishes its own pair, the gate passes, the
     sweep starter runs. The fix must not regress the healthy path.
 
-    Also over the pair of a machine that is gone, on a shared drive that takes its time, when the number in it
+    Also over the pair of a machine that is gone, on a shared drive that takes longer than the two seconds
+    that the gate once gave it, when the number in the pair
     is some living program's here (the parent test process): the start is allowed (g-115-12404), so the gate
     must wait for this start's own pair. It took the old one for a live daemon's, and the start was refused.
     A machine that has its old name again refused already before that, on every start."""
@@ -211,7 +214,7 @@ if sys.argv[3] != "none":
     os.utime(lifecycle.host_file(root), (1, 1))
     _publish = lifecycle.write_pid_and_port_atomic
     def _publish_slowly(*a, **k):
-        time.sleep(0.5)
+        time.sleep(2.2)
         return _publish(*a, **k)
     lifecycle.write_pid_and_port_atomic = _publish_slowly
 m._project_root = lambda: root
@@ -324,6 +327,103 @@ def test_a_stale_foreign_pair_is_not_a_live_owner(project_root, tmp_path):
     assert rc != 2, f"a dead foreign pid must not produce exit 2, got {rc}. stderr tail: {text[-1500:]}"
     assert not (marks / "sweep-started").exists(), (
         "the sweep thread started for a daemon that never published its own pair")
+
+
+HELD_DRIVER = """
+import os, pathlib, signal, sys, threading, time
+sys.path.insert(0, __REPO__)
+from mind_api.src import __main__ as m
+from mind_api.src import lifecycle
+
+root, marks, then, number = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2]), sys.argv[3], sys.argv[4]
+m._project_root = lambda: root
+for _name in ("_load_env_local", "_apply_environment_registry", "_ensure_owncloud_roots"):
+    setattr(m, _name, lambda *a, **k: None)
+m._live_sweep_owner_refusal = lambda *a, **k: None
+m._start_owncloud_sync_thread = lambda *a: (marks / "sweep-started").write_text("1")
+m._SUPERSEDE_CHECK_SECONDS = 0.2
+
+
+def theirs(age=0.0):
+    lifecycle.runtime_dir(root).mkdir(parents=True, exist_ok=True)
+    for _file, _text in ((lifecycle.pid_file, number), (lifecycle.port_file, "4321"), (lifecycle.host_file, "another-machine")):
+        _file(root).write_text(_text + "\\n")
+    os.utime(lifecycle.host_file(root), (time.time() - age,) * 2)
+
+
+def alongside(what):
+    threading.Thread(target=what, daemon=True).start()
+
+
+def stop_once_it_serves():
+    while not lifecycle.owns_published_pair(root):
+        time.sleep(0.05)
+    (marks / "it-serves").write_text("1")
+    signal.raise_signal(signal.SIGTERM)
+
+
+if then == "that machine is gone":
+    theirs(age=lifecycle.HOST_HOLD_SECONDS - 2)
+    alongside(stop_once_it_serves)
+elif then == "it is alive":
+    m._HOLD_WAIT_SECONDS = 1.0
+    theirs()
+elif then == "asked to stop meanwhile":
+    theirs()
+    threading.Timer(1.0, signal.raise_signal, (signal.SIGTERM,)).start()
+elif then == "it comes up in this moment":  # when this start has looked, and cleared the old files
+    _hold_home = lifecycle.hold_home
+    lifecycle.hold_home = lambda *a: (theirs(), _hold_home(*a))
+elif then == "asked to stop while its own files are written":
+    _write = lifecycle._atomic_write_text
+    def _slowly(path, text):
+        _write(path, text)
+        if path == lifecycle.host_file(root):
+            signal.raise_signal(signal.SIGTERM)
+            time.sleep(1.5)
+    lifecycle._atomic_write_text = _slowly
+sys.exit(m.main([]))
+"""
+
+
+def _files(tmp_path):
+    """The daemon's files in the home, without its log, and whether a start has declared itself there."""
+    files = {p.name: p.read_text().strip() for p in (tmp_path / "runtime").glob("daemon*") if p.is_file() and p.suffix != ".log"}
+    return files, files.pop("daemon-declaration.env", None) is not None
+
+
+@pytest.mark.parametrize("number", ["of a program here", "of none here"])
+@pytest.mark.parametrize("then, code", [("that machine is gone", 0), ("it is alive", 2), ("asked to stop meanwhile", None),
+                                        ("it comes up in this moment", None)])
+def test_a_start_waits_for_a_home_that_another_machine_holds(project_root, tmp_path, then, code, number):
+    """A hosted home that comes up on a new machine soon after its old one ended. With a number that some program has
+    here, the start ended at once, five times in 27 s, and then the home's unit gives up for good. With another number
+    it had bound a port, could publish nothing, and said that it couldn't bind."""
+    number = str(os.getpid()) if number == "of a program here" else "999999"
+    began = time.monotonic()
+    rc, text, marks = _run_driver(project_root, tmp_path, None, HELD_DRIVER, argv_extra=(then, number))
+    assert time.monotonic() - began < 25 and "failed to bind" not in text, text[-1500:]
+    assert (marks / "it-serves").exists() == (marks / "sweep-started").exists() == (then == "that machine is gone"), text[-1500:]
+    if then == "it comes up in this moment":
+        assert rc in (1, 2) and re.search(r"pair is another daemon's|another machine \(another-machine\) holds", text), (rc, text[-1500:])
+    else:
+        assert "the daemon of another machine (another-machine) holds this home; waiting until" in text, text[-1500:]
+        assert rc == code if code is not None else rc not in (0, 1, 2), (rc, text[-1500:])
+    theirs = {"daemon.pid": number, "daemon.port": "4321", "daemon.host": "another-machine"}
+    assert _files(tmp_path) == ({} if then == "that machine is gone" else theirs, then in ("that machine is gone", "it comes up in this moment"))
+
+
+def test_the_wait_is_longer_than_the_hold_and_than_a_units_patience():
+    """mind-api@.service of a hosted home: RestartSec=5, StartLimitBurst=5, StartLimitIntervalSec=300."""
+    from mind_api.src import __main__ as main
+    assert main._HOLD_WAIT_SECONDS > lifecycle.HOST_HOLD_SECONDS + main._SUPERSEDE_CHECK_SECONDS - 1
+    assert 5 * (main._HOLD_WAIT_SECONDS + 5) > 300
+
+
+def test_a_stop_while_the_start_writes_its_files_leaves_none_behind(project_root, tmp_path):
+    """A fresh daemon.host alone holds the home against every other machine for two minutes."""
+    rc, text, _ = _run_driver(project_root, tmp_path, None, HELD_DRIVER, argv_extra=("asked to stop while its own files are written", ""))
+    assert (rc, _files(tmp_path)[0]) == (0, {}), text[-1500:]
 
 
 def test_a_refusing_daemon_does_not_touch_the_foreign_pair(project_root, tmp_path):

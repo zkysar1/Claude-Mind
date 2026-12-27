@@ -24,7 +24,8 @@ When the state reader prints NO_AGENT the loop field is NO_AGENT too, because
 the signal reader has no answer without a bound agent and exits 1 with an
 error.
 
-It never writes: it runs only the four readers, and they only read.
+It never writes: it runs only the four readers (and pq-surface.sh with --surface),
+and they only read.
 
 A failed read is never filled in. When a reader exits nonzero, prints nothing,
 times out or cannot be started (for the loop reader: exits other than 0 or 1,
@@ -45,6 +46,19 @@ or one with no `persona:` mapping, prints `Persona settings: unknown (<why>)`
 (JSON: "unknown"), names it on stderr and exits 1, under the rule above: never
 the framework defaults and never an empty persona. Without --persona the output
 and the reads are what they were before the flag existed.
+
+--surface adds /respond Step 4b's pending-question groups, so Step 4b does not
+make its own call: after the four readers it runs `pq-surface.sh --user-goals`
+(the same script and argument Step 4b ran; it reads the question and goal stores
+and writes nothing to them) and prints its JSON verbatim under a `surface:` line
+(JSON: "surface": {...}). It runs nothing and prints `surface: n/a (<why>)` on
+NO_AGENT, UNINITIALIZED or persona OFF, where respond does not surface. Anything
+short of exit 0 with the four lists (priority_review, fresh_eyes, others,
+user_goals) prints `surface: not read (<why>)` (JSON: "not read" with
+"surface_why"), and Step 4b then runs pq-surface.sh itself: a failed read is
+never shown as empty groups. Its timeout is what is left of SURFACE_BUDGET, so
+the whole call stays inside the 120 s a Bash call gets. The surface read never
+adds to the errors above, never writes to stderr and never changes the exit code.
 """
 
 from __future__ import annotations
@@ -53,6 +67,7 @@ import argparse
 import json
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 SCRIPT_DIR = Path(__file__).resolve().parent
@@ -69,16 +84,21 @@ STATE_READER = "session-state-get.sh"
 MODE_READER = "session-mode-get.sh"
 PERSONA_READER = "session-persona-get.sh"
 LOOP_READER = "session-signal-exists.sh"
+SURFACE_READER = "pq-surface.sh"
+SURFACE_BUDGET = 115  # seconds from the start of the call: inside a Bash call's 120 s
+SURFACE_MIN = 10      # with less left than this, the read is not started
+SURFACE_LISTS = ("priority_review", "fresh_eyes", "others", "user_goals")
+NOT_READ = "not read"
 
 
-def run_reader(script, *args):
+def run_reader(script, *args, timeout=TIMEOUT):
     """Run one reader; return (rc, stdout, stderr). Never raises."""
     try:
         p = subprocess.run(bash_cmd(SCRIPT_DIR / script, *args), capture_output=True,
-                           text=True, timeout=TIMEOUT)
+                           text=True, timeout=timeout)
         return p.returncode, p.stdout, p.stderr
     except subprocess.TimeoutExpired:
-        return 124, "", f"timed out after {TIMEOUT}s"
+        return 124, "", f"timed out after {timeout:.0f}s"
     except (OSError, ValueError) as e:
         return 127, "", str(e)
 
@@ -172,32 +192,85 @@ def format_persona(settings, why):
     return "Persona settings: " + ", ".join(f"{k}={_setting(v)}" for k, v in settings.items())
 
 
+def _one_line(text, limit=300):
+    text = " ".join((text or "").split())
+    return text if len(text) <= limit else text[:limit - 3] + "..."
+
+
+def read_surface(status, runner=run_reader, seconds_left=SURFACE_BUDGET):
+    """Return (surface, why): the pq-surface JSON as (stdout, data), NA or NOT_READ."""
+    if status["state"] in ("NO_AGENT", "UNINITIALIZED"):
+        return NA, f"state {status['state']}"
+    if status["persona"] == "OFF":
+        return NA, "persona OFF"
+    if UNKNOWN in (status["state"], status["persona"]):
+        return NOT_READ, "state or persona unknown"
+    if seconds_left < SURFACE_MIN:
+        return NOT_READ, f"{max(seconds_left, 0):.0f}s left of the {SURFACE_BUDGET}s budget"
+    try:
+        rc, out, err = runner(SURFACE_READER, "--user-goals", timeout=seconds_left)
+    except Exception as e:  # noqa: BLE001 - a surface failure is a not-read, never an exit code
+        return NOT_READ, _one_line(f"{SURFACE_READER} not run ({type(e).__name__}: {e})")
+    try:
+        data = json.loads(out or "")
+    except ValueError:
+        data = None
+    if rc != 0:
+        said = data.get("error") or data.get("user_goals_error") if isinstance(data, dict) else None
+        return NOT_READ, _one_line(f"{SURFACE_READER} --user-goals exited {rc}: {said or err or 'no output'}")
+    if not isinstance(data, dict) or not all(isinstance(data.get(k), list) for k in SURFACE_LISTS):
+        what = "is not JSON" if data is None else "lacks " + ", ".join(SURFACE_LISTS)
+        return NOT_READ, f"{SURFACE_READER} --user-goals output {what}"
+    return (out.strip(), data), None
+
+
+def format_surface(surface, why):
+    if surface in (NA, NOT_READ):
+        return f"surface: {surface} ({why})"
+    return "surface:\n" + surface[0]
+
+
 def format_line(status):
     return (f"State: {status['state']} | Mode: {status['mode']} | "
             f"Persona: {status['persona']} | Loop: {status['loop']}")
 
 
-def main(argv=None, runner=run_reader, profile_path=_bound_profile_path):
+def main(argv=None, runner=run_reader, profile_path=_bound_profile_path, clock=time.monotonic):
+    started = clock()
     ap = argparse.ArgumentParser(
         description="Print state, mode, persona and loop-active in one line (read-only).")
     ap.add_argument("--json", action="store_true",
                     help="print the four fields as JSON instead of the State Reporting line")
     ap.add_argument("--persona", action="store_true",
                     help="also print the persona: settings of agents/<agent>/profile.yaml")
+    ap.add_argument("--surface", action="store_true",
+                    help="also print pq-surface.sh --user-goals (respond Step 4b's groups)")
     args = ap.parse_args(argv)
     status, errors = read_status(runner)
     if args.persona:
         settings, why = read_persona(status["state"], profile_path)
         if settings == UNKNOWN:
             errors.append(f"persona settings: {why}")
+    if args.surface:  # after the session reads; never adds to errors
+        surface, surface_why = read_surface(status, runner, SURFACE_BUDGET - (clock() - started))
     for e in errors:
         print(f"[session-status] {e}", file=sys.stderr)
-    if not args.persona:
-        print(json.dumps(status, sort_keys=True) if args.json else format_line(status))
-    elif args.json:
-        print(json.dumps({**status, "persona_settings": settings}, sort_keys=True, default=str))
+    if args.json:
+        out = dict(status)
+        if args.persona:
+            out["persona_settings"] = settings
+        if args.surface:
+            out["surface"] = surface if surface in (NA, NOT_READ) else surface[1]
+            if surface_why:
+                out["surface_why"] = surface_why
+        print(json.dumps(out, sort_keys=True, default=str))
     else:
-        print(format_line(status) + "\n" + format_persona(settings, why))
+        lines = [format_line(status)]
+        if args.persona:
+            lines.append(format_persona(settings, why))
+        if args.surface:
+            lines.append(format_surface(surface, surface_why))
+        print("\n".join(lines))
     return 1 if errors else 0
 
 

@@ -678,7 +678,7 @@ def _append_to_rebase_batch(batch_id: str, source: str, marker: str,
 
 def _file_rebase_up_idea(asp: dict, asp_id: str, source: str, goal_id: str,
                          title: str, interval_hours: float,
-                         actual_median: float, samples: int,
+                         actual_median: float, basis: str,
                          consecutive_deep: int, streak_mult: float,
                          dry_run: bool,
                          original_interval_hours: float | None = None) -> int:
@@ -739,8 +739,7 @@ def _file_rebase_up_idea(asp: dict, asp_id: str, source: str, goal_id: str,
         f"  declared interval_hours {float(interval_hours):g}h, "
         f"original_interval_hours {original}; consecutive_deep "
         f"{consecutive_deep} at trigger\n"
-        f"  actual cadence: median {actual_median:.2f}h over the last "
-        f"{samples} breaks (file order) = "
+        f"  actual cadence: median {actual_median:.2f}h, {basis} = "
         f"{actual_median / float(interval_hours):.1f}x declared\n"
         f"  suppressor bound {actual_median / streak_mult:.2f}h (that median / "
         f"streak_mult {streak_mult:g}): contraction stays suppressed only while "
@@ -1800,12 +1799,38 @@ def cmd_contract_per_goal(args, cfg: dict, contract_cfg: dict) -> int:
             f"per guard-487; will retry next close"
         )
         return 0
+    # FLEET READING (; the blindness rb-12822 records): the file
+    # read above holds only THIS agent's late fires, so for a goal whose closes
+    # are spread across agents it reads "insufficient" (or "no-agent") and the
+    # contraction went through on no evidence. Measured 2026-11-29: 
+    # contracted to 21.33h against a realized 122.7h gap,  to 8.3h
+    # against 29.2h. Every closer writes the goal record, so its lifetime
+    # average gap is the fleet's realized cadence (guard-4732:
+    # (lastAchievedAt - created_at) / achievedCount). It is read only when the
+    # file gave no median, under the same sample floor; a missing or
+    # unparseable field keeps the old behaviour.
+    cadence_basis = (f"median over the last {cadence_samples} recorded "
+                     f"streak-breaks")
+    if actual_median is None:
+        try:
+            closes = int(goal.get("achievedCount") or 0)
+            span_hours = (
+                datetime.fromisoformat(str(goal["lastAchievedAt"]))
+                - datetime.fromisoformat(str(goal["created_at"]))
+            ).total_seconds() / 3600.0
+        except (KeyError, TypeError, ValueError):
+            closes, span_hours = 0, 0.0
+        if (closes >= int(contract_cfg["contract_suppress_min_samples"])
+                and span_hours > 0):
+            actual_median = span_hours / closes
+            cadence_basis = (f"lifetime average over {closes} closes on the "
+                             f"goal record")
     if actual_median is not None and actual_median > streak_mult * float(interval_hours):
         print(
             f"[cargo-cult-contract] SUPPRESSED: actual cadence "
             f"{actual_median:.2f}h >> interval {interval_hours}h "
-            f"(> {streak_mult:g}x streak_mult, {cadence_samples} recent "
-            f"breaks) — contraction inert, regime-c selection-gated"
+            f"(> {streak_mult:g}x streak_mult, {cadence_basis}) — "
+            f"contraction inert, regime-c selection-gated"
         )
         if args.dry_run:
             print(
@@ -1815,7 +1840,7 @@ def cmd_contract_per_goal(args, cfg: dict, contract_cfg: dict) -> int:
             return 0
         rc = _file_rebase_up_idea(
             asp, asp_id, args.source, args.goal_id, title,
-            float(interval_hours), actual_median, cadence_samples,
+            float(interval_hours), actual_median, cadence_basis,
             consecutive_deep, streak_mult, args.dry_run,
             original_interval_hours=orig_stored,
         )

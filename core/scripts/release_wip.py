@@ -1,242 +1,262 @@
 #!/usr/bin/env python3
-"""Keep a released unit's uncommitted edits with its goal, then restore them ().
+"""The unfinished edits of a goal leave the tree together with the goal (, ).
 
-  py -3 core/scripts/release_wip.py save    <goal-id> [--source world|agent]
-  py -3 core/scripts/release_wip.py restore <goal-id> [--source world|agent]
+  py -3 core/scripts/release_wip.py mark <goal-id> [--source world|agent]             prints which files are the goal's
+  py -3 core/scripts/release_wip.py park <goal-id> [--source world|agent] < <that>    parks them
 
-aspirations-release.sh runs `save` before the release POST and `restore` after a release the
-daemon really made. TRIAL-GATED: both do nothing unless agents/<agent>/session/release-wip-trial
-exists. FAIL-OPEN: an error prints one stderr line and leaves the tree as it was; the release goes
-ahead either way. stdout stays empty, because the wrapper's callers parse its stdout.
+aspirations-release.sh runs `mark` before the release POST, because the release clears what says whose edits these
+are (the holder and claimed_at), and `park` after a release the daemon really made. `park` goes through
+park_change.py, the one way to park a change: the patch goes to world/audit-reports/<goal>/ and is read back, and the
+files go back to HEAD. Then the goal's progress_note says where the patch is and what stayed in the tree. FAIL-OPEN: an
+error prints one stderr line, and the release goes ahead either way.
 
-WHY. A unit that ends without a close (a worker release, a held-progress hand-back) left its
-uncommitted edits in the Body's tree. The next holder, on another box, started from nothing:
-g-115-15991 ran 7.5 h on one Body and 5.5 h on the next, and each hand-back left its edits behind.
-And the session-scoped close commit (iteration-commit.sh --session-sid) stages every path the SAME
-session recorded, so a later goal's close on that Body could ship them under the wrong goal id
-(measured 2026-11-26: two Bodies carried such files, recorded under their current session).
+WORKER BODIES ONLY; the wrapper asks for the role. A worker commits and publishes what is to travel before it lets a
+unit go (worker-loop Phase 3.8), so what is left then is unfinished. A main session is the other way round:
+`iteration-close.sh --status released` skips the commit, and its edits land with its next close, so parking them would
+keep finished work off main.
 
-WHICH FILES. A tracked file that differs from HEAD belongs to this unit only when every edit record
-for it newer than its last commit is this session's, made at or after the goal's claimed_at, and
-names no other goal. Any other record (another session, the Bash recorder's ambiguous or
-unattributed rows, an earlier unit of this session) leaves the file alone, and so does no record.
-Untracked files are left alone. Every file left alone is named in the note.
+NOTHING IS TAKEN while a merge is not finished: the Bash recorder books the files a merge brings under the merging
+session, and putting those back would undo them on main. Nor while a conflict is not settled. Nor while a test run
+holds the tree lock, this session's own or another's: no file may change under it, and Phase 3.8 has a worker leave even
+finished work uncommitted while another session's goes on.
 
-ORDER (archive before restore). `save` appends one patch to the goal's progress_note, read back by
-goal-field-append.sh, keeps a copy under agents/<agent>/sessions/<sid>/release-wip/, and writes a
-pending record with each file's diff hash. `restore` runs only after the release, and only when
-every saved file still hashes to what was saved; it then checks the files out from HEAD.
-"""
+WHY. A unit that ends without a close (a worker release, a held-progress hand-back) left its uncommitted edits in the
+Body's tree. The next holder, on another box, started from nothing: g-115-15991 ran 7.5 h on one Body and 5.5 h on the
+next, and each hand-back left its edits behind. And the Body met them again at the close of a later goal: on
+2026-12-25 a worker committed such a change as "wip" to get past the check for uncommitted work, and one push later
+no agent could write the shared goal list (g-378-20032).
+
+WHICH FILES. A tracked file that differs from HEAD is the goal's only when every edit record of it that can still be
+uncommitted is this session's and names this goal. "Can still be uncommitted" is the rule of
+_cross_agent_attribution_filter.py: made after the file's last commit landed here, and not the write of a merge. The
+logs of all agents on this box are read. A record without a goal (the Bash recorder never knows it) counts when it was
+made since the claim, and the session holds no second goal and has let none go in that time. Any other record leaves the
+file alone, and so do no record, a deletion (it may be half of a rename) and a change made after `mark`. New files and
+the state under agents/ stay where they are. The note names what stayed, at most twelve files and the goal's new ones
+first, because the patch does not hold them.
+
+TWO THINGS IT TAKES THAT ARE NOT UNFINISHED EDITS OF THIS GOAL, and they too are in the patch and in the note: an edit
+without a goal that another goal left behind, one closed since the claim or freed by another route than this script, and
+finished work whose commit waited for a test run that ended just before the release.
+
+One line per release that met changed files, one per parking and one per error: core/logs/release-wip.jsonl (this box)."""
 from __future__ import annotations
 
-import datetime
+import contextlib
 import hashlib
+import io
 import json
 import os
 import socket
 import subprocess
 import sys
+import tempfile
+import time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
+import park_change  # noqa: E402
 
-TRIAL_MARKER = "release-wip-trial"
-NOTE_CAP = 24000  # patch bytes carried in a progress_note; a larger patch stays local and unrestored
-TAG = "[release-wip]"
-BEGIN = "----- BEGIN release-wip patch {goal} {sid8} -----"
-END = "----- END release-wip patch -----"
+STORE_WAIT = 60  # seconds for one store call: worker_execute.py gives the whole release 300
 
 
-def say(msg: str) -> None:
-    print(f"{TAG} {msg}", file=sys.stderr)
+def say(text: str) -> None:
+    with contextlib.suppress(OSError):  # a caller's time limit can end the wrapper before this step
+        print(f"[release-wip] {text}", file=sys.stderr)
 
 
-def git(root: Path, *args: str, binary: bool = False):
-    proc = subprocess.run(["git", "-C", str(root), *args], capture_output=True, timeout=120)
-    if proc.returncode != 0:
-        raise RuntimeError(f"git {args[0]} rc={proc.returncode}: {proc.stderr.decode(errors='replace')[:200]}")
-    return proc.stdout if binary else proc.stdout.decode("utf-8", errors="replace")
+def notes_file() -> Path:
+    return park_change.ROOT / "core" / "logs" / "release-wip.jsonl"
 
 
-def diff_bytes(root: Path, paths) -> bytes:
-    return git(root, "diff", "--binary", "HEAD", "--", *paths, binary=True)
+def note_down(goal: str, sid: str, **facts) -> None:
+    notes_file().parent.mkdir(parents=True, exist_ok=True)
+    with open(notes_file(), "a", encoding="utf-8") as f:
+        f.write(json.dumps({"at": time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime()), "goal": goal, "sid": sid, **facts}) + "\n")
 
 
-def sha(data: bytes) -> str:
-    return hashlib.sha256(data).hexdigest()
+def rows_of(log: Path):
+    with contextlib.suppress(FileNotFoundError), open(log, encoding="utf-8", errors="replace") as f:
+        for line in f:
+            with contextlib.suppress(ValueError):
+                row = json.loads(line)
+                if isinstance(row, dict):
+                    yield row
 
 
-def read_rows(log: Path) -> list:
-    rows = []
-    try:
-        with open(log, encoding="utf-8", errors="replace") as f:
-            for line in f:
-                line = line.strip()
-                if not line:
-                    continue
-                try:
-                    o = json.loads(line)
-                except ValueError:
-                    continue
-                if isinstance(o, dict) and o.get("file"):
-                    rows.append(o)
-    except OSError:
-        pass
-    return rows
+def changed() -> list:
+    """The tracked files that differ from HEAD, without the state under agents/."""
+    out = park_change.git("diff", *park_change.PLAIN, "--name-only", "-z", "HEAD").decode("utf-8")
+    return [n for n in out.split("\0") if n and not n.startswith("agents/")]
 
 
-def classify(root: Path, rows: list, sid: str, goal: str, claimed_at: str):
-    """(unit, left) for the tracked files that differ from HEAD. `left` maps path -> why."""
-    try:
-        from _cross_agent_attribution_filter import _normalize_rel_path
-    except Exception:
-        def _normalize_rel_path(p, _root):
-            return p
-    by_path = {}
-    for r in rows:
-        by_path.setdefault(_normalize_rel_path(str(r["file"]), str(root)), []).append(r)
-    unit, left = [], {}
-    for p in [x for x in git(root, "diff", "--name-only", "HEAD").splitlines() if x]:
-        ct = git(root, "log", "-1", "--format=%ct", "--", p).strip()
-        last = int(ct) if ct.isdigit() else 0
-        recs = []
-        for r in by_path.get(p, []):
-            try:
-                if int(r.get("mtime") or 0) > last:
-                    recs.append(r)
-            except (TypeError, ValueError):
-                continue
-        if not recs:
-            left[p] = "no edit record"
-            continue
-        why = None
-        for r in recs:
-            if r.get("sid") != sid or r.get("candidates"):
-                why = "edited by another session"
-            elif str(r.get("edit_ts") or "") < claimed_at:
-                why = why or "edited before this claim"
-            elif (r.get("goal_id") or "") not in ("", goal):
-                why = why or f"recorded under {r.get('goal_id')}"
-        if why:
-            left[p] = why
-        else:
-            unit.append(p)
-    return unit, left
+def new_files() -> list:
+    """The files HEAD does not have, without what git ignores and the state under agents/."""
+    out = park_change.git("status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=all").decode("utf-8")
+    return [e[3:] for e in out.split("\0") if (e[:1] == "?" or "A" in e[:2]) and not e[3:].startswith("agents/")]
 
 
-def fresh_goal(goal: str, source: str) -> dict:
-    from worker_execute import _fresh_goal_record  # one reader for the holder check (guard-5423)
-    return _fresh_goal_record(goal, source)
+def fingerprint(name: str) -> str:
+    """The content a file has now; '' where there is no file (gone, or a folder took its name)."""
+    path = park_change.ROOT / name
+    if path.is_symlink():
+        return hashlib.sha256(os.readlink(path).encode()).hexdigest()
+    return hashlib.sha256(path.read_bytes()).hexdigest() if path.is_file() else ""
 
 
-def append_note(goal: str, source: str, marker: str, note_file: Path) -> bool:
+def edit_logs() -> list:
+    from _paths import agents_root
+    return sorted(agents_root().glob("*/session/uncommitted-edits.jsonl"))
+
+
+def edit_records(names: list) -> dict:
+    """The edit records of these files, by file."""
+    from _cross_agent_attribution_filter import _normalize_rel_path
+    records = {name: [] for name in names}
+    for log in edit_logs():
+        for row in rows_of(log):
+            records.get(_normalize_rel_path(row.get("file"), str(park_change.ROOT)), []).append(row)
+    return records
+
+
+def live(name: str, rows: list):
+    """The records of this file whose change can still be uncommitted here."""
+    from _cross_agent_attribution_filter import _may_be_merge_write, _witness, last_landing, row_is_live
+    since, strict = last_landing(park_change.ROOT, name)
+    for row in rows:
+        try:
+            mtime = int(row.get("mtime"))
+        except (TypeError, ValueError):
+            mtime = None
+        if row_is_live(mtime, since, strict) and not _may_be_merge_write(mtime, _witness(row), since, park_change.ROOT):
+            yield row
+
+
+def under_test(sid: str) -> bool:
+    """True while a test run holds the tree lock, this session's own or another's."""
+    import tree_lock
+    lock = tree_lock.evaluate(tree_lock.read_lock(park_change.ROOT), sid)
+    return bool(lock["blocked"] or lock.get("live"))
+
+
+def held_goals(sid: str) -> list:
+    """The goals this session holds, as the store has them now."""
     from _runtime_bash import bash_cmd  # guard-580: never a bare "bash" argv
-    proc = subprocess.run(bash_cmd(str(HERE / "goal-field-append.sh"), "--source", source, goal,
-                                   "progress_note", marker, "--value-file", str(note_file)),
-                          capture_output=True, text=True, timeout=300)
-    try:
-        out = json.loads(proc.stdout)
-    except ValueError:
-        return False
-    return (proc.returncode == 0 and out.get("ok") is True and out.get("changed") is True
-            and out.get("confirm_read") == "agreed")
+    done = subprocess.run(bash_cmd(str(HERE / "aspirations-query.sh"), "--goal-field", "claimed_by_sid", sid, "--full"),
+                          capture_output=True, text=True, timeout=STORE_WAIT)
+    return json.loads(done.stdout)
 
 
-def wip_dir(agent: str, sid: str) -> Path:
-    from _paths import agent_session_dir
-    return agent_session_dir(agent, sid) / "release-wip"
+def why_not(row: dict, sid: str, goal: str, claimed_at: str, alone: bool):
+    """Why this record does not make its file the goal's; None when it does."""
+    if row.get("sid") != sid or row.get("candidates"):
+        return "edited by another session"
+    if row.get("goal_id"):
+        return None if row["goal_id"] == goal else f"recorded under {row['goal_id']}"
+    if str(row.get("edit_ts") or "") < claimed_at:
+        return "edited before this claim"
+    return None if alone else "recorded without a goal, and this session held others too"
 
 
-def edit_log(agent: str) -> Path:
-    from _paths import agent_state_dir
-    return agent_state_dir(agent) / "uncommitted-edits.jsonl"
+def classify(names: list, fresh: list, *whose):
+    """(the goal's files among the changed ones, {a file that stays: why}), the goal's new files first."""
+    records = edit_records(names + fresh)
+    left = {n: "a new file, not in the patch" for n in fresh if any(why_not(row, *whose) is None for row in records[n])}
+    mine = []
+    for name in names:
+        rows = list(live(name, records[name]))
+        reasons = [why for why in (why_not(row, *whose) for row in rows) if why] if rows else ["no edit record"]
+        if not fingerprint(name):
+            reasons = ["deleted here, it may be half of a rename"]
+        if reasons:
+            left[name] = reasons[0]
+        else:
+            mine.append(name)
+    return mine, left
 
 
-def save(goal: str, source: str, agent: str, sid: str, root: Path) -> str:
-    rec = fresh_goal(goal, source)
-    if rec.get("status") != "in-progress" or rec.get("claimed_by_sid") != sid:
-        return "skip: this session does not hold the goal"
-    claimed_at = str(rec.get("claimed_at") or "")
-    if not claimed_at:
-        return "skip: the goal has no claimed_at"
-    unit, left = classify(root, read_rows(edit_log(agent)), sid, goal, claimed_at)
-    untracked = [x for x in git(root, "ls-files", "--others", "--exclude-standard").splitlines() if x]
-    if not unit:
-        return f"nothing to save ({len(left)} changed file(s) left alone as not this unit's)"
-    patch = diff_bytes(root, unit)
-    stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-    d = wip_dir(agent, sid)
-    d.mkdir(parents=True, exist_ok=True)
-    local = d / f"{goal}-{stamp}.patch"
-    local.write_bytes(patch)
-    host, sid8 = socket.gethostname(), sid[:8]
-    numstat = git(root, "diff", "--numstat", "HEAD", "--", *unit)
-    plus = sum(int(a) for a, *_ in (ln.split("\t") for ln in numstat.splitlines()) if a.isdigit())
-    minus = sum(int(b) for _, b, *_ in (ln.split("\t") for ln in numstat.splitlines()) if b.isdigit())
-    keep = len(patch) <= NOTE_CAP
-    lines = [f"{stamp} release-wip (session {sid8}, host {host}): this unit's uncommitted edits at release, "
-             f"{len(unit)} file(s) (+{plus}/-{minus}): {', '.join(unit)}. Copy on that box: {local} "
-             f"(sha256 {sha(patch)[:16]})."]
-    if keep:
-        lines.append("They were restored from HEAD on that box after the release. To continue from them: save "
-                     "the block between the markers to a file, then git apply --check <file> && git apply <file>.")
-    else:
-        lines.append(f"The patch ({len(patch)} bytes) is too large for this note, so it is kept only in that copy "
-                     f"and the files were NOT restored.")
-    if left or untracked:
-        named = [f"{p} ({w})" for p, w in sorted(left.items())][:12] + [f"{p} (untracked)" for p in untracked][:6]
-        lines.append("Left in place, not this unit's: " + "; ".join(named) + ".")
-    text = "\n".join(lines)
-    if keep:
-        text += "\n" + BEGIN.format(goal=goal, sid8=sid8) + "\n" + patch.decode("utf-8", errors="replace") + END
-    note_file = d / f"{goal}-{stamp}.note.txt"
-    note_file.write_text(text + "\n", encoding="utf-8")
-    if not append_note(goal, source, f"release-wip-{sid8}-{stamp}", note_file):
-        return f"not saved to the goal (the progress_note append was not confirmed); files left in place, copy at {local}"
-    if not keep:
-        return f"patch too large for the note ({len(patch)} bytes); files left in place, copy at {local}"
-    pending = {"goal": goal, "sid": sid, "saved_at": stamp, "patch": str(local), "sha256": sha(patch),
-               "paths": {p: sha(diff_bytes(root, [p])) for p in unit}}
-    (d / f"{goal}.pending.json").write_text(json.dumps(pending, indent=1), encoding="utf-8")
-    return f"saved {len(unit)} file(s) (+{plus}/-{minus}) into {goal}'s progress_note and {local}; restored after the release"
+def append_note(goal: str, source: str, marker: str, text: str) -> bool:
+    from _runtime_bash import bash_cmd  # guard-580: never a bare "bash" argv
+    with tempfile.TemporaryDirectory() as tmp:
+        file = Path(tmp) / "note.txt"
+        file.write_text(text + "\n", encoding="utf-8")
+        done = subprocess.run(bash_cmd(str(HERE / "goal-field-append.sh"), "--source", source, goal, "progress_note", marker,
+                                       "--value-file", str(file)), capture_output=True, text=True, timeout=STORE_WAIT)
+    return done.returncode == 0
 
 
-def restore(goal: str, agent: str, sid: str, root: Path) -> str:
-    pend = wip_dir(agent, sid) / f"{goal}.pending.json"
-    if not pend.is_file():
+def mark(goal: str, source: str, sid: str) -> str:
+    names = changed()
+    if not names:
         return ""
-    data = json.loads(pend.read_text(encoding="utf-8"))
-    paths = data.get("paths") or {}
-    moved = [p for p, h in paths.items() if sha(diff_bytes(root, [p])) != h]
-    if moved:
-        pend.rename(pend.with_suffix(".skipped.json"))
-        return f"not restored: {', '.join(moved)} changed after the save (the saved copy is still in the note)"
-    git(root, "checkout", "HEAD", "--", *paths)
-    still = [x for x in git(root, "diff", "--name-only", "HEAD", "--", *paths).splitlines() if x]
-    pend.rename(pend.with_suffix(".done.json"))
-    if still:
-        return f"restore incomplete: {', '.join(still)} still differ from HEAD"
-    return f"restored {len(paths)} file(s) from HEAD; the edits are in {goal}'s progress_note"
+
+    def stop(why: str) -> str:
+        note_down(goal, sid, op="mark", changed=len(names), stopped=why)
+        say(f"{why}, so {goal} is let go and no edit is taken out of the tree")
+        return ""
+
+    half_done = park_change.unfinished()
+    if half_done:
+        return stop(f"a {half_done} is not finished in this checkout")
+    if park_change.git("ls-files", "--unmerged"):
+        return stop("a conflict is not settled in this checkout")
+    if under_test(sid):
+        return stop("a test run holds the tree lock")
+    held = held_goals(sid)
+    this = [g for g in held if g.get("id") == goal and (g.get("source") or "world") == source and g.get("claimed_at")]
+    if len(this) != 1:
+        return stop("the store does not show it as this session's")
+    claimed_at = this[0]["claimed_at"]
+    # A goal let go a moment ago (a typed /stop lets all go, one after the other) may be whose edits these are.
+    alone = len(held) == 1 and not any(r.get("sid") == sid and r.get("goal") != goal and r.get("at", "") >= claimed_at
+                                       for r in rows_of(notes_file()))
+    mine, left = classify(names, new_files(), sid, goal, claimed_at, alone)
+    note_down(goal, sid, op="mark", mine=mine, left=left)
+    return json.dumps({"files": {name: fingerprint(name) for name in mine}, "left": left}) if mine else ""
+
+
+def park(goal: str, source: str, sid: str, marked: dict) -> None:
+    from _paths import WORLD_DIR
+    held = under_test(sid)  # it can have begun since `mark`
+    files = [name for name, was in marked["files"].items() if not held and fingerprint(name) == was]
+    why = "a test run holds the tree lock" if held else "changed while the goal was let go"
+    left = {**marked["left"], **{name: why for name in marked["files"] if name not in files}}
+    out, err = io.StringIO(), io.StringIO()
+    if files:
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            park_change.main([goal, *(str(park_change.ROOT / name) for name in files)])
+    said = (out.getvalue() + err.getvalue()).strip() or f"nothing is parked, every file stays: {why}"
+    say(said)
+    parked = [line for line in said.split("\n") if line.startswith(("parked ", "park-change: the files are back"))]
+    noted = bool(parked) and append_note(goal, source, f"parked-{sid[:8]}-{time.strftime('%Y%m%dT%H%M%SZ', time.gmtime())}", (
+        f"Let go by session {sid[:8]} on {socket.gethostname().lower()} with unfinished edits of this goal in the tree. "
+        f"{parked[0].replace(str(WORLD_DIR) + os.sep, 'world/')}. To go on with them: git apply --3way <that patch>."
+        + "".join(f" Still in the tree there: {name} ({why})." for name, why in list(left.items())[:12])))
+    note_down(goal, sid, op="park", parked=bool(parked), noted=noted, said=(parked or [said])[0][:600], left=left)
+    if parked and not noted:
+        say(f"{goal}'s progress_note could not be written: say there where the patch is")
 
 
 def main(argv: list) -> int:
-    if len(argv) < 2 or argv[0] not in ("save", "restore"):
-        say("usage: release_wip.py save|restore <goal-id> [--source world|agent]")
+    if len(argv) < 2 or argv[0] not in ("mark", "park"):
+        say("usage: release_wip.py mark|park <goal-id> [--source world|agent]")
         return 0
     op, goal = argv[0], argv[1]
     source = argv[argv.index("--source") + 1] if "--source" in argv[2:-1] else "world"
-    agent, sid = os.environ.get("MIND_AGENT", "").strip(), os.environ.get("MIND_SID", "").strip()
+    sid = os.environ.get("MIND_SID", "").strip()
+    if not (park_change.ROOT / ".git").exists():
+        return 0
     try:
-        from _paths import PROJECT_ROOT, agent_state_dir
-        if not (agent and sid and (agent_state_dir(agent) / TRIAL_MARKER).is_file()):
-            return 0
-        msg = (save(goal, source, agent, sid, Path(PROJECT_ROOT)) if op == "save"
-               else restore(goal, agent, sid, Path(PROJECT_ROOT)))
-    except Exception as exc:  # fail-open: the release must never depend on this step
-        msg = f"{op} failed ({type(exc).__name__}: {str(exc)[:160]}); the tree was left as it was"
-    if msg:
-        say(msg)
+        if op == "mark":
+            print(mark(goal, source, sid), end="")
+        else:
+            park(goal, source, sid, json.load(sys.stdin))
+    except (Exception, SystemExit) as exc:  # noqa: BLE001 - fail-open: the release must never depend on this step
+        failed = f"{type(exc).__name__}: {str(exc)[:200]}"
+        say(f"{op} failed ({failed}), and {goal} is let go all the same")
+        with contextlib.suppress(OSError):
+            note_down(goal, sid, op=op, failed=failed)
     return 0
 
 

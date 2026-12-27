@@ -102,6 +102,30 @@ def _source_for(asp):
     return source_flag(asp, WORLD_DIR, AGENT_DIR)
 
 
+def _skip_old_env_goals(run, source):
+    """Set open goals the env-missing detector filed to skipped ().
+
+    Homes that started before v2.12.148 keep the eight goals PR 696 stops filing.
+    This sets them to skipped so they stop blocking. Returns the count skipped.
+    Raises CallFailed if the query or an update fails (caller decides what to do).
+    """
+    skipped = 0
+    rows = run("aspirations-query.sh", "--title-contains", "to .env.local",
+               "--goal-status", OPEN_STATUSES) or []
+    for r in rows if isinstance(rows, list) else []:
+        if not isinstance(r, dict):
+            continue
+        gid = r.get("goal_id") or r.get("id")
+        if not gid:
+            continue
+        # The row's own queue: both queues can hold this id, and `source` is only the picked aspiration's.
+        run("aspirations-update-goal.sh", gid, "status", "skipped",
+            "--source", r.get("source") or source,
+            "--outcome-note", "superseded by g-374-17978: a member's home gets no setup goals for a developer")
+        skipped += 1
+    return skipped
+
+
 def check(project_root, run=None, apply=False, asp=None):
     """(env_line, rows) where each row is {key, state, goal?, why?}."""
     run = run or _run
@@ -109,6 +133,15 @@ def check(project_root, run=None, apply=False, asp=None):
     if not (root / ".env.example").exists():
         return "ENV: skipped (no .env.example)", []
     if body_manners.body_present(root):
+        #  / PR 696: a member's home files no credential goals — the
+        # placeholders of the exported .env.example are for a developer.
+        # : the goals the detector filed before v2.12.148 are set to
+        # skipped here, once, so they stop blocking the member's home.
+        if apply:
+            try:
+                _skip_old_env_goals(run, _source_for(asp) if asp else "world")
+            except CallFailed:
+                pass  # boot never aborts on credentials; the next boot retries
         return "ENV: skipped (a member's home)", []
     try:
         status = run("env-read.sh", "status") or []

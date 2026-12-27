@@ -31,10 +31,10 @@ previous_revision_id: null
 The heartbeat of the continual learning agent. Delegates ALL phase work to sub-skills
 that load on-demand and fall out of context at compaction. The orchestrator stays as thin
 as possible — phase bodies belong in sub-skills, not here — to minimize re-entry cost after
-autocompact. (Further idle-path cost savings live in `core/scripts/idle-tick.sh`, which
-short-circuits the turn before this file is even loaded when `blocked_sleep_until` is set.)
+autocompact. (More idle-path savings live in `core/scripts/idle-tick.sh`, which
+short-circuits the turn before this file loads when `blocked_sleep_until` is set.)
 
-**Step 0: Load Conventions** — `Bash: load-conventions.sh` with each name from the `conventions:` front matter.
+**Step 0: Load Conventions** — Read the paths on Phase -1.5's `conventions:` lines; sub-command, `not checked` or no such line: `Bash: load-conventions.sh` with each front-matter name.
 
 **Step 0.5: Sub-Command Dispatch** — Only the `loop` sub-command runs the
 perpetual body below. For any other sub-command (`status`, `next`, `evolve`,
@@ -82,11 +82,10 @@ Select and execute goals continuously until explicitly stopped:
 
 ```
 # Phase -1.5: Agent State Gate Check (MANDATORY — call ALONE, do NOT batch)
-# One read-only call runs the four entry gates (-1.5 to -1.35) in order and stops at the
+# One read-only call runs the four entry gates in order and stops at the
 # first that fires. Never batch it with Phase -0.5's loop-active/heartbeat writes: the
 # verdict must return before any signal is on disk (`heartbeat_without_running` desync).
-# Each gate's WHY: the script's docstring and aspirations-orchestrator-phase-notes.md.
-Bash: `bash core/scripts/loop-entry-gates.sh`   # last line: {"verdict": ...}; exit 0/10/11/12/13
+Bash: `bash core/scripts/loop-entry-gates.sh --wm --conventions`   # last line: {"verdict": ...}
 IF verdict == not_running (exit 10):   # agent-state is not RUNNING: no signal writes, no tick
     # Terminal tool call (guard-454): end on a tool call, never prose; no Skill(aspirations).
     Bash: `echo "<the abort line the script printed, with its recovery notice>"`
@@ -114,7 +113,7 @@ IF verdict == pinned (exit 13):   # the gate printed the pinned task and the imp
     Do NOT proceed to Phase -1 / precheck / selection with the pin open.
 
 # Phase -1: Initialize Working Memory (runs once, idempotent)
-Bash: wm-entry-check.sh   # one JSON line, not a WM dump
+wm = the verdict's "wm"; IF it lacks needs_init: Bash: wm-entry-check.sh
 IF needs_init:
     Bash: wm-init.sh
     # session_start is a TOP-LEVEL WM slot (never active_context); /start seeds it, so seed here ONLY when unset (g-115-2828).
@@ -123,9 +122,9 @@ IF needs_init:
     IF handoff.yaml has known_blockers_active: seed known_blockers
 
 # Phase -0.5: Session Marker + Loop State Restoration
-# One call sets loop-active, runs the per-iteration heartbeat tick (runner-heartbeat mtime AND
-# team-state.last_active; SSOT core/scripts/heartbeat-tick.sh, rb-399), then restores loop state from WM.
-Bash: bash core/scripts/loop-state-restore.sh --entry-marks   # one JSON object; bind each counter it prints, session_count too
+# One call sets loop-active, runs the heartbeat tick (runner-heartbeat mtime AND team-state.last_active;
+# SSOT core/scripts/heartbeat-tick.sh, rb-399), restores WM loop_state, then Phase -0.5a0.
+Bash: bash core/scripts/loop-state-restore.sh --entry-marks --entry-battery   # one JSON object; bind each counter, session_count too
 # session_count null (session_count_error) or not in context: aspirations-read.sh --meta at session end; never 0.
 IF first_iteration is false: the counters come from loop_state (continuing iteration).
 ELSE (loop_state null, the session's first iteration):
@@ -136,10 +135,10 @@ ELSE (loop_state null, the session's first iteration):
     # session_signals (routine_streak_global, productive_streak, ..., last_failed_goal_id: null), all from
     # core/scripts/_loop_state_defaults.py. A bump_error says what to run by hand.
 
-# Phase -0.5a0: Orchestrator Entry Battery (g-115-2550 — ONE call replaces the
-# per-phase presence checks of -0.5a / -0.5c / -0.5c.2 / -0.5e Branch B)
+# Phase -0.5a0: Orchestrator Entry Battery
+# Its `▸ ENTRY`/`[entry-battery]` lines follow -0.5's JSON on stderr.
 # Post-autocompact, "run the entry battery" is the only line that must survive summarization.
-Bash: `bash core/scripts/orchestrator-entry-battery.sh`
+No line, or `entry battery not run`: Bash: `bash core/scripts/orchestrator-entry-battery.sh`
 IF output says "entry checks clean — no dispatches":
     The presence-gated phases below (-0.5a, -0.5c, -0.5c.2, -0.5e Branch B)
     have nothing to do — SKIP their preamble checks. STILL run the always-run
@@ -185,17 +184,16 @@ decision unknown, or the battery errored: Read core/config/orchestrator-branches
 # Phase -0.5c.3: Pending Close-Owed Sentinel (g-115-11905). No phase body: the battery's dispatch text IS the protocol.
 signal = Phase -0.5a0 battery payload for pending_close_owed. decision unknown or battery errored: re-read the slot's dispatch text.
 
-# Phase -0.5e.0: Entry idle chain. One call runs -0.5e.0 quiescence cache, Phase -0.5e.0b dry-idle
-# cache, -0.5e.0c dry-spin guard, Phase -0.5e idle-tick.sh and -0.5e' verify-wake, in that
-# order, and stops at the first directive, printed verbatim. Outcomes: core/scripts/entry-idle-chain.py. Why each phase:
-# core/config/rationale/aspirations-orchestrator-phase-notes.md § Phase -0.5e.0 to § Phase -0.5e', and dry-spin-guard.md
+# Phase -0.5e.0: Entry idle chain (-0.5e.0, Phase -0.5e.0b, -0.5e.0c, Phase -0.5e idle-tick.sh, -0.5e'
+# verify-wake), stopping at the first directive. Outcomes, digests, why: core/scripts/entry-idle-chain.py
 value = Phase -0.5a0 battery payload for blocked_sleep_until  (battery errored: unknown)
-Bash: MIND_AGENT=<agent> bash core/scripts/entry-idle-chain.sh  (add --hold-verify-wake IF value is set or unknown)
+Bash: MIND_AGENT=<agent> bash core/scripts/entry-idle-chain.sh --digests  (add --hold-verify-wake IF value is set or unknown)
   # timeout 480000, alone in its message: a non-zero exit is an outcome. Moved to the background: wait, never re-run it.
 By its last line, `entry-idle: <outcome>`:
   HIT: emit ONLY the directive's single `Bash(... interruptible-sleep.sh {sleep_seconds}, run_in_background=true)`
     call. RETURN. No Skill(aspirations), no ScheduleWakeup; its exit notice re-enters via Skill(aspirations) args='loop'.
-  IDLE-TICK: Bash: core/scripts/load-blocked-sleep-recovery.sh → IF path returned: Read it. Follow Branch A. RETURN.
+  IDLE-TICK: Read its `digest:` path, if any (no such line, or `not checked`: Bash: core/scripts/load-blocked-sleep-recovery.sh
+    → IF path returned: Read it). Follow Branch A. RETURN.
   HELD: IF value unknown: Bash: wm-read.sh blocked_sleep_until. IF value is set: load the digest as above and follow
     Branch B inline (never idle-tick.sh or wm-read.sh again inside it). Unless it RETURNed:
     Bash: MIND_AGENT=<agent> py -3 core/scripts/quiescence-gate.py verify-wake → rc=2 is DRIFT.
@@ -215,10 +213,8 @@ LLM-residue checklist from `core/config/iteration-close-digest.md`. The bash
 handles the mechanical bookkeeping (status updates, streaks, journal, WM,
 team-state, diary, board posts); the digest directs the LLM-only judgment steps.
 
-Before the first VERIFY call in a session, load the residue digest:
-`Bash: load-iteration-close-digest.sh → IF path returned: Read it`
-(`context-reads.py check-file` dedups — cheap to call every iteration; only
-the first firing per session actually reads the file into context.)
+Before the first VERIFY call in a session, read the residue digest: the loop
+digest's Phase 4.7 says how (phase-close prints its path while it is not in context).
 
 1. **VERIFY**: `Bash: iteration-close.sh --phase verify ...` + digest § VERIFY
    (Gate D §4.6: when `bash core/scripts/gate-d-check.sh` returns "on", prefix the verify call — or the
@@ -233,7 +229,7 @@ the first firing per session actually reads the file into context.)
 
 **Recurring-goal shortcut**: when the just-executed goal has `recurring: true`,
 collapse steps 1, 2, 4, 5 into a single call:
-`Bash: recurring-close.sh <goal-id> <routine|deep> --source <world|agent> [--summary "..."] [--tree-updated] [--tree-updated-override] [--artifacts-count N] [--encoding-score X] [--findings-count N]`
+`Bash: recurring-close.sh <goal-id> <routine|deep> --source <world|agent> --record-failure [--summary "..."] [--tree-updated] [--tree-updated-override] [--artifacts-count N] [--encoding-score X] [--findings-count N]`
 
 The five § STATE-UPDATE quality flags (g-115-3192) are forwarded to the wrapped
 `--phase state-update` ONLY. Pass them on THIS call for a deep close — guard-1235
@@ -245,8 +241,8 @@ writer for `routine_streaks[goal.id]`, `signals.routine_streak_global`,
 `signals.routine_count_total`, `signals.productive_streak`,
 `signals.consecutive_blocked_sleeps` (deep reset only),
 `goals_completed_this_session`, and `productive_goals_this_session`. **The LLM
-MUST NOT also patch these fields** (it double-counts streaks). Step 3 (working
-memory maintenance) still runs separately around the wrapper.
+MUST NOT also patch these fields** (it double-counts streaks). Step 3 still runs
+separately around the wrapper.
 
 **Phase 6 spark is NOT wrapped by recurring-close.sh** (g-115-977). Follow the
 script's OUTCOME-AWARE terminal imperative verbatim: on its final classification
@@ -288,7 +284,7 @@ NEVER substitute with inline code instead of the `Skill()` call.
 # contract: just Skill('aspirations'), no preceding wm-set): follow it inline. Edge cases
 # (CREATE_BLOCKER structural JSON, Cognitive Primitives, rare fallbacks) live in the sub-skill
 # SKILL.md files it names.
-Bash: load-loop-digest.sh → IF path returned: Read it
+Read Phase -0.5e's `digest:` path, if any (no such line, or `not checked`: Bash: load-loop-digest.sh → IF path returned: Read it)
 # ═══ END SINGLE ITERATION ═══
 ```
 

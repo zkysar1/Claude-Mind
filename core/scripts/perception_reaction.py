@@ -57,7 +57,10 @@ RULE 7, WHISPERS (g-382-358). A heard line the vessel marks as a whisper (a
 ``heardChats`` row whose ``chatType`` is WHISPER, a body-log ``heard`` entry whose
 ``channel`` is whisper) was said to the mind alone. A ``body.sh say`` or ``body.sh
 shout`` AFTER it that holds its words verbatim is reported (``whisper_quotes_after``);
-a whisper to anyone, and a line said in the open, never are. A row naming no
+a whisper to anyone, and a line said in the open, never are. A player cannot be
+whispered to, so a Mind answers one with a ``say`` in its own words, which the server
+may draw to that player alone; a say that REPEATS the player's words still fails,
+because nothing the Mind is shown proves who it was drawn to (g-391-393). A row naming no
 ``chatType`` is a say, as the vessel's own reply path reads it. The whispers are read
 from a frame's JSON and from tool results (a body-log read). A call is read up to
 the first shell operator or line break outside the quotes. What a ``pass`` does not
@@ -717,7 +720,7 @@ def analyze(transcript) -> dict:
         problems.append(
             "a say or shout repeats a whispered line (rule 7): "
             + ", ".join(sorted({q["verb"] for q in quotes}))
-            + " -- a whisper is private; answer its sender in kind")
+            + " -- a whisper is private: answer a character by whisper, a player by say in your own words")
     return {
         "verdict": "fail" if problems else "pass",
         "input_format": input_format,

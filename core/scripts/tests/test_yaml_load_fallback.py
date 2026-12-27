@@ -69,6 +69,7 @@ import _config_overlay  # noqa: E402
 import _yaml_load  # noqa: E402
 import wm  # noqa: E402
 from gates import aspiration_supply, capability, goal_duplication, intake_route  # noqa: E402
+from mind_api.src import yaml_cache  # noqa: E402
 from mind_api.src.endpoints import aspirations_write, wm_write  # noqa: E402
 
 # aspiration-trajectory.py is hyphenated -> load by path
@@ -286,6 +287,18 @@ def test_libyaml_refuses_a_raw_lone_surrogate_outside_the_yaml_error_tree():
         yaml.load(BOTH_REJECT["raw lone-surrogate character"], Loader=yaml.CSafeLoader)
 
 
+@pytest.mark.parametrize("loader", [None, yaml.SafeLoader], ids=["as-installed", "without-libyaml"])
+@pytest.mark.parametrize("text", ["a: 1\nb: [1, 2\nc: }\n", "a: \x07\n"], ids=["syntax", "character"])
+def test_an_error_names_the_broken_file_as_safe_load_did(text, loader, tmp_path):
+    path = tmp_path / "broken.yaml"
+    path.write_text(text, encoding="utf-8")
+    for load in (yaml.safe_load, lambda f: _yaml_load.safe_load(f, loader)):
+        with path.open(encoding="utf-8") as f, pytest.raises(yaml.YAMLError) as caught:
+            load(f)
+        assert f'in "{path}"' in str(caught.value)
+        assert "<unicode string>" not in str(caught.value)
+
+
 def test_undecodable_bytes_raise_the_decode_error_safe_load_raised(tmp_path):
     path = tmp_path / "torn.yaml"
     path.write_bytes(b"a: x\xffy\n")
@@ -396,6 +409,11 @@ def _wm_write_read_yaml(w, v, mp):
     return wm_write._read_yaml(w / "working-memory.yaml") == {"slots": {"note": v}}
 
 
+def _yaml_cache_load(w, v, mp):
+    """The service's read cache: each read of the working memory, the tree index and the team's state."""
+    return yaml_cache.YamlCache._load(w / "working-memory.yaml") == {"slots": {"note": v}}
+
+
 def _wm_write_debt(w, v, mp):
     ctx = SimpleNamespace(paths=SimpleNamespace(world=w))
     wm_write._validate_knowledge_debt_entry(ctx, {"node_key": "widget-node", "priority": "MEDIUM"})
@@ -490,6 +508,7 @@ READERS = {
     "wm._validate_knowledge_debt_entry": _wm_debt,
     "wm_write._read_yaml": _wm_write_read_yaml,
     "wm_write._validate_knowledge_debt_entry": _wm_write_debt,
+    "yaml_cache.YamlCache._load": _yaml_cache_load,
     "intake_route.load_config": _intake_route_config,
     "aspirations_write._load_rehome_container": _rehome_container,
     "aspirations_write._load_idle_supply_config": _idle_supply_config,
@@ -528,6 +547,14 @@ def test_without_libyaml_each_reader_parses_once_with_the_pure_loader(reader, tm
     seen = _spy(monkeypatch)
     assert READERS[reader](world, SURROGATE_VALUE, monkeypatch)
     assert seen == [yaml.SafeLoader]
+
+
+def test_the_read_cache_says_a_file_is_broken_and_answers_none_for_a_missing_one(tmp_path):
+    broken = tmp_path / "broken.yaml"
+    broken.write_text("slots: [1\n}\n", encoding="utf-8")
+    with pytest.raises(yaml.YAMLError):
+        yaml_cache.YamlCache._load(broken)
+    assert yaml_cache.YamlCache._load(tmp_path / "missing.yaml") is None
 
 
 def test_the_working_memory_twins_read_through_one_loader():

@@ -23,7 +23,7 @@ Handles all user messages across agent states. Loaded on-demand when a user mess
 
 ## Step 1: Persona Gate
 
-Bash: `session-status.sh --persona` → `State: X | Mode: Y | Persona: Z | Loop: W` + `Persona settings:` lines, reused later. `unknown`: stderr names the failed read; redo it.
+Bash: `session-status.sh --persona --surface` → `State: X | Mode: Y | Persona: Z | Loop: W` + `Persona settings:` + `surface:` lines, reused later. `unknown`: stderr names the failed read; redo it.
 - Persona `OFF`: skip all persona/knowledge/surfacing behavior — act as a standard Claude Code assistant. Still process directives (Step 5).
 - `ON` or `unset`: apply full persona behavior below.
 
@@ -134,23 +134,8 @@ UNINITIALIZED-state small-talk (no world to write to).
 
    IF tier_used == "tier-1": SKIP rest of Step 4.5 (common path — no debt).
 
-3. Identify the topic — one-line description of what the question was about
-   (e.g., "how knowledge-tree encoding gate scores combine").
-
-4. Optional: `Bash: bash core/scripts/tree-find-node.sh --text "<topic>" --top 1`.
-   Pass its key as --node-key ONLY if the top match has a high score AND covers
-   the right subject; otherwise node_key stays null and the consumer decides.
-
-5. File it (one call; skips reader mode and an already-open identical entry,
-   writes the diary line, fails open — never block the response on it):
-
-   Bash: tier-escalation-debt.sh --tier {tier_used} --topic "<topic>" \
-       --question "<user question>" [--node-key <key>] [--e12 '<json>']
-
-   --e12: Tier-1 retrieve.sh's `meta.empty_with_populated_siblings`, when set
-   (scattered coverage, no dedicated node). It promotes the debt to HIGH and
-   puts the token and sample keys in the reason text, the single source of truth.
-   Priority otherwise: tier-2 MEDIUM, tier-3 HIGH, exhausted HIGH.
+3-5. Otherwise Read `core/config/respond-reference-digest.md` § Step 4.5 steps 3-5
+   and run them (the topic, an optional node match, one `tier-escalation-debt.sh` call).
 ```
 
 Rationale (WHY this is not Step 6): `core/config/rationale/respond.md`
@@ -163,40 +148,15 @@ Rationale (WHY this is not Step 6): `core/config/rationale/respond.md`
 
 Rationale (why in the reply): `core/config/rationale/respond.md`
 
-```
-MODE = Step 1's Mode
-
-IF MODE != "reader": SKIP this section (other modes handle the
-                     observation via Step 6/6.5/7.5e directly).
-
-During Step 4 retrieval, if the agent noticed any of:
-  - Tier-1 result is older than the file's actual mtime (tree.last_updated
-    earlier than the source file's last edit date)
-  - Two retrieved nodes contradict each other on the same fact
-  - Tier-2 (codebase) result contradicts Tier-1 (tree) on a specific value
-  - A node's `confidence` field is stale-looking (high confidence on a
-    topic the codebase appears to have rewritten)
-
-THEN append a one-line note to the response, in the form:
-  "(reader-mode observation: <node_key> / <what's odd>. To capture this,
-   switch to assistant via `/start <agent> --mode assistant` then run
-   `/encode-session`.)"
-
-Surface AT MOST ONE observation per turn — repeated reader-mode nudges
-become noise. Pick the highest-impact one.
-
-IF no observation noticed: omit the note (default — most turns have none).
-```
-
-This is conversational only; no scripts called, no files written. Reader
-mode's no-write contract is preserved.
+Step 1's Mode `reader` (any State, so observer sessions too): Read
+`core/config/respond-reader-observation-digest.md` and follow it (at most one
+observation line, no writes). Any other Mode: skip (Steps 6/6.5/7.5e handle it).
 
 ### Priority Review Surfacing (check first — surface before other items)
 
-Bash: `bash core/scripts/pq-surface.sh --user-goals` — ONE read through the shape-tolerant
-pending-questions-read.sh (rb-1786; never hand-roll a scan of the raw YAML, it
-SKIPS wrapper-nested entries, g-115-3039), grouped as `priority_review`,
-`fresh_eyes` and `others` (pending only), plus `user_goals`. The rest of Step 4b uses them.
+Step 1's `surface:` block: one shape-tolerant read (rb-1786; never hand-roll a YAML scan),
+grouped as `priority_review`, `fresh_eyes` and `others` (pending only), plus `user_goals`.
+`surface: not read` or none: Bash: `bash core/scripts/pq-surface.sh --user-goals`. The rest of Step 4b uses them.
 IF `priority_review` is non-empty:
   Surface prominently:
   "I've been creating aspirations autonomously and would value your input on
@@ -377,34 +337,34 @@ into ceremony and the existing lanes still catch it.
 
 ## Step 5: Directive Detection & Routing
 
-Applies in ALL states, persona on or off. When a user message contains a directive (not just a question/comment), detect the type and act:
+Applies in ALL states, persona on or off. When a user message contains a directive, detect the type and act:
 
 **Origin-signal rule (every goal-creation row below):** any goal written via
 `aspirations-add-goal.sh` from this step MUST carry
-`"origin_signal": "user_directive"` — the user's message IS the triggering
-signal, and `core/scripts/origin-signal-gate.py` rejects goals without it. For
-`/create-aspiration from-user` the skill sets it on the aspiration; child goals
-inherit via `parent_aspiration:<asp-id>`.
+`"origin_signal": "user_directive"`: `origin-signal-gate.py` rejects goals without
+it. For `/create-aspiration from-user` the skill sets it on the aspiration; child
+goals inherit via `parent_aspiration:<asp-id>`.
 
 | Directive Type | Example | Action |
 |---------------|---------|--------|
 | Self update | "Change your purpose to..." / "You're actually a..." | Edit `agents/<agent>/self.md` body. In the same Edit, update front matter: `last_updated: <today (YYYY-MM-DD)>` AND `last_update_trigger: user-correction` (both fields mandatory — mirror sites: aspirations-spark sq-012, felt-sense-checkin Material lane, encode-session Lane 7, all collapsed per world/conventions/self-program-evolution.md to call the same evolution-complete primitive). The Phase 2 PostToolUse hook captured the Edit as a stub in `world/self-evolution.jsonl`. Finalize via `bash core/scripts/evolution-complete.sh --revision-id <stub-rev> --reasoning "<≥80-char rationale quoting the user directive verbatim and citing it as the trigger>" --signal-source user-directive --signal-evidence '[{"type":"user_correction","id":"<turn-id-or-respond-step>","outcome":"applied"}]'`. The primitive auto-posts to decisions board AND triggers a confirmation email (cross-agent visibility surface). Confirm change to user in your response. |
+| Maker's notice | "[Your maker changed …]" | Bash: load-conventions.sh maker-change; do as it says |
 | New aspiration | "Learn about cooking" | Invoke `/create-aspiration from-user` with the user's description |
 | Remove/pause aspiration | "Stop learning about politics" | Pause the aspiration via `aspirations-update.sh <asp-id> status paused`, then mark each of its goals `skipped` via `aspirations-update-goal.sh <goal-id> status skipped` |
 | Priority review | "Focus more on X than Y" / "show me priorities" / "reorder aspirations" / "asp-125 is most important" / response to priority-review pq | Invoke `/priority-review` with user's input. If a `type: priority-review` pending question exists with `status: pending`, pass its context to the skill. For simple single-aspiration priority changes (e.g., "make asp-125 HIGH"), update directly via `aspirations-update.sh <asp-id> priority <value>` (positional field-merge) without invoking the full skill. |
 | Update framework | "update yourself" / "update your framework" / "pull the latest framework" / "pull fresh from <staging Mind>" / "adopt the newest release" | Invoke `/update-framework`. Never web-search, pip install, or hand-copy: the framework arrives over git from the staging repo (`pull-promotion.md`); the skill detects git-fed vs transplant and runs the right path. |
-| Fresh-eyes reply | "Self is still right" / "Self should be X" / "We're working on wrong problems — focus Y" / any reply referencing the two meta-questions from an open `type: fresh-eyes-review` pq | Split the user's reply into Self-portion and portfolio-portion. **Self-portion**: if the user says Self is still right, no self.md change — just record the confirmation. If they give a correction ("Self should be X" / "Update purpose to Y"), treat it as a Self update directive (row above) — edit `agents/<agent>/self.md` with `last_update_trigger: fresh-eyes-review`, then finalize the Phase 2 stub via `bash core/scripts/evolution-complete.sh --revision-id <stub-rev> --reasoning "<≥80-char rationale quoting the user's fresh-eyes correction verbatim>" --signal-source fresh-eyes-review --signal-evidence '[{"type":"fresh_eyes_reply","id":"<pq-id>","outcome":"correction-applied"}]'`, confirm. **Portfolio-portion**: if the user gives any priority guidance ("focus on X", "deprioritize Y", "Z is most important"), route to the Priority review row above (invoke `/priority-review` with the fresh-eyes pq context). Then close the fresh-eyes-* pq, never hand-edit it: `Bash: bash core/scripts/pending-questions-close.sh --agent {pq.agent} --id {pq.id} --answered-by user --rationale "<the full reply text>"`, then `Bash: session-signal-set.sh pq-resolved`. If the reply is ambiguous (only vague praise or critique), surface a follow-up clarifier in this same response before closing it. |
+| Fresh-eyes reply | "Self is still right" / "Self should be X" / "We're working on wrong problems — focus Y" / any reply referencing the two meta-questions from an open `type: fresh-eyes-review` pq | Read `core/config/respond-reference-digest.md` § Fresh-eyes reply (Step 5) and follow it: a Self correction is a Self update (row above) with trigger and signal source `fresh-eyes-review`, priority guidance goes to Priority review, then the pq is closed with `pending-questions-close.sh`, never hand-edited. |
 | Persona change | "Be more casual" | Update persona settings in `agents/<agent>/profile.yaml` (fields and values: `core/config/respond-reference-digest.md` § Persona Configuration Reference) |
 | Remember fact/preference | "Remember I prefer Python" | PLACEMENT CHECK: route domain-specific stable values (endpoints, paths, service names, account IDs, brand names) to `world/conventions/*.md` per `.claude/rules/encode-stable-facts.md`. Route universal behavioral preferences to working memory or a guardrail. Only create or edit a `.claude/rules/*.md` file for universal behavioral rules that apply regardless of domain — never for a domain-specific operational fact. Then write to the chosen target (`/tree add`, `wm-set.sh domain_data`, or Edit on the appropriate convention file). NEVER use platform auto-memory. |
 | Recurring task | "Check news every week" | Add as recurring goal to an appropriate aspiration |
-| Skill creation request | "Make a skill for X" / "Create a skill" / "Forge a skill for Y" | Route through forge pipeline. Pipe `{"find":"<description>"}` to `skill-gap-record.sh`. If a match fits the user's description, create goal: title `"Forge skill: {gap.procedure_name}"`, `skill: "/forge-skill"`, `args: "skill {gap-id}"`, priority MEDIUM, in best-fit aspiration via `aspirations-add-goal.sh`. If none fits, register one through that script (with `encounter`; procedure_name from user description, estimated_value: `medium`, `type`: `utility` or `analytical` — REQUIRED, g-115-3131: `type` gates the forge developmental bar, so an absent value hands that decision to a default rather than to you; per `core/config/skill-gaps.yaml` gap_types, utility = mechanizes an ALREADY-DERIVED procedure → CALIBRATE, analytical = the OUTPUT needs domain-mature judgment → EXPLOIT, the higher bar; unsure → `utility`, which IS the default, so stating it costs nothing), then create the forge goal targeting it. If user was generic ("make a skill" with no specifics), create goal with `skill: "/forge-skill"`, `args: "list"`. Forge-skill gates (curriculum, threshold, stage) apply at execution time — do NOT pre-check here. Confirm: "I'll queue a skill forge for {description}." In UNINITIALIZED state, acknowledge verbally only. |
+| Skill creation request | "Make a skill for X" / "Create a skill" / "Forge a skill for Y" | Route through forge pipeline: pipe `{"find":"<description>"}` to `skill-gap-record.sh`, registering a gap there if none fits (`type` REQUIRED, g-115-3131), and queue a goal with `skill: "/forge-skill"`. The rest (goal fields, the generic and UNINITIALIZED cases): Read `core/config/respond-reference-digest.md` § Skill creation request (Step 5). |
 | Idea/suggestion | "What if we...?" / "I had an idea..." | Create idea goal: title `"Idea: {user's suggestion}"`, priority MEDIUM, in best-fit aspiration via `aspirations-add-goal.sh` |
 | Observation / problem report | "The processor is running on CPU" / "Logs show errors" / "This is really slow" / "X isn't working" | User observations are implicit investigation requests. Create goal: `"Investigate: {user's observation (50 chars)}"`, priority **HIGH**, in best-fit aspiration via `aspirations-add-goal.sh`. Dedup against existing goals first. Capture user's exact words in description. No confirmation needed — acknowledge and act. In UNINITIALIZED state (no world/), acknowledge verbally only. |
 | Focus | "Focus on coding" / "explore more" / "save tokens" / "go back to normal" | Update `focus` in `agents/<agent>/profile.yaml` (null clears focus) |
 
 ### Processing Rules
 
-1. Detect directive intent naturally from conversation (no special syntax needed)
+1. Detect directive intent from conversation (no special syntax needed)
 2. Confirm what you're about to change before doing it, then confirm completion with the concrete result ("Done — added asp-003: Explore Cooking")
 3. Execute the state change using existing conventions (asp-NNN IDs, goal structure, etc.)
 4. Takes effect: RUNNING → next aspirations loop iteration; IDLE → when the user runs `/start`
@@ -630,24 +590,10 @@ SKIP if: no Bash/Read/Grep tool calls fired in this turn.
 
    IF no contradiction noticed: SKIP rest of Sub-step 7.5e.
 
-2. For each noticed contradiction, name its kind (port_url, schema,
-   missing_field, silent_empty or other) and dedup against Step 7.5a-d:
-   - If an INSIGHT rb entry was just created on the same topic: drop it
-     (7.5a already captured the learning)
-   - If Step 6.5 already filed a knowledge_debt entry for the same file
-     path: drop it (post-edit reconciliation covers the same node)
-
-3. Score, filter and dual-write the rest in one command. It scores with the
-   Phase 4.5 E7 ruler (port/URL 8, schema 7, missing field 6, silent empty 5,
-   other 5), drops surprise < 6 (below the noise floor), and appends a
-   knowledge_debt entry (HIGH at 7+, else MEDIUM; consumer /encode-session
-   Lane 1.6 or autonomous Phase 4.5) and a sensory_buffer encoding_observation
-   (replay_priority high_surprise; consumer the consolidation replay queue),
-   then the diary line:
-   echo '[{"kind":"...","topic":"...","observed":"<X>","tree_said":"<Y>","node_key":"<key or null>","observation":"<one paragraph>"}]' | Bash: bash core/scripts/tool-result-surprise.sh
+2-3. Otherwise Read `core/config/respond-reference-digest.md` § Sub-step 7.5e steps 2-3:
+   dedup against 7.5a-d and Step 6.5, then one `bash core/scripts/tool-result-surprise.sh`
+   call (fail-open).
 ```
-
-Fail-open: append errors log to execution-diary but never block the response.
 
 ### Sub-step 7.5f: Agent-Produced Review Findings (E6)
 

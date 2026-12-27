@@ -23,6 +23,10 @@ OK = {
     "retrieve.sh": (0, json.dumps({"reasoning_bank": [{"id": "rb-1"}], "guardrails": []}),
                     "[retrieve] commons-retrieval: no producer\n"),
     "strategy-apply.sh": (0, json.dumps({"matched": [], "count": 0}), ""),
+    "tree-read.sh": (0, json.dumps([
+        {"key": "a", "file": "a.md", "active_content": "## Decision Rules\n- x",
+         "sections_found": ["Decision Rules"]},
+        {"key": "b", "file": "b.md", "active_content": None, "sections_found": []}]), ""),
 }
 
 
@@ -55,6 +59,7 @@ def test_three_calls_in_order_with_the_digest_arguments():
     assert out["bump"]["bumped"] == {"a": 3, "b": 1} and out["bump_rc"] == 0
     assert out["retrieve"]["reasoning_bank"] == [{"id": "rb-1"}] and out["retrieve_rc"] == 0
     assert out["strategy"] == {"matched": [], "count": 0} and out["strategy_rc"] == 0
+    assert "active" not in out and "active_rc" not in out, "no flag, no new key"
 
 
 def test_bump_and_tree_nodes_get_the_same_key_list():
@@ -128,6 +133,95 @@ def test_exit_code_is_retrieve_sh_s(rc):
 def test_an_unread_retrieve_never_exits_zero(raise_on, over):
     _, _, code = er.retrieve_all("g-7-6", "world", "c", "a", run=Runner(over, raise_on))
     assert code == er.UNREADABLE_RETRIEVE_RC == 7
+
+
+# --- --active-content (LLM-reduction item 531): Step 3's read rides this call -------------
+
+def test_active_content_reads_the_same_keys_first_in_the_list_form():
+    r = Runner()
+    out, _, code = er.retrieve_all("g-7-1", "agent", "framework", " a, b ,a", run=r,
+                                   active_content=True)
+    assert [c[0] for c in r.calls] == ["tree-read.sh", "tree-retrieval-bump.sh",
+                                       "retrieve.sh", "strategy-apply.sh"]
+    assert r.calls[0][1] == ["--active-content", "a,b,"]
+    assert r.calls[0][2] == er.TIMEOUTS["active"]
+    assert code == 0 and out["errors"] == {} and out["active_rc"] == 0
+    assert [row["key"] for row in out["active"]] == ["a", "b"]
+    assert out["active"][0]["active_content"].startswith("## Decision Rules")
+    assert out["active"][1]["active_content"] is None
+
+
+def test_one_key_still_gets_a_list():
+    one = json.dumps([{"key": "a", "file": "a.md", "active_content": None,
+                       "sections_found": []}])
+    r = Runner(out={"tree-read.sh": (0, one, "")})
+    out, _, _ = er.retrieve_all("g-7-1", "world", "c", "a", run=r, active_content=True)
+    assert r.calls[0][1] == ["--active-content", "a,"]
+    assert out["active"] == json.loads(one) and "active" not in out["errors"]
+
+
+def test_an_rc1_list_keeps_its_rows_and_names_the_unread_keys():
+    rows = [{"key": "a", "file": "a.md", "active_content": None, "sections_found": []},
+            {"key": "zz", "error": "node_not_found"}]
+    r = Runner(out={"tree-read.sh": (1, json.dumps(rows),
+                                     "--active-content: 1 of 2 keys not read: zz "
+                                     "(node_not_found)\n")})
+    out, _, code = er.retrieve_all("g-7-2", "world", "c", "a,zz", run=r, active_content=True)
+    assert out["active"] == rows and out["active_rc"] == 1
+    assert out["errors"]["active"] == ("rc=1: --active-content: 1 of 2 keys not read: zz "
+                                       "(node_not_found)")
+    assert code == 0 and len(r.calls) == 4
+
+
+@pytest.mark.parametrize("nodes", ["", " , ,"])
+def test_active_content_is_skipped_on_an_empty_list(nodes):
+    r = Runner()
+    out, _, code = er.retrieve_all("g-7-2", "world", "c", nodes, run=r, active_content=True)
+    assert "tree-read.sh" not in [c[0] for c in r.calls]
+    assert out["active"] == {"result": "skipped", "reason": "no --tree-nodes"}
+    assert out["active_rc"] is None and "active" not in out["errors"] and code == 0
+
+
+@pytest.mark.parametrize("raise_on,over,expected", [
+    ({"tree-read.sh": OSError("no such file")}, {}, "not run (OSError: no such file)"),
+    ({"tree-read.sh": subprocess.TimeoutExpired("tree-read.sh", 1)}, {},
+     "unknown (timed out after 120s)"),
+    ({}, {"tree-read.sh": (0, "", "")}, "unknown (rc=0, output is not a JSON list)"),
+    ({}, {"tree-read.sh": (0, "[]", "")}, "unknown (the rows do not match the keys)"),
+    ({}, {"tree-read.sh": (0, json.dumps({"key": "a", "active_content": "x"}), "")},
+     "unknown (rc=0, output is not a JSON list)"),
+    ({}, {"tree-read.sh": (0, json.dumps([{"key": "b", "active_content": None}]), "")},
+     "unknown (the rows do not match the keys)"),
+    ({}, {"tree-read.sh": (2, "", "--active-content: no node key\n")},
+     "rc=2: --active-content: no node key"),
+    ({}, {"tree-read.sh": (3, json.dumps([{"key": "a", "active_content": None}]), "")},
+     "rc=3: no stderr"),
+])
+def test_an_unread_active_part_is_null_never_an_empty_list(raise_on, over, expected):
+    r = Runner(out=over, raise_on=raise_on)
+    out, _, code = er.retrieve_all("g-7-3", "world", "c", "a", run=r, active_content=True)
+    assert out["active"] is None, "an unread node list is null, never []"
+    assert out["errors"]["active"] == expected
+    assert set(out["errors"]) == {"active"} and code == 0
+    assert [c[0] for c in r.calls][1:] == ["tree-retrieval-bump.sh", "retrieve.sh",
+                                          "strategy-apply.sh"]
+
+
+@pytest.mark.parametrize("rc", [0, 1, 7])
+def test_the_active_part_never_changes_the_exit_code(rc):
+    so = json.dumps({"guardrails": []}) if rc == 0 else ""
+    r = Runner(out={"retrieve.sh": (rc, so, "x\n"), "tree-read.sh": (1, "", "boom\n")})
+    out, _, code = er.retrieve_all("g-7-5", "world", "c", "a", run=r, active_content=True)
+    assert code == rc and out["active"] is None
+
+
+def test_main_passes_the_flag(monkeypatch, capsys):
+    r = Runner()
+    monkeypatch.setattr(er, "make_runner", lambda: r)
+    code = er.main(["--goal", "g-7-8", "--source", "world", "--category", "c",
+                    "--tree-nodes", "a,b", "--active-content"])
+    out = json.loads(capsys.readouterr().out)
+    assert code == 0 and out["active_rc"] == 0 and r.calls[0][0] == "tree-read.sh"
 
 
 def test_stdout_is_one_json_object_and_retrieve_stderr_is_on_stderr():
@@ -209,3 +303,7 @@ def test_digest_makes_the_one_call():
     assert "strategy_rc 1" in step4b and "--goal-category {goal.category}" in step4b
     assert "`strategy` null: \"not read ({errors.strategy})\" instead" in step4b
     assert "▸ Supplementary:" in step4
+    step3 = text[text.index("# Step 3: Read tree node"):text.index("# Step 4:")]
+    assert "add --active-content to Step 4's call" in step3
+    assert "No `active` list:" in step3, "today's separate read stays as the fallback"
+    assert "--tree-nodes \"{primary_nodes, comma-joined}\" [--active-content per Step 3]" in step4

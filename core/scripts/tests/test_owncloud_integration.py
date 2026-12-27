@@ -166,3 +166,28 @@ def test_modify_yaml_write_reaches_s3(seam):
     _fileops.locked_modify_yaml(p, lambda d: {**(d or {}), "k": "v"})
     body = seam["s3"].get_object(Bucket=BUCKET, Key="acme-mind/world/state.yaml")["Body"].read()
     assert yaml.safe_load(body.decode("utf-8")) == {"k": "v"}
+
+
+def test_a_verdict_of_the_trees_archive_lane_reaches_s3(seam):
+    # The same race for the knowledge index: tree.write_tree used to rename the new
+    # file into this machine's copy only, worked out on what that copy held.
+    import tree
+    import tree_archive
+    import yaml
+    p = seam["world"] / "knowledge" / "tree" / "_tree.yaml"
+    key = "acme-mind/world/knowledge/tree/_tree.yaml"
+    leaf = {"file": "world/knowledge/tree/old.md", "depth": 1, "parent": "root", "children": [], "child_count": 0}
+    nodes = {"root": {"depth": 0, "children": ["old"], "child_count": 1}, "old": leaf}
+    _fileops.locked_modify_yaml(p, lambda d: {"nodes": nodes})
+    # Another machine registers a node; our local copy doesn't have it yet.
+    nodes = {**nodes, "new": {**leaf, "file": "world/knowledge/tree/new.md"}}
+    seam["s3"].put_object(Bucket=BUCKET, Key=key, Body=yaml.safe_dump({"nodes": nodes}).encode("utf-8"))
+    tree.TREE_PATH = str(p)   # shadows the lazy lookup until it is deleted
+    try:
+        assert tree_archive.apply("old", "keep")["ok"]
+    finally:
+        del tree.TREE_PATH
+    stored = yaml.safe_load(seam["s3"].get_object(Bucket=BUCKET, Key=key)["Body"].read())["nodes"]
+    assert set(stored) == {"root", "old", "new"}
+    assert stored["old"]["last_relevant_at"]
+    assert yaml.safe_load(p.read_text(encoding="utf-8"))["nodes"] == stored

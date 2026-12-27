@@ -35,8 +35,20 @@ gate still applies). Each mark's stdout and stderr go to this script's stderr un
 (rb-400: heartbeat-tick.sh is never silenced), so stdout stays the one JSON object. Neither
 mark's exit code was ever read, so neither can block the restore: a mark that fails, is
 refused (heartbeat-tick.sh exits 2) or cannot start gets one line of its own on stderr, and
-the restore then runs, prints and exits exactly as it does without the flag. Any other
-argument exits 2 and runs nothing.
+the restore then runs, prints and exits exactly as it does without the flag.
+
+--entry-battery (the orchestrator's Phase -0.5a0, its next call) runs the read-only entry
+battery, `orchestrator-entry-battery.sh` with no arguments, AFTER the JSON is printed and
+flushed, whatever the restore returned, as the separate call did. Its stdout and stderr go to
+this script's stderr uncaptured, so its `▸ ENTRY` and `[entry-battery]` lines follow the JSON
+there and stdout stays the one JSON object. Its wrapper always exits 0 and prints
+`wrapper_failed` itself when the battery breaks; a battery that cannot start, times out or
+exits non-zero gets one stderr line, `loop-state-restore: entry battery not run (<why>); run
+bash core/scripts/orchestrator-entry-battery.sh`, so a missing battery never reads as clean
+entry checks. It never changes stdout or the exit code.
+
+The two flags go in either order, each at most once. Any other argument exits 2 and runs
+nothing.
 """
 from __future__ import annotations
 
@@ -175,15 +187,50 @@ def entry_marks(run_mark=None) -> list[str]:
     return lines
 
 
+BATTERY = "orchestrator-entry-battery.sh"
+BATTERY_TIMEOUT_S = 120
+
+
+def _run_battery() -> int:
+    """The entry battery, its stdout and stderr on this script's stderr (fd 2), uncaptured."""
+    from _runtime_bash import bash_cmd  # guard-580/581: never a bare "bash"
+    return subprocess.run(bash_cmd(SCRIPT_DIR / BATTERY), stdout=2,
+                          timeout=BATTERY_TIMEOUT_S).returncode
+
+
+def entry_battery(run_battery=None) -> str | None:
+    """Run the battery once; return the stderr line printed when it did not run, else None."""
+    run_battery = run_battery or _run_battery
+    sys.stderr.flush()
+    try:
+        rc = run_battery()
+        why = None if rc == 0 else f"exited rc={rc}"
+    except subprocess.TimeoutExpired:
+        why = f"timed out after {BATTERY_TIMEOUT_S} s; any lines above are partial"
+    except Exception as exc:  # noqa: BLE001
+        why = f"failed: {str(exc)[:200]}"
+    if why is None:
+        return None
+    line = f"loop-state-restore: entry battery not run ({why}); run bash core/scripts/{BATTERY}"
+    print(line, file=sys.stderr, flush=True)
+    return line
+
+
+FLAGS = ("--entry-marks", "--entry-battery")
+
+
 def main(argv=None) -> int:
-    marks = argv == ["--entry-marks"]
-    if argv and not marks:
-        print("loop-state-restore: the only argument it takes is --entry-marks", file=sys.stderr)
+    argv = argv or []
+    if any(a not in FLAGS for a in argv) or len(set(argv)) != len(argv):
+        print("loop-state-restore: it takes only --entry-marks and --entry-battery, each at most once",
+              file=sys.stderr)
         return 2
-    if marks:
+    if "--entry-marks" in argv:
         entry_marks()
     out, rc = restore()
-    print(json.dumps(out))
+    print(json.dumps(out), flush=True)
+    if "--entry-battery" in argv:
+        entry_battery()
     return rc
 
 

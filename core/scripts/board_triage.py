@@ -79,6 +79,13 @@ asker in ``not_by``, so the claim gate (gates/independent_read.py) keeps the
 asker off its own review. A peer deployment's asker (``alpha@<peer-env>``) is
 left out: it is not this world's agent of the same name.
 
+Features log (item 515): after a disposition lands, one row goes to
+agents/<agent>/board-triage-features.jsonl with the post's features and the
+disposition it got, training data for a later small model (nothing reads it
+yet). A peer deployment's post keeps only its text_sha, never its words. A
+refused, over-budget or failed disposition exits before it and logs nothing; a
+failed log is one stderr line and changes no output, write or exit code.
+
 g-115-12248-b.
 """
 from __future__ import annotations
@@ -139,6 +146,13 @@ _MSG_ID_RE = re.compile(
 # The most replies the claim-time banner lists, newest kept. The goal's own text
 # names the asks, so the list is short; a longer one says how many it left out.
 CLAIM_REPLIES_LIMIT = 8
+
+# agents/<agent>/: one row per disposition that landed, with the post it was
+# given to (item 515). Nothing reads it yet: it is the labelled set a later
+# small model would learn dispositions from.
+FEATURES_NAME = "board-triage-features.jsonl"
+FEATURES_AGENT = re.compile(r"^[a-z0-9][a-z0-9_-]*$")
+TEXT_CHARS, REASON_CHARS, TAGS_MAX, TAG_CHARS = 2000, 300, 20, 120
 
 
 # ---------------------------------------------------------------------------
@@ -1087,6 +1101,83 @@ def _append_diary(msg_id, disposition, detail="", about_goal=None):
 # CLI entry points
 # ---------------------------------------------------------------------------
 
+def _features_agent_root(agent):
+    """The agent dir the features log lives in: by name, as the budget and
+    the spool are."""
+    if not FEATURES_AGENT.match(str(agent or "")):
+        raise ValueError("{!r} is not a plain agent name".format(agent))
+    from _paths import agent_dir
+    return agent_dir(agent)
+
+
+def feature_row(post, args, agent, result, goal_body=None, now=None):
+    """The row for one disposition that landed: what scan showed of the post,
+    and the label with its flags. The post's text is checked whole and then
+    capped (TEXT_CHARS); a field holding a key-shaped token or a 41-character
+    hex run is withheld by name, and a peer deployment's text always is
+    (``text_sha`` and ``text_chars`` stay)."""
+    import hashlib
+    import _judgment_log as jl
+    now = now or datetime.now()
+    text = "" if post.get("text") is None else str(post.get("text"))
+    peer = is_peer_author(post.get("author"))
+    age = board_ask_aging.post_age_hours(post, now)
+    card = jl.withhold({
+        "type": post.get("type"), "author": post.get("author"),
+        "is_peer": peer,
+        "tags": [str(t) for t in (post.get("tags") or [])][:TAGS_MAX],
+        "reply_to": post.get("reply_to"), "work_ask": is_work_ask(post),
+        "cc_only": is_cc_only(post, agent),
+        "deadline": extract_deadline(post),
+        "age_hours": None if age is None else round(age, 2),
+        "text_chars": len(text),
+        # 16 hex characters, under the 41-character withhold rule
+        "text_sha": hashlib.sha256(text.encode("utf-8")).hexdigest()[:16],
+        "text": None if peer else text,
+    }, ("tags", "reply_to", "deadline", "text"))
+    if peer:  # another world's words stay in that world
+        card["withheld"] = sorted(set(card.get("withheld") or []) | {"text"})
+    card["text"] = jl.clip(card["text"], TEXT_CHARS)
+    if isinstance(card["tags"], list):
+        card["tags"] = [jl.clip(t, TAG_CHARS) for t in card["tags"]]
+    name = args.disposition
+    touches = [t.strip().lower() for t in (args.touches or "").split(",")
+               if t.strip()]
+    row = jl.withhold({
+        "ts": now.strftime("%Y-%m-%dT%H:%M:%S"), "agent": agent,
+        "msg_id": str(post.get("id", "")), "channel": args.channel,
+        "post": card, "disposition": name,
+        "touches": touches if name == "DO_NOW" else None,
+        "covers": args.covers if name == "GOAL" else None,
+        "goal_id": result.get("goal_id"),
+        "priority": (goal_body or {}).get("priority") if name == "GOAL"
+        else None,
+        "reason": args.reason if name == "NOTED_NOT_FILING" else None,
+    }, ("reason",))
+    row["reason"] = jl.clip(row["reason"], REASON_CHARS)
+    return row
+
+
+def log_features(post, args, agent, result, goal_body=None):
+    """Append the disposition's row once it landed. Never raises: why nothing
+    was logged, or None."""
+    try:
+        import _judgment_log as jl
+        import body_manners
+        if body_manners.body_present():
+            # a member's home: the rows never leave it, and the 30-day erase
+            # doesn't reach them
+            return None
+        path, why = jl.store(_features_agent_root(agent), FEATURES_NAME)
+        if path is None:
+            return why
+        row = feature_row(post, args, agent, result, goal_body)
+        return jl.append(path, [row],
+                         lambda r: (r.get("msg_id"), r.get("agent")))
+    except Exception as exc:  # noqa: BLE001 - fail-open: the report stands
+        return "%s: %s" % (type(exc).__name__, str(exc)[:200])
+
+
 def _build_parser():
     import argparse
     p = argparse.ArgumentParser(
@@ -1487,6 +1578,13 @@ def _cmd_dispose(args, agent):
     print("[board-triage] the HANDLED receipt is queued, not yet written: run "
           "`board-triage.sh flush` after the last dispose of this pass",
           file=sys.stderr)
+    # Item 515: the disposition's training row, written only now that it
+    # landed. Fail-open: a failed log is one stderr line and changes no
+    # output, write or exit code.
+    problem = log_features(post, args, agent, result, kwargs.get("goal_body"))
+    if problem:
+        print("[board-triage] features NOT LOGGED ({}); the disposition above "
+              "stands".format(problem), file=sys.stderr)
 
 
 def _release_takeover(msg_id, why):

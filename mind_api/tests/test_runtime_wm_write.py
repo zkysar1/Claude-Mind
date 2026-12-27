@@ -82,6 +82,13 @@ def test_set_slot_roundtrip(running_daemon):
     assert wm["slot_meta"]["active_strategy"]["updated_at"]
 
 
+def test_half_an_emoji_in_one_slot_leaves_the_others_readable(running_daemon):
+    _, port = running_daemon
+    status, body = _post(port, "/v1/wm/set", {"slot": "domain_data"}, '"the player said hi \\ud83d"')
+    assert status == 200, body
+    assert _get(port, "/v1/wm/read", {"slot": "active_strategy", "json": "1"}) == (200, '"depth-first"\n')
+
+
 def test_set_top_level_roundtrip(running_daemon):
     project_root, port = running_daemon
     agent_dir = project_root / "agents" / "alpha"

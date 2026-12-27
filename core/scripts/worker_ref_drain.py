@@ -34,7 +34,8 @@ Verdicts, one per tip. Every applicable reason is listed; the strongest decides:
 
   STOP                a judgment point, or a read that did not complete: a
                       conflict, a failed preview, dirty overlap, a ledger audit
-                      that is not CLEARS (UNMEASURED included)
+                      that is not CLEARS (UNMEASURED included), an unfinished
+                      framework change (a commit titled "wip", g-378-20032)
   CARRY               merging is not wanted as it stands: the preview changes no
                       path (already at HEAD by another route), or re-adds an
                       ignored path
@@ -238,7 +239,7 @@ def measure_tip(repo, base, tip, specs, audit_py):
     earlier planned tips). Never raises on a git failure: it lands in `error`."""
     m = {"status": "error", "error": "", "tree": None, "conflicts": [], "paths": [],
          "added": 0, "deleted": 0, "binary": 0, "framework": 0, "fw_deleting": 0,
-         "surface": [], "ledger": []}
+         "surface": [], "ledger": [], "wip": []}
     rc, out, err = git(repo, "merge-tree", "--write-tree", "--name-only", "-z", base, tip)
     status, tree, conflicts = parse_merge_tree_z(rc, out)
     if status == "error":
@@ -268,6 +269,11 @@ def measure_tip(repo, base, tip, specs, audit_py):
         rc, out, _ = git(repo, "diff", "--name-only", "-z", "--no-renames", base, tree, "--", *specs)
         m["surface"] = [x.decode("utf-8", "replace") for x in out.split(b"\0") if x] if rc == 0 else None
     m["ledger"] = audit_ledgers(repo, audit_py, base, tip, tree, rows)
+    try:
+        from wip_commit_gate import unfinished
+        m["wip"] = ["%s (%s)" % (sha[:10], paths[0]) for sha, _, paths in unfinished(repo, tip, [base])]
+    except Exception:  # noqa: BLE001 - unread is a STOP in decide(), never a crash of the whole plan
+        m["wip"] = None
     return m
 
 
@@ -317,6 +323,12 @@ def decide(m, retrack, overlap, surface_why="", chain_err=""):
             if rep["verdict"] != "CLEARS":
                 add("ledger", "STOP", "ledger audit %s: %s (%s)" % (
                     rep["path"], rep["verdict"], "; ".join(rep["reasons"]) or "no reason given"))
+        if m["wip"] is None:
+            add("wip-unmeasured", "STOP", "the commits of this tip could not be read for unfinished changes")
+        elif m["wip"]:
+            add("wip", "STOP", "%d unfinished framework change(s), a commit titled wip: %s; its own Body takes it out "
+                "(wip_commit_gate.py --take-out), and a push of main that holds it is refused" % (
+                    len(m["wip"]), _names(m["wip"])))
         if m["surface"] is None:
             add("surface-unmeasured", "MERGE-VERIFY-FIRST", "daemon-surface classification is "
                 "UNMEASURED (%s): verify the merged tree first" % (surface_why or "git diff failed"))
@@ -359,9 +371,9 @@ def tip_commits(repo, base, tip):
 
 
 def prefix_row(repo, t, base, specs, specs_why, dirty, audit_py, cap=PREFIX_CAP):
-    """For a tip that STOPs on conflict or dirty-overlap: walk its goal commits newest first, one
-    merge-tree each, to the first that merges clean AND (once ledger paths are held) overlaps no
-    uncommitted file. READ-ONLY. Past `cap` candidates the row is UNMEASURED, never skipped.
+    """For a tip that STOPs on conflict, dirty-overlap or a wip commit: walk its goal commits newest
+    first, one merge-tree each, to the first that merges clean, brings no wip commit AND (once ledger
+    paths are held) overlaps no uncommitted file. READ-ONLY. Past `cap` candidates the row is UNMEASURED, never skipped.
     A merge at a sha brings its ancestry, so the row counts the chores below the prefix too."""
     row = {"ref": t["ref"], "tip": t["tip"], "prefix": None, "status": "none", "cap": cap,
            "walked": 0, "goals": 0, "chores": 0, "paths_outside_agents": [], "ledger_paths": [],
@@ -378,7 +390,7 @@ def prefix_row(repo, t, base, specs, specs_why, dirty, audit_py, cap=PREFIX_CAP)
         if status != "clean":
             continue
         m = measure_tip(repo, base, sha, specs, audit_py)
-        if m["status"] != "clean":
+        if m["status"] != "clean" or m["wip"] != []:
             continue
         ledgers = sorted(p for p in m["paths"] if LEDGER_RE.match(p))
         held = {p for p in ledgers}
@@ -577,7 +589,7 @@ def build_plan(repo, refs_doc, audit_py, now=None, retire_gate=None, tested_tree
         t.update(verdict=verdict, reasons=reasons, preview=m, shared=shared,
                  landed_upstream=bool(stale and om and _is_ancestor(repo, t["tip"], om)))
         plan["tips"].append(t)
-        if verdict == "STOP" and {r["code"] for r in reasons} & {"conflict", "dirty-overlap"}:
+        if verdict == "STOP" and {r["code"] for r in reasons} & {"conflict", "dirty-overlap", "wip"}:
             plan["prefixes"].append(prefix_row(repo, t, base_rev, specs, specs_why, dirty, audit_py))
         if verdict in ("MERGE", "MERGE-VERIFY-FIRST"):
             sha, why = preview_commit(repo, m["tree"], base_rev, t["tip"])

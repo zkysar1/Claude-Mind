@@ -6,6 +6,7 @@
 # saves the value here, and the First-Action Override in aspirations-select takes it from here, never from context.
 #
 # Usage:  first-action-pointer.sh save --goal <goal-id> [--reason <text>]   boot, after reading handoff.yaml
+#                                      (null = the handoff names no goal: nothing is saved, select normally)
 #         first-action-pointer.sh take                                      select: print the goal id, delete the file
 #         first-action-pointer.sh peek                                      print the goal id, keep the file
 # Exit:   0 done (take/peek print nothing when no current pointer exists) | 3 usage
@@ -32,7 +33,11 @@ fi
 NOW="$(date +%s)"
 case "$CMD" in
   save)
-    case "$GOAL" in g-[0-9]*-[0-9]*) ;; *) echo "first-action-pointer: --goal must be a goal id" >&2; exit 3 ;; esac
+    case "$GOAL" in
+      g-[0-9]*-[0-9]*) ;;
+      null|None|none) rm -f "$F"; echo "first-action-pointer: the handoff names no first goal, nothing saved"; exit 0 ;;
+      *) echo "first-action-pointer: --goal must be a goal id" >&2; exit 3 ;;
+    esac
     mkdir -p "$(dirname "$F")"
     printf '%s\n%s\n%s\n' "$GOAL" "$NOW" "$(printf '%s' "$REASON" | tr '\n' ' ')" > "$F"
     ;;
