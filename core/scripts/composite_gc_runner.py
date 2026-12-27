@@ -36,6 +36,11 @@ last visit falls after the window closes. A run directory with no receipt delete
 before the first delete) and is skipped without complaint. A receipt whose archive copy has gone is not that case: the backend
 raises CompositeError for it, and it is reported.
 
+THE LOST-SEGMENT CHECK (g-378-15917). A due pass first asks the store for every segment the head names. The listing finds a
+lost one too, but it reads the whole segment directory (122,525 objects on 2026-12-25), and a pass stopped by the tick's
+bound says nothing: from 2026-12-23 21:36 to 12-24 19:00 UTC no pass left an archive run, and one was stopped so. When one is lost, the pass reports it, gives the
+restore its turn at once, says which are still lost, and ends there: the listing could only refuse.
+
 THE ARCHIVE PRUNE. After a delete pass that ended `observed` or `applied`, and under the same lease, the pass looks at
 the archive, at most once per PRUNE_INTERVAL_S for each of its two modes. By default it OBSERVES: the read-only
 `composite_gc_prune_enumerate` says which runs may go, and nothing is removed. It removes only when it is given
@@ -85,7 +90,7 @@ STATE_FORMAT = 1
 PRUNE_INTERVAL_S = 24 * 3600  # U28: a prune pass removes at most GC_PRUNE_MAX_RUNS (12) runs and delete passes add at most 6 a day, so one a day keeps pace
 PRUNE_CLOCK_AHEAD_MAX_S = 24 * 3600  # my choice: this far past the head's last write, the 14 d retention floor would be 13 d; a live fleet writes the goal-queue head far more often
 
-_BACKEND_METHODS = ("composite_gc_enumerate", "composite_gc_apply", "composite_gc_restore", "composite_gc_runs",
+_BACKEND_METHODS = ("composite_missing_segments", "composite_gc_enumerate", "composite_gc_apply", "composite_gc_restore", "composite_gc_runs",
                     "composite_gc_state_get", "composite_gc_state_put", "acquire_lock", "release_lock")
 _PRUNE_BACKEND_METHODS = ("composite_gc_prune_enumerate", "composite_gc_prune_apply", "head_last_modified")
 _PRUNE_AFTER_VERDICTS = ("observed", "applied")  # the delete-pass endings a prune may follow
@@ -122,7 +127,7 @@ def _new_result(apply: bool, now: float) -> dict:
     return {"store": STORE_REL, "mode": "apply" if apply else "observe", "at": _iso(now), "verdict": None,
             "attempts": 0, "counts": {}, "unknown": 0, "would_delete": 0, "run_id": None, "deleted": [],
             "skipped": {}, "restored": [], "late_restored": {}, "ledger_repaired": 0, "anomalies": [],
-            "prune": None, "elapsed_s": None, "post": None}
+            "prune": None, "elapsed_s": None, "phase_s": {}, "post": None}
 
 
 class LedgerUnreadable(Exception):
@@ -235,6 +240,11 @@ def _locked_pass(be, path, res: dict, *, apply, now, interval_s, force, grace_s,
         res["verdict"] = "not-due"
         res["next_due_in_s"] = int(interval_s - (now - last))
         return
+    prior = (state or {}).get("prune")
+    prior = prior if isinstance(prior, dict) else None
+    if _lost_segments(be, path, res, now, interval_s):
+        _write_state(be, path, res, now, prior)
+        return
     ledger, stored = None, False
     try:
         doc = be.composite_gc_state_get(path, "ledger")
@@ -251,8 +261,6 @@ def _locked_pass(be, path, res: dict, *, apply, now, interval_s, force, grace_s,
         _collect(be, path, res, ledger, stored, apply=apply, now=now, grace_s=grace_s, max_delete=max_delete,
                  sleep=sleep)
     _late_restore(be, path, res, now, interval_s)
-    prior = (state or {}).get("prune")
-    prior = prior if isinstance(prior, dict) else None
     if not _write_state(be, path, res, now, prior):
         return  # a prune whose stamp could not be kept would run again at every pass
     if not all(callable(getattr(be, n, None)) for n in _PRUNE_BACKEND_METHODS):
@@ -368,7 +376,7 @@ def _enum_stop(enum) -> Optional[str]:
 
 def _collect(be, path, res: dict, ledger: dict, stored: bool, *, apply, now, grace_s, max_delete, sleep) -> None:
     applied = enum = plan = reason = None
-    try:
+    try:  # phase_s: seconds per phase of the last attempt (); the backend names its own phases
         for attempt in range(1, HEAD_MOVED_ATTEMPTS + 1):
             res["attempts"] = attempt
             applied = enum = None
@@ -396,6 +404,9 @@ def _collect(be, path, res: dict, ledger: dict, stored: bool, *, apply, now, gra
             note = "it had deleted %d object(s) in run %s, whose receipt names them; %s" % (len(res["deleted"]), res["run_id"], note)
         res["anomalies"].append("pass failed: %s; %s" % (_why(exc), note))
         return
+    finally:
+        if apply:  # an observe pass never calls the backend's timed apply path, so a stale reading must not be copied
+            res["phase_s"].update(getattr(be, "gc_last_timings", None) or {})
     if plan is None:
         res["verdict"] = "error: no plan"
         res["anomalies"].append("pass returned no plan")
@@ -426,11 +437,41 @@ def _collect(be, path, res: dict, ledger: dict, stored: bool, *, apply, now, gra
         if why not in _ROUTINE_SKIPS:
             res["anomalies"].append("kept %d object(s): %s" % (n, why))
     if new_ledger != ledger or res["ledger_repaired"] or not stored:
+        t_ledger = time.monotonic()
         try:
             be.composite_gc_state_put(path, "ledger", {"format": STATE_FORMAT, "store": STORE_REL, "updated": _iso(now),
                                                        "updated_epoch": now, "ledger": new_ledger})
         except Exception as exc:
             res["anomalies"].append("ledger-write-failed: %s" % _why(exc))
+        res["phase_s"]["ledger_write_s"] = round(time.monotonic() - t_ledger, 3)
+
+
+def _lost_segments(be, path, res: dict, now: float, interval_s: float) -> bool:
+    """True when the head names a segment the store lacks: reported, and what the late restore can put back is put back."""
+    try:
+        lost = be.composite_missing_segments(path)
+    except Exception as exc:
+        res["anomalies"].append("lost-segment-check-failed: %s" % _why(exc))
+        return False  # the listing still has its say
+    if not lost:
+        return False
+    res["verdict"] = "refused: head-names-unlisted-segments: %d" % len(lost)  # the planner's own words for it
+    res["anomalies"].append("the head names segments the store has lost: %d, first %s; a read of the store fails on a box that does "
+                            "not hold them" % (len(lost), ", ".join(lost[:5])))
+    res["prune"] = {"verdict": "not-run", "why": "the delete pass ended %s" % res["verdict"]}
+    _late_restore(be, path, res, now, interval_s)
+    try:
+        lost = be.composite_missing_segments(path)
+    except Exception as exc:
+        res["anomalies"].append("lost-segment-check-failed: %s" % _why(exc))
+        return True
+    if lost:
+        res["anomalies"].append(
+            "still lost after the restore: %d: %s%s. No recent archive run holds them. WHERE TO TAKE THEM FROM: the file %s on a box whose "
+            "copy is current, first the box that wrote the newest head (%s); _owncloud_composite.plan_write(None, <the bytes of that file>)"
+            ".segments gives each lost segment under its name" % (len(lost), ", ".join(lost[:20]), " and more" if len(lost) > 20 else "",
+                                                                  STORE_REL, be.composite_head_writer(path)))
+    return True
 
 
 def _late_restore(be, path, res: dict, now: float, interval_s: float) -> None:

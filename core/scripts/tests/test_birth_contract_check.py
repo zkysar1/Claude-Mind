@@ -323,7 +323,7 @@ def test_wiring_runs_the_check_after_init_on_a_booting_mind_and_never_fails_init
     r = _run_init_mind(script, check_rc=1)
     assert r.returncode == 0, r.stderr
     assert log.read_text().splitlines() == [
-        "init-world.sh ", "init-agent.sh a1", "init-meta.sh ", "check a1"]
+        "validate-paths.sh --setup ", "init-world.sh ", "init-agent.sh a1", "init-meta.sh ", "check a1"]
 
 
 @pytest.mark.parametrize("state_script", [
@@ -360,7 +360,7 @@ def _two_worlds(tmp_path):
     templates.mkdir(parents=True)
     for slot in SLOTS:
         shutil.copy2(TEMPLATES / f"{slot}-default.md", templates / f"{slot}-default.md")
-    for name in ("init-world.sh", "init-agent.sh", "init-meta.sh"):
+    for name in ("validate-paths.sh", "init-world.sh", "init-agent.sh", "init-meta.sh"):
         (scripts / name).write_text("exit 0\n", newline="\n")
     (scripts / "session-state-get.sh").write_text('echo "RUNNING"\n', newline="\n")
     for agent, full in (("aa", True), ("bb", False)):
@@ -371,7 +371,7 @@ def _two_worlds(tmp_path):
             (world / "conventions" / f"{slot}.md").write_text(f"# {slot}\n## Step 1\nDo it.\n")
         (tmp_path / "agents" / agent).mkdir(parents=True)
         (tmp_path / "agents" / agent / "local-paths.conf").write_text(
-            f"WORLD_PATH={world.as_posix()}\nMETA_PATH={(tmp_path / f'meta-{agent}').as_posix()}\n",
+            f'WORLD_PATH="{world.as_posix()}"\nMETA_PATH="{(tmp_path / ("meta-" + agent)).as_posix()}"\n',
             newline="\n")
     return scripts
 

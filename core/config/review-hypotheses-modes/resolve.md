@@ -7,14 +7,15 @@ Detects which active hypotheses have resolved, records outcomes, moves records, 
 ### Step 1: Load Hypotheses to Check
 
 ```
-# Step 1.0: Pre-scan discovered-stage records orphaned past resolves_by (g-115-1629).
-# Discovered records past resolves_by were invisible here (never resolved or scored). This sweep
-# EXPIRES clearly-unresolvable ones (short/session horizon past the observation
-# window -> archived UNRESOLVABLE, gate-exempt) and PROMOTES well-formed
-# evaluable ones to active so the resolution loop below catches them THIS run.
-Bash: py -3 core/scripts/hypothesis-discovered-overdue-sweep.py --apply --output json
-# Parse {expired, promoted, needs_judgment}. `promoted` records are now
-# active and appear in the load below.
+Bash: bash core/scripts/hypothesis-resolve-open.sh [--hypothesis <id>]   # Bash timeout 600000
+# Blocks 1.0, 1.0b, due, in order. One missing or `not run/unknown`: run its call by hand:
+# py -3 core/scripts/hypothesis-discovered-overdue-sweep.py --apply --output json;
+# bash core/scripts/hypothesis-landed-channel-sweep.sh --output json;
+# bash core/scripts/hypothesis-due-list.sh [--hypothesis <id>]
+# Step 1.0 (g-115-1629): discovered records past resolves_by were never resolved or scored. The
+# sweep EXPIRES clearly-unresolvable ones (short/session horizon past the observation window ->
+# archived UNRESOLVABLE, gate-exempt) and PROMOTES well-formed ones to active, resolved THIS run.
+# Parse {expired, promoted, needs_judgment}; `promoted` records are in the due block.
 # `needs_judgment` (under-formed, recently overdue) are SURFACED, not auto-
 # resolved: for each, if evaluable, synthesize a claim from the position
 # (guard-798: leaving discovered needs claim>=20 + a resolution method), then
@@ -33,13 +34,10 @@ Bash: py -3 core/scripts/hypothesis-discovered-overdue-sweep.py --apply --output
 # eligible records sat unsurfaced, measured 2026-08-26).
 
 # Step 1.0b (g-378-18901): report-only; read each `flagged` hypothesis against its landed goal or deposit.
-Bash: bash core/scripts/hypothesis-landed-channel-sweep.sh --output json
 
-# Load active + measurement-pending, drop micro, sort, print the census and apply
-# the resolution time filter: one read-only call. measurement-pending is re-probed
-# every cycle (g-115-465 / rb-754), and one past its hard resolves_by with the
-# channel STILL empty is EXPIRED by Step 2.6a (g-115-1584 / rb-2122).
-Bash: bash core/scripts/hypothesis-due-list.sh [--hypothesis <id>]
+# due (read-only): active + measurement-pending, micro dropped, sorted, census, time filter.
+# measurement-pending is re-probed every cycle (g-115-465 / rb-754), and one past its hard
+# resolves_by with the channel STILL empty is EXPIRED by Step 2.6a (g-115-1584 / rb-2122).
 # Prints the CANDIDATE-SET CENSUS from this read (g-115-13478, rb-13112), never a
 # prior pass's: active total; resolves_no_earlier_than arrived (the CANDIDATE SET,
 # the figure Q1 is scored against); past resolves_by (a priority order inside it,

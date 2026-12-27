@@ -83,6 +83,30 @@ would stop firing on the others, silently, and more reliably the healthier the f
 script never writes or gates `last_strategic_scan`; an agent that reads a REUSED snapshot
 still runs its own S1, S3b, S4.5, S4.6 and S5.
 
+## S5 stamp
+
+The comment that sat above the `last_strategic_scan` write in the skill's Phase S5 until
+item 485 (LLM-reduction inventory). The skill keeps the two instructions (write the stamp
+even when skipping the phase bodies; it is the single writer, through the verified
+wrapper) and points here for the history, copied word for word:
+
+```
+# Single-writer cadence stamp: reaching S5 means the scan ran end-to-end
+# (signals were collected in S1-S4) regardless of whether any fired.
+# Read by orchestrator Phase 1.5 AND strategic-scan-cadence-check.py (precheck
+# 0.5e). ⚠ NOT WRITING IT RE-ARMS THE CADENCE EVERY ITERATION — it does NOT
+# disable it (`:139` exit 0 = FIRE when unset; a stale stamp fires too, `:6`).
+# This line asserted the opposite until 2026-08-27, measured after the scan
+# fired 3x running on deferrals that never reached S5 (guard-3503: reason was
+# false, conclusion survives). **SKIPPING THE PHASE BODIES? WRITE THE STAMP
+# ANYWAY** — the one irreducible action here. Trace: world/readings/strategic-scan-readings.md.
+# Routed through verified-wm-set.sh (write -> read-back -> assert -> retry-once)
+# so a silent drop FAILS LOUD instead of re-firing the scan every iteration
+# undetected (g-115-1416; the bare write form dropped a stamp 2026-06-13). This
+# stays the single writer of the slot (guard-155); the verified wrapper only
+# hardens the write mechanism, it does not add a second writer.
+```
+
 ## Why a fenced writer and a merge handler
 
 A shared multi-writer JSON with no merge handler is write-class (b), fence-only

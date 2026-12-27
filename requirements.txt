@@ -15,3 +15,12 @@ pyyaml>=6.0
 # OPTIONAL — agent-watchdog.py uses psutil for richer process inspection;
 # degrades gracefully if unavailable
 psutil>=5.9
+
+# TEST-ONLY — the own-cloud test surface gates on pytest.importorskip("moto"):
+# 58 files under core/scripts/tests plus mind_api/tests/test_provision_aws.py.
+# On a box WITHOUT moto those files collect ZERO tests and every suite verdict
+# is green about coverage it never ran (guard-6825, measured twice: g-115-6813
+# and g-358-99). Not a runtime dependency — no production import of moto exists.
+# Install to run the own-cloud tests:
+#     py -3 -m pip install "moto>=5"
+moto>=5

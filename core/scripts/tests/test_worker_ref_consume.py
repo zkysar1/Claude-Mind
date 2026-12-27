@@ -758,24 +758,16 @@ def test_zero_refs_is_exit_zero_not_all_clear(tmp_path):
     assert "normal state, not a verified-empty one" in r.stdout
 
 
-def test_iteration_close_has_executable_caller():
-    """Regression pin for the no-caller defect itself (hypothesis
-    2026-08-08_worker-ref-consumer-landed-but-has-no-caller: the script landed
-    with zero executable call sites and the queue went invisible). Anchor to
-    NON-comment lines — a comment quoting the invocation must not count."""
+def test_no_close_runs_the_whole_report():
+    """iteration-close.sh ran `--check` once an hour under a 45 s limit until . A whole
+    report takes minutes with the fleet's carriers, and a cut-off inside a merge driver leaves that
+    driver's temp files in the checkout. What raises unlanded worker commits instead is pinned in
+    test_pull_signal_producer.py, test_completed_not_committed_worker_ref_stranded.py and
+    test_agent_watchdog_git_drift.py. Read on NON-comment lines: a comment naming it is no call."""
     src = ITERATION_CLOSE.read_text(encoding="utf-8", errors="replace")
-    live = [
-        ln
-        for ln in src.splitlines()
-        if "worker-ref-consume.sh" in ln
-        and "--check" in ln
-        and not ln.lstrip().startswith("#")
-    ]
-    assert live, (
-        "iteration-close.sh no longer invokes worker-ref-consume.sh --check "
-        "on an executable line — the consumer has lost its wired caller and "
-        "worker carrier refs are invisible again (g-306-283)"
-    )
+    live = [ln.strip() for ln in src.splitlines()
+            if "worker-ref-consume.sh" in ln and "--check" in ln and not ln.lstrip().startswith("#")]
+    assert not live, "a close runs the whole worker-ref report again: %s" % live
 
 
 def _plant_unreadable_ref(work, sid="sid-bogus"):
@@ -819,44 +811,14 @@ def test_unreadable_ref_lands_in_its_own_bucket_not_healthy_zero(repo):
 
 def test_unreadable_ref_fires_the_check_banner(repo):
     """The unreadable bucket must reach the --check banner: an unreadable ref
-    is itself a visibility failure, and the banner is how iteration-close
-    surfaces this instrument's findings between disposition runs."""
+    is itself a visibility failure, and the banner is where a run of --check
+    names what needs a hand."""
     _plant_unreadable_ref(repo["work"])
     r = _consume(repo["work"], "--check", "--no-fetch")
     assert r.returncode == 0, r.stderr
     assert "unreadable" in r.stdout, (
         "an unreadable ref produced no banner line — the error bucket is "
         "invisible exactly where g-306-287 F-002 required it visible"
-    )
-
-
-def test_iteration_close_failure_branch_emits_gate_log_row():
-    """F-001 (): the cadence marker is touched BEFORE the check runs
-    (deliberate thrash protection), so a failed check has already advanced its
-    own cadence — the failure needs a DURABLE record, not a stderr WARN that
-    guard-772 shows is invisible on backgrounded runs. Pin the gate-log
-    emission on an executable line, same anchoring discipline as the
-    wired-caller pin above (guard-1099: comments quoting the call must not
-    count)."""
-    src = ITERATION_CLOSE.read_text(encoding="utf-8", errors="replace")
-    live = [
-        ln
-        for ln in src.splitlines()
-        if "gate-log.sh" in ln
-        and "worker-ref-report-check" in ln
-        and not ln.lstrip().startswith("#")
-    ]
-    assert live, (
-        "iteration-close.sh no longer emits the worker-ref-report-check "
-        "fail_open gate-log row on a --check failure — the dark visibility "
-        "path g-306-287 F-001 measured is un-instrumented again"
-    )
-    # and the registration that makes those rows visible to the evaluator
-    gates = (SCRIPTS.parent / "config" / "gates.yaml").read_text(
-        encoding="utf-8", errors="replace")
-    assert "worker-ref-report-check" in gates, (
-        "gate id not registered in gates.yaml — _gate_log.log docstring: an "
-        "unregistered gate_id is invisible to gate-retirement-eval"
     )
 
 

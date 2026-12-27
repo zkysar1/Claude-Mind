@@ -33,6 +33,13 @@ wrel = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(wrel)
 
 PRED = '{"id": "pc-x", "kind": "command_succeeds", "command": "true"}'
+HOLD_EXPIRY = wrel._hold_expiry
+
+
+@pytest.fixture(autouse=True)
+def no_stored_hold(monkeypatch):
+    """A gate that names a date makes plan() read the goal's record: no test here asks a live store."""
+    monkeypatch.setattr(wrel, "_hold_expiry", lambda *_a: None)
 
 
 def ns(**kw):
@@ -55,11 +62,11 @@ def test_plans():
     assert labels(long_no_pred) == ["release", "defer_reason"]
     assert long_no_pred[1][2][-1] == "precondition_unmet: deploy lands (not machine-checkable)"
     long_pred = wrel.plan(ns(kind="not-due", gate="deploy lands", predicate_file="p"), PRED)
-    assert labels(long_pred) == ["release", "defer_reason", "predicate"]
-    assert long_pred[1][2][-1] == "precondition_unmet: deploy lands" and long_pred[2][3] == PRED
+    assert labels(long_pred) == ["predicate", "release", "defer_reason"]
+    assert long_pred[0][3] == PRED and long_pred[2][2][-1] == "precondition_unmet: deploy lands"
     short = wrel.plan(ns(kind="not-due", gate="peer post", window="short", predicate_file="p"), PRED,
                       now="2026-12-19T07:00:00")
-    assert labels(short) == ["release", "predicate", "deferred_until"]
+    assert labels(short) == ["predicate", "release", "deferred_until"]
     assert short[2][2][-2:] == ["deferred_until", "2026-12-19T07:00:00"]
     loc = wrel.plan(ns(kind="locus", capability="gpu", intended_agent="beta"))
     assert labels(loc) == ["release", "requires_capability", "intended_agent"]
@@ -68,7 +75,9 @@ def test_plans():
     assert labels(bound) == ["release", "predicate"] and bound[1][3] == PRED
     worded = wrel.plan(ns(kind="not-due", gate="net 2099-01-02, by 2099-02-01; since 2020-01-01"),
                        now="2026-12-19T07:00:00")
-    assert worded[1][2][-1].startswith("precondition_unmet: net 2099-01-02")
+    assert labels(worded) == ["predicate", "release"]
+    entry = json.loads(worded[0][3])
+    assert entry["type"] == "after_time" and entry["anchor"] == "2099-01-02"
 
 
 @pytest.mark.parametrize("kw,needle", [
@@ -100,9 +109,9 @@ def test_execute_stops_and_names_the_rest():
         rc = 1 if args[-2:] == ["defer_reason", "precondition_unmet: g"] else 0
         return SimpleNamespace(returncode=rc, stdout="", stderr="refused" if rc else "")
     done, rest = wrel.execute(steps, run=run)
-    assert [d["ok"] for d in done] == [True, False] and done[1]["error"] == "refused"
-    assert seen == ["aspirations-release.sh", "aspirations-update-goal.sh"]
-    assert len(rest) == 2 and "defer_reason" in rest[0] and "goal-precondition-set.sh" in rest[1]
+    assert [d["ok"] for d in done] == [True, True, False] and done[2]["error"] == "refused"
+    assert seen == ["goal-precondition-set.sh", "aspirations-release.sh", "aspirations-update-goal.sh"]
+    assert len(rest) == 1 and "defer_reason" in rest[0]
 
 
 def test_main_dry_run_and_bad_args(tmp_path, capsys):
@@ -125,6 +134,24 @@ def test_main_warns_when_defer_fails_after_release(monkeypatch, capsys):
                       "--gate", "x"]) == 1
     out = json.loads(capsys.readouterr().out)
     assert "rank 1" in out["warning"] and out["not_done"]
+
+
+@pytest.mark.parametrize("window", ["short", "long"])
+@pytest.mark.parametrize("refused", ["goal-precondition-set.sh", "aspirations-release.sh"])
+def test_main_says_the_claim_is_still_held_when_the_release_did_not_happen(monkeypatch, capsys, tmp_path,
+                                                                         window, refused):
+    """The wait is stored before the release (), so a first step that worked is no sign
+    that the claim went back."""
+    def run(script, args, stdin=None):
+        return SimpleNamespace(returncode=1 if script == refused else 0, stdout="", stderr="no")
+    monkeypatch.setattr(wrel, "_run", run)
+    f = tmp_path / "p.json"
+    f.write_text(PRED)
+    assert wrel.main(["--goal", "g-1-01", "--source", "world", "--reason", "w", "--kind", "not-due",
+                      "--gate", "x", "--window", window, "--predicate-file", str(f)]) == 1
+    out = json.loads(capsys.readouterr().out)
+    assert "NOT released" in out["warning"] and "rank 1" not in out["warning"]
+    assert any("aspirations-release.sh" in c for c in out["not_done"])
 
 
 def test_skill_calls_script():
@@ -161,7 +188,7 @@ def test_a_not_due_short_window_at_an_open_turn_is_allowed(monkeypatch):
     monkeypatch.setattr(wrel, "_goal_has_open_turn", lambda goal, now=None: True)
     steps = wrel.plan(ns(kind="not-due", gate="the seat's merge of PR 1491", window="short", predicate_file="p"), PRED,
                       now="2026-12-20T20:23:51")
-    assert labels(steps) == ["release", "predicate", "deferred_until"]
+    assert labels(steps) == ["predicate", "release", "deferred_until"]
 
 
 def test_a_not_due_release_with_no_open_turn_is_unchanged(monkeypatch):
@@ -198,22 +225,22 @@ PRED_ARGS = dict(kind="not-due", gate="deploy lands", predicate_file="p")
 
 def test_auto_shape_is_predicate_only_exactly_when_the_predicate_holds():
     auto = wrel.plan(ns(**PRED_ARGS), PRED, now="2026-12-19T07:00:00", holds=True)
-    assert labels(auto) == ["release", "predicate", "deferred_until"]
+    assert labels(auto) == ["predicate", "release", "deferred_until"]
     assert auto[2][2][-2:] == ["deferred_until", "2026-12-19T07:00:00"]
     for holds in (False, None):
-        assert labels(wrel.plan(ns(**PRED_ARGS), PRED, holds=holds)) == ["release", "defer_reason", "predicate"]
+        assert labels(wrel.plan(ns(**PRED_ARGS), PRED, holds=holds)) == ["predicate", "release", "defer_reason"]
     # an explicit --window wins over what the writer said, in both directions
     forced_long = wrel.plan(ns(**PRED_ARGS, window="long"), PRED, holds=True)
-    assert labels(forced_long) == ["release", "defer_reason", "predicate"]
+    assert labels(forced_long) == ["predicate", "release", "defer_reason"]
     forced_short = wrel.plan(ns(**PRED_ARGS, window="short"), PRED, holds=False)
-    assert labels(forced_short) == ["release", "predicate", "deferred_until"]
+    assert labels(forced_short) == ["predicate", "release", "deferred_until"]
     # holds says nothing about a release that brings no predicate: the defer is its only net
     assert labels(wrel.plan(ns(kind="not-due", gate="deploy lands"), None, holds=True)) == ["release", "defer_reason"]
 
 
 def test_the_date_check_guards_the_defer_text_only():
     dated = ns(kind="not-due", gate="wait to 2099-01-02", predicate_file="p")
-    assert labels(wrel.plan(dated, PRED, holds=True)) == ["release", "predicate", "deferred_until"]
+    assert labels(wrel.plan(dated, PRED, holds=True)) == ["predicate", "release", "deferred_until"]
     with pytest.raises(ValueError, match="auto-pair"):
         wrel.plan(dated, PRED, holds=False)
 
@@ -230,7 +257,7 @@ def test_deferred_until_is_read_when_its_step_runs(monkeypatch):
         return SimpleNamespace(returncode=0, stdout="", stderr="")
     done, rest = wrel.execute(steps, run=run)
     assert not rest and [d["ok"] for d in done] == [True, True, True]
-    assert events == ["aspirations-release.sh", "goal-precondition-set.sh", "clock", "aspirations-update-goal.sh"]
+    assert events == ["goal-precondition-set.sh", "aspirations-release.sh", "clock", "aspirations-update-goal.sh"]
     assert seen[-1][1][-2:] == ["deferred_until", "2026-12-21T01:00:09"]
 
 
@@ -239,10 +266,11 @@ def test_a_failed_step_names_the_deferred_until_command_with_a_real_time(monkeyp
     steps = wrel.plan(ns(**PRED_ARGS), PRED, holds=True)
 
     def run(script, args, stdin=None):
-        return SimpleNamespace(returncode=0 if script == "aspirations-release.sh" else 3, stdout="", stderr="no")
+        return SimpleNamespace(returncode=0 if script in ("goal-precondition-set.sh", "aspirations-release.sh") else 3,
+                               stdout="", stderr="no")
     done, rest = wrel.execute(steps, run=run)
-    assert [d["step"] for d in done] == ["release", "predicate"] and done[1]["ok"] is False
-    assert len(rest) == 2 and rest[1].endswith("deferred_until 2026-12-21T01:00:09")
+    assert [d["step"] for d in done] == ["predicate", "release", "deferred_until"] and done[2]["ok"] is False
+    assert len(rest) == 1 and rest[0].endswith("deferred_until 2026-12-21T01:00:09")
 
 
 @pytest.mark.parametrize("rc,stdout,want", [
@@ -260,7 +288,8 @@ def test_holds_now_reads_the_writers_dry_run(rc, stdout, want):
     def run(script, args, stdin=None):
         calls.append((script, list(args), stdin))
         return SimpleNamespace(returncode=rc, stdout=stdout, stderr="")
-    assert wrel.holds_now(ns(kind="not-due"), PRED, run=run) is want
+    holds, refusal = wrel.holds_now(ns(kind="not-due"), PRED, run=run)
+    assert holds is want and refusal is None
     assert calls == [("goal-precondition-set.sh", ["--source", "world", "g-1-01", "--entry-stdin", "--dry-run"], PRED)]
 
 
@@ -268,7 +297,8 @@ def test_holds_now_reads_the_writers_dry_run(rc, stdout, want):
 def test_holds_now_is_none_when_the_writer_cannot_run(exc):
     def run(script, args, stdin=None):
         raise exc
-    assert wrel.holds_now(ns(kind="not-due"), PRED, run=run) is None
+    holds, refusal = wrel.holds_now(ns(kind="not-due"), PRED, run=run)
+    assert holds is None and refusal is None
 
 
 def _recording_run(dry_stdout, dry_rc=0):
@@ -290,9 +320,9 @@ def _main_args(tmp_path, *extra):
 
 
 @pytest.mark.parametrize("dry_stdout,dry_rc,steps,holds", [
-    ('{"holds_now": true}', 0, ["release", "predicate", "deferred_until"], True),
-    ('{"holds_now": false}', 0, ["release", "defer_reason", "predicate"], False),
-    ("", 3, ["release", "defer_reason", "predicate"], None),
+    ('{"holds_now": true}', 0, ["predicate", "release", "deferred_until"], True),
+    ('{"holds_now": false}', 0, ["predicate", "release", "defer_reason"], False),
+    ("", 3, ["predicate", "release", "defer_reason"], None),
 ])
 def test_main_follows_the_writers_dry_run(monkeypatch, capsys, tmp_path, dry_stdout, dry_rc, steps, holds):
     run, calls = _recording_run(dry_stdout, dry_rc)
@@ -303,7 +333,7 @@ def test_main_follows_the_writers_dry_run(monkeypatch, capsys, tmp_path, dry_std
     assert out.get("holds_now", "absent") == (holds if holds is not None else "absent")
     # the dry run is the first call and the only one that does not write
     assert "--dry-run" in calls[0][1] and all("--dry-run" not in c[1] for c in calls[1:])
-    assert calls[1][0] == "aspirations-release.sh"
+    assert calls[1][0] == "goal-precondition-set.sh" and calls[2][0] == "aspirations-release.sh"
 
 
 @pytest.mark.parametrize("window", ["short", "long"])
@@ -348,7 +378,82 @@ def test_holds_now_reads_what_the_real_writer_prints_on_a_dry_run(monkeypatch, c
 
         def run(script, args, stdin=None, _out=out):
             return SimpleNamespace(returncode=0, stdout=_out, stderr="")
-        assert wrel.holds_now(ns(kind="not-due"), json.dumps(entry), run=run) is want
+        holds, refusal = wrel.holds_now(ns(kind="not-due"), json.dumps(entry), run=run)
+        assert holds is want and refusal is None
+
+
+# --- : a not-due release whose predicate the net backoff refuses must not end half-done -------
+# The defect: holds_now() treated the writer's rc-10 refusal as "could not say" (None), so the
+# long-window shape was chosen, defer_reason was written FIRST, and the predicate step was then
+# refused (rc 10). The goal was left hidden behind the free-text defer with no predicate, and
+# not_done named only the predicate command — no override flag, no defer_reason clear.
+# The fix: holds_now() now returns (holds, refusal); main() detects the refusal and exits rc 2
+# BEFORE any write, so no defer_reason is ever written for a backoff-refused predicate.
+
+
+def _recording_run_with_net_backoff(dry_rc=10, dry_stderr="the stored wait opens inside the goal's net backoff"):
+    """A fake _run that returns a net-backoff refusal on the dry run, then rc 0 on writes."""
+    calls = []
+
+    def run(script, args, stdin=None):
+        calls.append((script, list(args), stdin))
+        if "--dry-run" in args:
+            return SimpleNamespace(returncode=dry_rc, stdout="", stderr=dry_stderr)
+        return SimpleNamespace(returncode=0, stdout="{}", stderr="")
+    return run, calls
+
+
+def test_holds_now_distinguishes_a_net_backoff_refusal_from_a_silent_failure():
+    """holds_now returns (None, message) for rc 10 (the writer said no) vs (None, None) for
+    rc 3 (the writer could not say). The caller must not write a defer for a refused predicate."""
+    def run(script, args, stdin=None):
+        return SimpleNamespace(returncode=10, stdout="", stderr="the stored wait opens inside the net backoff")
+    holds, refusal = wrel.holds_now(ns(kind="not-due"), PRED, run=run)
+    assert holds is None
+    assert refusal is not None and "net backoff" in refusal
+
+    def run3(script, args, stdin=None):
+        return SimpleNamespace(returncode=3, stdout="", stderr="")
+    holds3, refusal3 = wrel.holds_now(ns(kind="not-due"), PRED, run=run3)
+    assert holds3 is None and refusal3 is None
+
+
+def test_main_refuses_a_net_backoff_predicate_before_any_write(monkeypatch, capsys, tmp_path):
+    """A not-due release whose predicate the net backoff refuses exits rc 2 with an error naming
+    the refusal and the override path. No release, no defer_reason, no predicate is written.
+    RED on the old code: the old holds_now returned None for rc 10, so the long-window shape was
+    chosen, defer_reason was written, then the predicate step was refused (rc 10), leaving the
+    goal hidden behind the free-text defer."""
+    run, calls = _recording_run_with_net_backoff()
+    monkeypatch.setattr(wrel, "_run", run)
+    f = tmp_path / "p.json"
+    f.write_text(PRED)
+    args = ["--goal", "g-1-01", "--source", "world", "--reason", "gate shut", "--kind", "not-due",
+            "--gate", "deploy lands", "--predicate-file", str(f)]
+    rc = wrel.main(args)
+    assert rc == 2, "the net-backoff refusal must exit rc 2, not write and fail"
+    out = json.loads(capsys.readouterr().out)
+    assert "net backoff" in out["error"] and "--override-net-backoff" in out["error"]
+    assert "No defer_reason was written" in out["error"]
+    # only the dry run was called; no release, no defer, no predicate
+    assert len(calls) == 1 and calls[0][0] == "goal-precondition-set.sh" and "--dry-run" in calls[0][1]
+
+
+def test_the_long_window_still_writes_when_the_dry_run_says_nothing_about_the_backoff(monkeypatch, capsys, tmp_path):
+    """A dry-run rc 3 (the writer could not say, not a net-backoff refusal) still takes the
+    long-window shape: predicate, release, defer_reason. The fix must not regress the
+    'could not say' path."""
+    run, calls = _recording_run_with_net_backoff(dry_rc=3, dry_stderr="")
+    monkeypatch.setattr(wrel, "_run", run)
+    f = tmp_path / "p.json"
+    f.write_text(PRED)
+    args = ["--goal", "g-1-01", "--source", "world", "--reason", "gate shut", "--kind", "not-due",
+            "--gate", "deploy lands", "--predicate-file", str(f)]
+    rc = wrel.main(args)
+    assert rc == 0
+    out = json.loads(capsys.readouterr().out)
+    assert [s["step"] for s in out["steps"]] == ["predicate", "release", "defer_reason"]
+    assert out.get("holds_now", "absent") == "absent"
 
 
 # --- a not-due gate that waits on a pull request verdict in words only () -------
@@ -403,7 +508,7 @@ def test_a_verdict_wait_in_words_is_refused_with_an_entry_the_writer_takes(
 def test_a_predicate_file_or_another_gate_is_not_refused(wait_checks):
     gate = "independent verdict on PR 12 of Widget"
     assert labels(wrel.plan(ns(kind="not-due", gate=gate, predicate_file="p"), PRED)) == [
-        "release", "defer_reason", "predicate"]
+        "predicate", "release", "defer_reason"]
     for other in ["deploy lands", "PR 12 of Widget merges", "PR 12 of Widget is deployed",
                   "the run's verdict page is published"]:
         assert labels(wrel.plan(ns(kind="not-due", gate=other))) == ["release", "defer_reason"]
@@ -568,3 +673,140 @@ def test_hand_backs_are_read_whole_or_said_to_be_unread(monkeypatch, stdout, rc,
     monkeypatch.setattr(subprocess, "run", run)
     assert wrel._hand_backs("g-1-01", "world") == want
     assert len(asked) == 1 and "aspirations-query.sh" in asked[0] and "g-1-01 --full" in asked[0]
+
+
+# ---- : a not-due wait that outlasts the goal's own live deploy hold is refused ---------------
+
+HOLD_AT = "2026-12-24T07:00:00"
+HOLD = {"type": "resource", "external_id": "deploy-hold:site", "expires_at": "2026-12-25T12:00:00"}
+
+
+@pytest.fixture
+def stored(monkeypatch):
+    """The goal's stored record for one test, and the real _hold_expiry over it."""
+    record = {"id": "g-1-01", "blocker_ref": HOLD}
+    real = wrel._load_script
+    monkeypatch.setattr(wrel, "_hold_expiry", HOLD_EXPIRY)
+    monkeypatch.setattr(wrel, "_load_script", lambda name: SimpleNamespace(
+        read_goal=lambda goal, source: record if (goal, source) == ("g-1-01", "world") else {})
+        if name == "goal-field-append" else real(name))
+    return record
+
+
+def _after(anchor, delay=0):
+    return json.dumps({"id": "pc-x", "type": "after_time", "anchor": anchor, "delay_seconds": delay})
+
+
+@pytest.mark.parametrize("gate, predicate, window", [
+    ("net 2026-12-26", None, None),
+    ("the cut carries the merge", _after("2026-12-26"), None),
+    ("the cut carries the merge", _after("2026-12-26"), "short"),
+    ("the cut carries the merge", _after("2026-12-25T12:00:00"), None),
+    # the ordinary window: it starts before the expiry and ends after it
+    ("three days after the cut", _after("2026-12-24T06:00:00", 3 * 86400), None),
+    ("the cut, net 2026-12-26", _after("2026-12-24T09:00:00"), None),      # two ends: the later one counts
+])
+def test_a_wait_that_outlasts_the_live_hold_is_refused(stored, gate, predicate, window):
+    with pytest.raises(ValueError, match="hold has lapsed") as refused:
+        wrel.plan(ns(kind="not-due", gate=gate, window=window), predicate, now=HOLD_AT)
+    assert "--window short" not in str(refused.value), "that shape waits just as long"
+
+
+@pytest.mark.parametrize("gate, predicate", [
+    ("net 2026-12-25", None),
+    ("a day after the cut", _after("2026-12-24T06:00:00", 86400)),
+    ("the cut carries the merge", PRED),
+    ("an entry without a moment", _after(None)),
+    ("an entry that ends past the calendar", _after("2026-12-24", 1e300)),
+])
+def test_a_wait_that_ends_before_the_hold_or_names_no_end_is_written(stored, gate, predicate):
+    assert "release" in labels(wrel.plan(ns(kind="not-due", gate=gate), predicate, now=HOLD_AT))
+
+
+@pytest.mark.parametrize("ref", [
+    None,
+    "deploy-hold:site",
+    {**HOLD, "expires_at": "2026-12-20T12:00:00"},           # lapsed: there is nothing left to renew
+    {**HOLD, "expires_at": None},
+    {**HOLD, "external_id": "msg-20261224-1"},               # an ordinary block: its expiry is a TTL
+])
+def test_only_a_live_deploy_hold_refuses_a_wait(stored, ref):
+    stored["blocker_ref"] = ref
+    assert labels(wrel.plan(ns(kind="not-due", gate="net 2026-12-26"), now=HOLD_AT)) == ["predicate", "release"]
+
+
+def test_a_wait_that_names_no_end_asks_for_no_record_and_an_unread_one_refuses_nothing(stored, monkeypatch):
+    def unread(goal, source):
+        raise SystemExit(4)
+    monkeypatch.setattr(wrel, "_load_script", lambda name: SimpleNamespace(read_goal=unread))
+    assert labels(wrel.plan(ns(kind="not-due", gate="net 2026-12-26"), now=HOLD_AT)) == ["predicate", "release"]
+    monkeypatch.setattr(wrel, "_hold_expiry", lambda *_a: pytest.fail("no end to compare, no read"))
+    assert labels(wrel.plan(ns(kind="not-due", gate="the deploy lands"), now=HOLD_AT)) == ["release", "defer_reason"]
+
+
+# ---- : the predicate is the hold, stored BEFORE the release --------------------------
+# The daemon retypes a not-due release to `other` when the goal carries no hold at all
+# (_no_hold_release_kind, ): nothing says WHEN it is due, so a not-due hold would
+# only re-offer it after 12 h. On a FIRST not-due release the only hold is the gate the plan is
+# about to write — and the old plan wrote it AFTER the release, so the kind check saw a hold-free
+# goal and lost the kind. The fix stores the predicate first; these tests pin the shape and the
+# kind it keeps.
+
+def _daemon_no_hold_kind():
+    """The daemon's _no_hold_release_kind, extracted from its source and run in isolation.
+
+    The daemon file is a huge endpoint module that cannot be imported without the mind_api
+    stack; the function is pure over (entry_kind, goal) and names only `sys` (its fail-open
+    stderr), so ast-extract it and exec it in a namespace with just that — the same
+    extract-and-exercise technique test_release_reason_kind.py uses on the wrapper."""
+    import ast
+    import sys
+    src = (REPO / "mind_api" / "src" / "endpoints" / "aspirations_write.py").read_text(encoding="utf-8")
+    tree = ast.parse(src)
+    fn = next(n for n in tree.body
+              if isinstance(n, ast.FunctionDef) and n.name == "_no_hold_release_kind")
+    ns = {"sys": sys}
+    exec(compile(ast.Module(body=[fn], type_ignores=[]), "<daemon>", "exec"), ns)
+    return ns["_no_hold_release_kind"]
+
+
+def test_first_not_due_release_with_predicate_keeps_the_not_due_kind():
+    """A first not-due release carrying a predicate on a goal with no other hold is recorded as
+    kind not-due, not other. RED on the old code: its plan put the predicate AFTER the release,
+    so the goal met the kind check with no hold at all."""
+    kind_of = _daemon_no_hold_kind()
+    # the goal as a FIRST not-due release meets it: no recurring, no blocked_by, no defer_reason,
+    # no deferred_until, no fire_when, no preconditions — the shape the old ordering produced.
+    assert kind_of("not-due", {"id": "g-306-857"})[0] == "other"  # the retype the fix prevents
+    # the goal after the plan's predicate step lands: goal-precondition-set.sh seeds a hold-free
+    # goal with {outcomes: [], checks: [], preconditions: []} and appends the entry (its
+    # NO_VERIFICATION), and verification.preconditions is one of the daemon's hold fields.
+    stored = {"id": "g-306-857",
+              "verification": {"outcomes": [], "checks": [], "preconditions": [json.loads(PRED)]}}
+    assert kind_of("not-due", stored) == ("not-due", None)
+    # and the plan is what puts the hold there first, in both window shapes.
+    for holds in (True, False):
+        steps = wrel.plan(ns(kind="not-due", gate="deploy lands", predicate_file="p"), PRED,
+                          holds=holds)
+        labels = [s[0] for s in steps]
+        assert labels.index("predicate") < labels.index("release"), labels
+
+
+def test_a_failed_predicate_write_stops_before_the_release():
+    """A predicate write the writer refuses stops the run BEFORE the release and names the
+    commands left (outcome 3). RED on the old code: the release ran first, so a refusal arrived
+    after the claim was gone. Also pins that main() does not fire the misleading "released, but
+    the defer is incomplete" warning when the FIRST step failed."""
+    steps = wrel.plan(ns(kind="not-due", gate="deploy lands", predicate_file="p"), PRED)
+    seen = []
+
+    def run(script, args, stdin=None):
+        seen.append(script)
+        rc = 3 if script == "goal-precondition-set.sh" else 0
+        return SimpleNamespace(returncode=rc, stdout="",
+                               stderr="refused: the writer's own-artifact gate" if rc else "")
+    done, rest = wrel.execute(steps, run=run)
+    assert [d["step"] for d in done] == ["predicate"] and done[0]["ok"] is False
+    assert seen == ["goal-precondition-set.sh"]  # the release never ran
+    assert len(rest) == 3 and "goal-precondition-set.sh" in rest[0] \
+        and "aspirations-release.sh" in rest[1] and "defer_reason" in rest[2]

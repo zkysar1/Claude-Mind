@@ -1444,3 +1444,60 @@ def test_an_included_node_leaves_no_id_fragment_in_the_record(tmp_path):
                          for n in ("ids", "plain"))
     assert with_ids == control
     assert not re.search(r"1a2b3c4d|0e1f2a3b4c5d|\d{10,}", payloads["ids"])
+
+
+# ─── : the record carries no identifiers ────────────────────────────
+
+LEAK_SID = "5af0e472-1111-4222-8333-944455556666"
+LEAKY = (f"closed by {LEAK_SID[:8]}, run 123456789012, probe@example.invalid, "
+         "0b1c2d3e-4f50-4617-8293-a4b5c6d7e8f9")
+
+
+def test_a_write_holding_identifiers_is_refused_and_names_no_value(tmp_path, monkeypatch,
+                                                                   capsys):
+    m = _producer_module()
+    monkeypatch.setenv("CLOSE_REVIEW_LEDGER_DIR", str(tmp_path))
+    monkeypatch.setenv("STORAGE_BACKEND", "local")
+    record = {"id": "g-9-9", "completed_by": "alpha", "completed_by_sid": LEAK_SID}
+    monkeypatch.setattr(m._gate(), "load_goal", lambda gid, source: dict(record))
+    clean = ["--goal", "g-9-9", "--reviewer", "peer", "--source-file", str(_source(tmp_path)),
+             "--artifact-file", str(_fixture(tmp_path, ARTIFACT_ENTITIES)), "--reject"]
+    leaky = clean + ["--finding", LEAKY]
+
+    assert m.main(leaky + ["--write"]) == 1
+    assert not _verdict_file(tmp_path, "g-9-9").exists()
+    err = capsys.readouterr().err
+    assert "findings[" in err
+    for cls in ("sid=1", "uuid=1", "email=1", "num=1"):
+        assert cls in err, cls
+    for value in (LEAK_SID[:8], "123456789012", "probe@example", "0b1c2d3e"):
+        assert value not in err, value
+
+    assert m.main(leaky) == 3                       # a dry run warns and still reports
+    out, err = capsys.readouterr()
+    assert "holds identifiers" in err and json.loads(out)["verdict"] == "REJECT"
+
+    assert m.main(leaky + ["--write", "--allow-identifiers", "fixture"]) == 3
+    assert _latest_verdict(tmp_path, "g-9-9")["identifiers_allowed"] == "fixture"
+
+    # The closer's session id in the closer fields is by design and refuses nothing.
+    capsys.readouterr()
+    assert m.main(clean + ["--write"]) == 3
+    stored = _latest_verdict(tmp_path, "g-9-9")
+    assert stored["completed_by_sid"] == LEAK_SID and "identifiers_allowed" not in stored
+    assert "(read back, 2 entries)" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("left_on_disk", ["[]", "{"])      # entry missing; ledger unreadable
+def test_a_write_that_does_not_read_back_is_reported_and_fails(tmp_path, monkeypatch, capsys,
+                                                             isolated_producer, left_on_disk):
+    m, _slept = isolated_producer
+    ledger = tmp_path / "lost.json"
+    monkeypatch.setattr(m, "write_verdict",
+                        lambda goal_id, payload: (ledger.write_text(left_on_disk), ledger)[1])
+    assert m.main(["--goal", "g-9-9", "--reviewer", "peer",
+                   "--source-file", str(_source(tmp_path)),
+                   "--artifact-file", str(_fixture(tmp_path, ARTIFACT_ENTITIES)),
+                   "--reject", "--write"]) == 1
+    out, err = capsys.readouterr()
+    assert "did not read back" in err and "written ->" not in out

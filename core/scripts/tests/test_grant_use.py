@@ -253,6 +253,53 @@ def test_cli_refuses_a_malformed_grant_with_rc2_and_writes_nothing(world, capsys
     assert "refused" in capsys.readouterr().err
 
 
+# ------------------------------------------------------------ test sandbox --
+
+_NO_WORLD = ["record", "--grant", "grant-007", "--action", "a", "--target", "t"]
+
+
+@pytest.fixture
+def sandbox(tmp_path, monkeypatch):
+    """A real ledger outside the temp roots and a cwd inside them. Both roots are
+    patched to sit under tmp_path, so nothing here can reach a real world."""
+    real, temp = tmp_path / "real-world", tmp_path / "temp-root"
+    real.mkdir()
+    (temp / "fakeroot").mkdir(parents=True)
+    monkeypatch.setattr(grant_use, "_default_world_dir", lambda: real)
+    monkeypatch.setattr(grant_use, "_temp_roots", lambda: (str(temp),))
+    monkeypatch.chdir(temp / "fakeroot")
+    return real, temp
+
+
+def test_a_sandbox_run_that_names_no_world_is_refused_and_writes_nothing(sandbox, capsys):
+    real, _ = sandbox
+    assert grant_use.main(_NO_WORLD) == 2
+    assert not grant_use.ledger_path(real).exists()
+    assert "temp directory" in capsys.readouterr().err
+
+
+def test_the_same_call_from_outside_a_temp_directory_is_written(sandbox, tmp_path, monkeypatch):
+    real, _ = sandbox
+    monkeypatch.chdir(tmp_path)
+    assert grant_use.main(_NO_WORLD) == 0
+    assert [r["grant_id"] for r in _rows(real)] == ["grant-007"]
+
+
+def test_a_sandbox_run_may_write_a_named_world_or_a_temp_ledger(sandbox, monkeypatch):
+    real, temp = sandbox
+    grant_use.record("grant-014", "a", "t", world_dir=real)
+    fixture_world = temp / "fixture-world"
+    fixture_world.mkdir()
+    monkeypatch.setattr(grant_use, "_default_world_dir", lambda: fixture_world)
+    grant_use.record("grant-014", "a", "t")
+    assert len(_rows(real)) == 1 and len(_rows(fixture_world)) == 1
+
+
+def test_the_real_temp_roots_hold_a_tmp_path_and_not_the_filesystem_root(tmp_path):
+    assert grant_use._in_temp(tmp_path)
+    assert not grant_use._in_temp(Path(tmp_path).anchor)
+
+
 # ------------------------------------------------------- writer: gate ------
 
 def _evaluate(world, tmp_path, *, justification, intended="user", reason="need user to restart widget-service"):

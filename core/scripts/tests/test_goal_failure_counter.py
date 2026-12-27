@@ -5,6 +5,7 @@ so no live working memory is read or written.
 """
 import importlib.util
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -33,8 +34,9 @@ def _signals(p):
 
 
 def _cli(p, *args):
+    env = {**os.environ, "MIND_AGENT_DIR": str(p.parent)}  # the shared writer asks for an agent's folder
     out = subprocess.run([sys.executable, str(SCRIPT), *args, "--wm-path", str(p)],
-                         capture_output=True, text=True, timeout=60)
+                         capture_output=True, text=True, timeout=60, env=env)
     assert out.returncode == 0, out.stderr
     return json.loads(out.stdout)
 

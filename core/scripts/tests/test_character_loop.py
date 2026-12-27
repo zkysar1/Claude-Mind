@@ -7451,16 +7451,18 @@ SWEEP = _goal("g-001-03", title="Sweep the lamp room")
 
 @pytest.mark.parametrize("small", [False, True], ids=["one loop", "small loop"])
 @pytest.mark.parametrize("goals, phrase, record", [
-    ([LETTER, LAMP], "Go and light the lamp", "world g-001-02"),
-    ([LETTER, LAMP, SWEEP], "Go and light the lamp", "world g-001-02"),
+    ([LETTER, LAMP], "Go and light the lamp", "better"),
+    ([LETTER, LAMP, SWEEP], "Go and light the lamp", "better"),
+    ([_goal(title="Cheer up the old gardener"), _goal("g-001-02", title="Write a poem about the lamp by the gate")], "Light the lamp by the gate", "better"),
     ([LETTER, LAMP, SWEEP], "Look at the lamp", None),
     ([LETTER, LAMP], "Fill the bucket", None),
     ([LETTER, LAMP], "Write the letter", "world g-001-01"),
     ([LETTER], "Fill the bucket", "world g-001-01")],
-    ids=["another goal's", "the one that fits best", "two fit as well", "none fits", "this goal's", "no other is open"])
+    ids=["another goal's", "the one that fits best", "it was this goal's all the same", "two fit as well", "none fits", "this goal's", "no other is open"])
 def test_the_record_of_a_kept_aspire_is_offered_for_the_goal_its_words_are_of(mind, body, capsys, goals, phrase, record, small):
     """: the lamp's entry was cited for the letter, the refusal printed the letter's own record with the lamp's words,
-    and typed as printed it made the entry the letter's proof."""
+    and typed as printed it made the entry the letter's proof. g-374-18035: nor does it print the record of the goal whose title the
+    words fit better: a lamp lit to cheer up the gardener would then close the poem about the lamp."""
     if small:
         (mind["agent"] / "profile.yaml").write_text("loop_profile: game-character\n", encoding="utf-8")
         record = "world g-001-01"  # its text is frozen
@@ -7469,11 +7471,13 @@ def test_the_record_of_a_kept_aspire_is_offered_for_the_goal_its_words_are_of(mi
     _queue(mind["world"] / "aspirations.jsonl", goals)
     assert cl.record("g-001-01", "done", "it burns", "world", "rowan-1.a:7") == cl.RC_NO_PROOF
     detail = _row(capsys)["detail"]
-    command = f"bash core/scripts/character-record.sh --source {record or '<its source> <goal-id>'} sent '{phrase}'"
+    better = record == "better"
+    command = f"bash core/scripts/character-record.sh --source {'<its source> <goal-id>' if better or not record else record} sent '{phrase}'"
     assert detail.endswith(command) and detail.count("character-record.sh") == 1
-    assert ("words of another goal, g-001-02 (world) Light the lamps by the gate." in detail) is (record == "world g-001-02")
+    named, other = goals[0]["title"], goals[-1 if len(goals) == 2 else 1]["title"] if len(goals) > 1 else ""
+    assert (f"fit another goal better, g-001-02 (world) {other}, than the one you named, g-001-01 (world) {named}." in detail) is better
     assert ("It can be of any of these goals: " in detail) is (record is None)
-    assert "g-001-01 (world) Write a letter home" not in detail or phrase == "Fill the bucket"
+    assert f"g-001-01 (world) {named}" not in detail or better or phrase == "Fill the bucket"
 
 
 @pytest.mark.parametrize("over", [
@@ -7613,13 +7617,18 @@ def test_a_cycle_this_record_closed_with_its_entry_takes_no_second_one(mind, bod
     assert "waits for proof" in _refused(capsys) and body.seen == []
 
 
-@pytest.mark.parametrize("ask", ["the keep ask", "the record's answer"])
+@pytest.mark.parametrize("ask", ["the keep ask", "the record's answer", "the ask after a surprise", "the ask after a person"])
 def test_a_line_of_the_length_an_ask_names_is_kept_and_a_longer_one_is_not(mind, keep, monkeypatch, ask):
     """The checker counts the citation too, so an ask that names the whole limit asks for a line that is refused."""
     import body_manners
     _entry_read(monkeypatch, ENTRY)
-    text = cl._reflect_ask("done", "rowan-1.a:7") if ask == "the record's answer" else body_manners.keep_text(
-        {"since": "2026-11-14T11:50:00"}, acts=("rowan-1.a", [ENTRY]))
+    own = ("rowan-1.a", [ENTRY])
+    text = {
+        "the keep ask": lambda: body_manners.keep_text({"since": "2026-11-14T11:50:00"}, acts=own),
+        "the record's answer": lambda: cl._reflect_ask("done", "rowan-1.a:7"),
+        "the ask after a surprise": lambda: body_manners.event_text({"trigger": "surprise", "aspire": "", "times": 1, "ref": "rowan-1.a:7"}),
+        "the ask after a person": lambda: body_manners.event_text({"trigger": "person", "at": "2026-11-14T11:50:00"}, acts=own),
+    }[ask]()
     room = int(re.search(r"at most (\d+) characters", text)[1])
     assert cl.main(["learn", "--body-entry", "rowan-1.a:7", "--", "x" * (room + 1)]) == cl.RC_NO_PROOF and keep.seen == []
     assert cl.main(["learn", "--body-entry", "rowan-1.a:7", "--", "x" * room]) == 0
@@ -7627,8 +7636,26 @@ def test_a_line_of_the_length_an_ask_names_is_kept_and_a_longer_one_is_not(mind,
 
 def test_an_ask_that_does_not_know_the_entry_yet_says_that_the_citation_counts():
     import body_manners
-    for text in (cl._reflect_ask("failed", None), body_manners.keep_text({"since": "2026-11-14T11:50:00"})):
+    for text in (cl._reflect_ask("failed", None), body_manners.keep_text({"since": "2026-11-14T11:50:00"}),
+                 body_manners.event_text({"trigger": "person", "at": "2026-11-14T11:50:00"})):
         assert f"at most {cl.LEARN_MAX_CHARS} characters, its citation included" in text
+
+
+def test_every_ask_that_offers_the_record_says_to_run_the_save_as_a_call_of_its_own():
+    """: run 6 of the one-loop test chained a kept line with a script that was missing, the whole command was
+    refused and the line was never sent again. Each ask that offers the record verb says to run it alone."""
+    import body_manners
+    since, acts = {"since": "2026-11-14T11:50:00"}, ("rowan-1.a", [ENTRY])
+    asks = [body_manners.keep_text(since), body_manners.keep_text(since, acts=acts),
+            body_manners.keep_text(since, acts=("rowan-1.a", [])),
+            cl._reflect_ask("done", "rowan-1.a:7"), cl._reflect_ask("failed", None),
+            *(body_manners.event_text({"trigger": trigger, "aspire": "fetch water", "times": 3, "ref": "rowan-1.a:12"})
+              for trigger in ("surprise", "streak", "first_success")),
+            *(body_manners.event_text({"trigger": "person", "at": since["since"]}, acts=each)
+              for each in (None, acts, ("rowan-1.a", [])))]
+    for text in asks:
+        assert "character-record.sh --learn" in text, text
+        assert "as a call of its own, with nothing chained to it" in text, text
 
 
 def test_the_keep_asks_printed_command_is_taken_by_the_checker(mind, keep, monkeypatch):

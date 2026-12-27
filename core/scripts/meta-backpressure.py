@@ -12,6 +12,7 @@ Subcommands:
 """
 
 import argparse
+import copy
 import json
 import os
 import re
@@ -278,6 +279,89 @@ def _audit_allowlist_for(strategy_file, audit_only_fields):
     return []
 
 
+def _place(mon):
+    """`file:dotted.field.` of a monitor, whichever way an index was spelled ([2] or .2)."""
+    return "{}:{}.".format(_audit_allowlist_basename(mon.get("strategy_file")),
+                           re.sub(r"\[(\d+)\]", r".\1", str(mon.get("field"))))
+
+
+def _made_on_top_of(mon, undone):
+    """The change this check has just rolled back that `mon`'s was made on top of, else None.
+
+    DO NOT INLINE. Must match mind_api/src/meta/meta_backpressure.py
+    ::_made_on_top_of exactly (guard-130).
+
+    `undone` holds the monitors whose changes this check takes back. That undo overwrites a
+    later change to the same field or to a part of it (`rules[6]` and `rules[6].text`), whose
+    old value is the value just rejected, or a part of it. So the later one goes back along
+    with it. Watched on, it would write that value back, or write it into whatever stands at
+    that place by then.
+    """
+    here = _place(mon)
+    return next((m["meta_change_id"] for m in undone if here.startswith(_place(m))), None)
+
+
+def _forget(rejected, later):
+    """Take a rejected value out of the old value of a `later` change that stays.
+
+    DO NOT INLINE. Must match mind_api/src/meta/meta_backpressure.py
+    ::_forget exactly (guard-130).
+
+    A later change to a block around the field stays, and so does one to the field itself when
+    the applier leaves the rejected value standing. Its own rollback would bring that value
+    back, so what stood before the rejected change takes its place.
+    """
+    here, inside = _place(later), _place(rejected)
+    if not inside.startswith(here):
+        return
+    holder, key = later, "old_value"
+    try:
+        for step in inside[len(here):].split(".")[:-1]:
+            holder = holder[key]
+            key = int(step) if isinstance(holder, list) else step
+        if holder[key] != rejected["new_value"]:
+            was, had = rejected["new_value"], rejected["old_value"]
+            if isinstance(was, dict) and isinstance(had, dict):
+                # A block that was changed in part since it was set: take it back key by key.
+                for part in was:
+                    _forget({**rejected, "field": f"{rejected['field']}.{part}",
+                             "new_value": was[part], "old_value": had.get(part)}, later)
+            return
+    except (IndexError, KeyError, TypeError, ValueError):
+        return  # the block held nothing there
+    if rejected["old_value"] in (None, "None", "null") and holder is not later:
+        del holder[key]
+    else:
+        holder[key] = copy.deepcopy(rejected["old_value"])
+
+
+def _can_be_undone(mon, watched, regression_window):
+    """Whether the applier (state-update-audit.py cmd_backpressure) can undo `mon`'s change.
+
+    DO NOT INLINE. Must match mind_api/src/meta/meta_backpressure.py
+    ::_can_be_undone exactly (guard-130).
+
+    It leaves standing what it has no type-safe value for: a new text, switch or block, and
+    a block that replaced a single value. An added list element goes out only from the end of
+    its list, and only while it stands there. So one that was added since, behind it or at its
+    place, has to go out in this check too. No later change goes back along with one that
+    stays: it may be the correction.
+    """
+    old, new = mon.get("old_value"), mon.get("new_value")
+    if old not in (None, "None", "null"):
+        return isinstance(old, (dict, list)) or not isinstance(new, (dict, list))
+    if new is None or not re.search(r"\[\d+\]$", str(mon.get("field"))):
+        return isinstance(new, (int, float)) and not isinstance(new, bool)
+    in_list, _, index = _place(mon)[:-1].rpartition(".")
+    for other in watched[watched.index(mon) + 1:]:
+        other_list, _, behind = _place(other)[:-1].rpartition(".")
+        if (other_list == in_list and behind.isdigit() and int(behind) >= int(index)
+                and other.get("old_value") is None
+                and other["consecutive_below_baseline"] < regression_window):
+            return False
+    return True
+
+
 def cmd_check(args):
     """Check all active monitors against a new learning_value.
 
@@ -296,6 +380,9 @@ def cmd_check(args):
     audit_only_skipped = []
     owner_mandated_skipped = []
     monitors = data.get("active_monitors", [])
+    watched = []
+    undone = []
+    rejected = []  # `undone` and those the applier leaves standing
 
     #  / rb-504: per-strategy-file allowlist of append-only audit
     # fields. cmd_check refuses to produce rollback_actions for these — the
@@ -321,22 +408,27 @@ def cmd_check(args):
         # "if kind not in EVOLUTION_KINDS: continue" filter in cmd_evolution_check.
         if monitor.get("monitor_kind") in EVOLUTION_KINDS:
             continue
+        watched.append(monitor)
 
         monitor["goals_since_change"] += 1
         monitor["imp_k_samples"].append(learning_value)
 
-        baseline = monitor["baseline_imp_k"]
-        threshold = baseline + baseline_tolerance
-
-        if learning_value < threshold:
+        if learning_value < monitor["baseline_imp_k"] + baseline_tolerance:
             monitor["consecutive_below_baseline"] += 1
             monitor["consecutive_above_baseline"] = 0
         else:
             monitor["consecutive_below_baseline"] = 0
             monitor["consecutive_above_baseline"] += 1
 
+    for monitor in watched:  # all are counted: one change's undo can hang on a later one
+        baseline = monitor["baseline_imp_k"]
         # Check for regression → rollback
-        if monitor["consecutive_below_baseline"] >= regression_window:
+        regressed = monitor["consecutive_below_baseline"] >= regression_window
+        on_top_of = _made_on_top_of(monitor, undone)
+        if not on_top_of:
+            for earlier in reversed(rejected):
+                _forget(earlier, monitor)
+        if regressed or on_top_of:
             # BASENAME-matched, not an exact dict lookup (): the
             # stored strategy_file is whatever string the registrar was handed.
             file_audit = _audit_allowlist_for(monitor["strategy_file"], audit_only_fields)
@@ -410,6 +502,12 @@ def cmd_check(args):
                     "goals_measured": monitor["goals_since_change"],
                     "total_goals_at_rollback": total_goals_now,
                 }
+                if not regressed:
+                    rollback["undone_with"] = on_top_of
+                    rollback["reason"] = f"made on top of {on_top_of}, which is rolled back"
+                if _can_be_undone(monitor, watched, regression_window):
+                    undone.append(monitor)
+                rejected.append(monitor)
                 rollback_actions.append(rollback)
                 data.setdefault("rollback_history", []).append(rollback)
 
@@ -443,7 +541,8 @@ def cmd_check(args):
     #     never enter rollback_actions, so they never reach the dead-end check.
     #  4. For tunables the per-element keying is right: selection_heuristics[3]
     #     .description and .source are genuinely different knobs.
-    newly_rolled_fields = {f"{a['strategy_file']}:{a['field']}" for a in rollback_actions}
+    newly_rolled_fields = {f"{a['strategy_file']}:{a['field']}" for a in rollback_actions
+                           if not a.get("undone_with")}
     dead_end_candidates = _check_dead_end_candidates(data, newly_rolled_fields) if newly_rolled_fields else []
 
     result = {
@@ -459,7 +558,8 @@ def cmd_check(args):
 
 def _check_dead_end_candidates(data, newly_rolled_fields):
     """Check if a newly-rolled-back field has been rolled back 2+ times total."""
-    history = data.get("rollback_history", [])
+    # A change that only went back along with an earlier one is no evidence against its value.
+    history = [rb for rb in data.get("rollback_history", []) if not rb.get("undone_with")]
     from collections import Counter
     field_rollbacks = Counter()
     for rb in history:

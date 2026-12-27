@@ -112,7 +112,7 @@ always encode these — the user shared them specifically because they keep gett
 
 **From HYPOTHESIS → consider pipeline record:**
 
-1. Dedup: `Bash: pipeline-read.sh --stage active` and `Bash: pipeline-read.sh --stage discovered`
+1. Dedup: `Bash: hypothesis-corpus.sh --stage active,discovered --brief` (rc>0: `pipeline-read.sh --stage` per stage)
 2. If existing hypothesis covers it → skip
 3. Otherwise create:
    ```

@@ -1,6 +1,6 @@
 ---
 name: forge-skill
-description: "Forges a new SKILL.md from a recurring capability gap recorded in meta/skill-gaps.yaml, registers it in world/forged-skills.yaml, creates companion scripts for restricted operations, announces on the message board, and adds a validation goal. Use whenever a gap reaches the forge threshold (times_encountered >= 2, estimated_value >= medium, no duplicate skill exists) and the curriculum permits forging, or the user runs /forge-skill list / skill {gap-id} / request {name}: {purpose} / check / dismiss {gap-id}. A user asking in chat or by directive for a new skill IS a request: run the request sub-command, never make them wait for a recurring gap. Wraps Anthropic's generic skill-authoring pattern (see anthropics/skills/skill-creator) with this agent's gap-detection, registry, and validation loop."
+description: "Forges a new SKILL.md from a recurring capability gap recorded in meta/skill-gaps.yaml, registers it in world/forged-skills.yaml, creates companion scripts for restricted operations, announces on the message board, and files a follow-up goal only for work the forge did not carry. Use whenever a gap reaches the forge threshold (times_encountered >= 2, estimated_value >= medium, no duplicate skill exists) and the curriculum permits forging, or the user runs /forge-skill list / skill {gap-id} / request {name}: {purpose} / check / dismiss {gap-id}. A user asking in chat or by directive for a new skill IS a request: run the request sub-command, never make them wait for a recurring gap. Wraps Anthropic's generic skill-authoring pattern (see anthropics/skills/skill-creator) with this agent's gap-detection, registry, and validation loop."
 user-invocable: true
 triggers:
   - "/forge-skill"
@@ -74,7 +74,7 @@ false record.
    the curriculum contract (`allow_forge_skill`) and the category capability-level gate
    both measure whether the agent may forge ON ITS OWN, and a user request answers that.
    Every other step applies unchanged — overlap check, description check, Step 3.5 quality
-   gate, Step 3.6 dogfood, registration, board, test goal. The user asked for a skill, not
+   gate, Step 3.6 dogfood, registration, board, the Step 8 successor decision. The user asked for a skill, not
    for a bad one.
 
 ### `/forge-skill skill <gap-id>` — Create a new skill from a gap
@@ -285,7 +285,7 @@ core/config/rationale/forge-skill-gates.md.
 7. **Notify the user** about the newly forged skill.
    (Check world/forged-skills.yaml for a skill whose triggers match "notify the user" and
    invoke it — subject "New Skill Forged: {skill-name}", message naming the skill/type/parent/
-   location + "a validation goal will test it over 3 invocations". If none is registered, fall
+   location, with no promise of a validation goal (Step 8 decides that). If no such skill is registered, fall
    back to a `participants:[agent,user]` goal via aspirations-add-goal.sh. Never block on notify failure.)
    - IF notification fails: continue (best-effort)
 
@@ -435,7 +435,7 @@ Pattern: `{verb}-{domain}-{noun}` — keeps names scannable and predictable.
   PROCEDURE'S OWN vocabulary across `.claude/skills/` and `core/scripts/`, grep `forged_from`
   across `.claude/skills/*/SKILL.md`, read the nearest neighbours' front matter. If a similar
   skill exists, strengthen it or register a `compose_with` relation. Rationale: core/config/rationale/forge-skill-gates.md.
-- Always create a test aspiration goal after forging
+- After forging, file a successor goal only when Step 8 says one is owed, never a bare test placeholder
 - Gap registry is append-only (dismissed gaps stay, never deleted)
 
 ## Pre-Forge Checklist (run before committing to a forge)
@@ -478,7 +478,7 @@ dirs), so this gate is yours to keep. Rationale: core/config/rationale/forge-ski
 - [ ] `minimum_mode` reflects the write surface (reader / assistant / autonomous)
 
 ### Validation
-- [ ] A test goal is queued to exercise the skill 3 times before it is trusted
+- [ ] Step 8 was decided: a successor goal names the uncarried work and its evidence rule, or none is filed
 - [ ] Entry added to `world/forged-skills.yaml` with `forged_by`, `gap_ref`, `triggers`
 - [ ] Skill body staged for the fleet: `git add .claude/skills/{new-skill-name}/` ran clean, `git check-ignore .claude/skills/{new-skill-name}/SKILL.md` exits 1, and NO nested `.gitignore` was written (ignore forms retired — bodies are git-distributed; g-115-2373)
 
@@ -488,8 +488,8 @@ does not clear the gap; it just moves the problem to the skill registry.
 ## Return Protocol
 
 See `.claude/rules/return-protocol.md` — last action must be a tool call, not text.
-The terminal action is the last `aspirations-add-goal.sh` (test goal) or
-`skill-relations.sh` write. Never end with a text summary of the forge.
+The terminal action is the last `aspirations-add-goal.sh` (a Step 8 successor, only when one is
+owed) or `skill-relations.sh` write. Never end with a text summary of the forge.
 
 **Before reporting the forge done, re-run the body gate** (g-115-9043). Step 4
 gated the registry write; this re-run gates the CLAIM OF COMPLETION, so "I registered
@@ -499,7 +499,7 @@ it" and "a body exists" are established separately:
 bash core/scripts/forged-skill-body-gate.sh --skill {new-skill-name}
 ```
 
-rc≠0 → the forge is NOT done. Say so plainly, leave the validation goal open,
+rc≠0 → the forge is NOT done. Say so plainly, leave any goal tracking this forge open,
 and do not post a "forge-skill,complete" board message. Note what this can and
 cannot prove: it confirms a loadable body, NOT that the skill will trigger. On Claude Code
 2.1.283 a skill written mid-session is announced in a "skills available" reminder about 45 s

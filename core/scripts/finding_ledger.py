@@ -35,6 +35,8 @@ next entry prints a finding whose fingerprint still matches that record as one
     prove the content was ever understood, so the periodic re-read stays;
   * a disposition attaches only to a finding the LAST report printed, never to a
     name typed from memory (dispose raises KeyError), and it needs a reason;
+  * what that report printed and takes no record for is kept by name (`no_record`), so a
+    disposition typed for it is told apart from a wrong name;
   * every fault in this module is the caller's to swallow. iteration-open fails
     open, so the worst outcome of a broken ledger is the behaviour that existed
     before it.
@@ -45,7 +47,8 @@ state, not an append-only lifecycle record, so it is rewritten whole and atomica
 (save) rather than appended to:
 
     {"schema": 1,
-     "last_run": {"checked_at": "...", "findings": {"<stage>/<name>": {"fp": "...", "detail": "..."}}},
+     "last_run": {"checked_at": "...", "findings": {"<stage>/<name>": {"fp": "...", "detail": "..."}},
+                  "no_record": ["<stage>/<name>"]},
      "dispositions": {"<stage>/<name>": {"fp": "...", "disposed_at": "...", "reason": "...", "detail": "...",
                                          "entry": "<checked_at of the run it read>", "collapsed": 0}}}
 
@@ -304,12 +307,14 @@ def classify(findings, doc, now=None, max_age_h=None, max_runs=None):
     return out
 
 
-def record_run(doc, findings, checked_at, states=None):
+def record_run(doc, findings, checked_at, states=None, others=()):
     """Remember what this run printed, so `dispose` can attach to it, and charge each
     finding it printed collapsed one of its runs (`states` is classify()'s answer for the
-    same findings). Rows past _PRUNE_AFTER_DAYS are dropped here so the file cannot grow
+    same findings). `others` names the rows it printed that are no open finding (blind, held,
+    holding). Rows past _PRUNE_AFTER_DAYS are dropped here so the file cannot grow
     without bound."""
     fps = key_fingerprints(findings)
+    bare = {k for k, fp in fps.items() if fp is None} | (set(others) - set(fps))
     detail = {}
     for f in findings:
         detail.setdefault(finding_key(f), str(f.get("detail", ""))[:300])
@@ -317,6 +322,7 @@ def record_run(doc, findings, checked_at, states=None):
         "checked_at": checked_at,
         "findings": {k: {"fp": fp, "detail": detail.get(k, "")}
                      for k, fp in fps.items() if fp is not None},
+        "no_record": sorted(bare),
     }
     now = _parse(checked_at) or _dt.datetime.now()
     keep = {}
@@ -333,6 +339,19 @@ def record_run(doc, findings, checked_at, states=None):
         if isinstance(row, dict):
             prior = row.get("collapsed")
             row["collapsed"] = (prior if isinstance(prior, int) and prior > 0 else 0) + 1
+
+
+def meant(key, printed):
+    """The one printed key that a typed one names for certain, or None: the key itself, the one it
+    holds (a row pasted whole), or the one with its lane name (typed without the stage, or under
+    another one). A similar spelling is no match: the reader copies what the caller prints, and a
+    no-op under the wrong name would collapse a finding nobody read."""
+    if key in printed:
+        return key
+    held = [p for p in printed if re.search(r"(?<![\w-])%s(?![\w-])" % re.escape(p), key)]
+    lane = key.rsplit("/", 1)[-1]
+    hits = held or [p for p in printed if p.rsplit("/", 1)[-1] == lane]
+    return hits[0] if len(hits) == 1 else None
 
 
 def dispose(doc, key, reason, now=None):

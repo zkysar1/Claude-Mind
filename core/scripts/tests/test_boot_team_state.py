@@ -70,6 +70,26 @@ def test_zero_handoffs_print_nothing():
     assert r["handoffs_known"] and not any("handoff" in l for l in r["lines"])
 
 
+def test_row_without_title_names_the_goal_by_its_key_finding():
+    """: the daemon writer (iteration-close.sh _append_recent_completion)
+    carries key_finding and NO title; the boot's Recent line must name the goal by
+    its finding instead of printing "None". Title rows keep the title (shape above).
+    """
+    ts = {"strategic_focus": {"primary": "p", "set_by": "bravo", "acknowledged_by": ["bravo"]},
+          "recent_completions": [
+              {"goal_id": "g-1-01", "completed_by": "alpha", "completed_at": "2026-12-25T09:00:00",
+               "key_finding": "OUTCOME 1: MET — three clusters consolidated"},
+              {"goal_id": "g-2-02", "completed_by": "bravo", "completed_at": "2026-12-25T10:00:00",
+               "key_finding": "a finding with  messy   whitespace"},
+              {"goal_id": "g-3-03", "completed_by": "charlie", "completed_at": "2026-12-25T11:00:00"}],
+          "active_blockers": []}
+    lines = bts.team_state_lines(ts)
+    assert lines[2] == ("**Recent**: g-1-01: OUTCOME 1: MET — three clusters consolidated (alpha); "
+                        "g-2-02: a finding with messy whitespace (bravo); "
+                        "g-3-03: g-3-03 (charlie)")
+    assert "None" not in lines[2]
+
+
 def test_main_text_and_json(capsys, monkeypatch):
     monkeypatch.setenv("MIND_AGENT", "bravo")
     assert bts.main([], run=Fleet()) == 0

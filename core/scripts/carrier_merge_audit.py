@@ -58,6 +58,12 @@ a tip that predates a record main added is expected and never counted.
               check body edited in place, which a line count reads as deletes plus adds. Those
               lines leave `died` and the report names each check id with -N +M (g-306-680). A
               check whose lines all died with no replacement arriving stays `tip_deleted`.
+    moved     `tip_deleted` records that the merged tree's archive sibling (`x.jsonl` ->
+              `x-archive.jsonl`) holds with every non-null value main's copy has: the ledger's
+              rotation moved them, so they leave `died`. The rotation stamps
+              (ARCHIVE_ROTATION_KEYS) and the usage counters are not compared. A copy that lacks a
+              value main holds is no move (the live copy may be the newer one, guard-3092): the
+              record stays `tip_deleted`, with the missing names in brackets (g-306-837).
 Only `CLEARS` means died, invented, twins and content changes are all zero.
 Anything else is `NOT CLEARED` and names the records. `UNMEASURED` means the
 audit could not run (unreadable object, over budget): never read it as clear.
@@ -125,6 +131,10 @@ LIFECYCLE_CLEAR_KEYS = frozenset({
 })
 # Mirror of aspirations.TERMINAL_GOAL_STATUSES, the statuses both writers clear on.
 CLOSED_GOAL_STATUSES = frozenset({"completed", "skipped", "expired", "decomposed", "superseded"})
+
+# Rotation flips these on the archive copy. A live row is written with `archived: false` and a null
+# date (experience.py), so the copy differs from it in them by design and they are never compared.
+ARCHIVE_ROTATION_KEYS = frozenset({"archived", "archived_date"})
 
 SAMPLE_N = 5
 
@@ -293,6 +303,26 @@ def _stale_copy_dropped_keys(tip_record, base_record):
     return sorted(dropped) if dropped else None
 
 
+def _archive_sibling(path):
+    """Where a ledger's rows rotate to (`x.jsonl` -> `x-archive.jsonl`), or None."""
+    if path.endswith(".jsonl") and not path.endswith("-archive.jsonl"):
+        return path[: -len(".jsonl")] + "-archive.jsonl"
+    return None
+
+
+def _values_missing(live, copy):
+    """Top-level keys of one live record whose non-null value the archived copy does not hold.
+    Both arguments are record strings from an _Index."""
+    try:
+        a, b = json.loads(live), json.loads(copy)
+    except ValueError:
+        return [] if live == copy else ["(line)"]
+    if not isinstance(a, dict) or not isinstance(b, dict):
+        return [] if a == b else ["(value)"]
+    skip = ARCHIVE_ROTATION_KEYS | COUNTER_KEYS
+    return sorted(k for k, v in a.items() if v is not None and k not in skip and b.get(k) != v)
+
+
 def _sample(indexes, keys, with_fields=None):
     out = []
     for k in keys[:SAMPLE_N]:
@@ -304,9 +334,10 @@ def _sample(indexes, keys, with_fields=None):
     return out
 
 
-def audit(pre, tip, merged, base=UNKNOWN, path=""):
+def audit(pre, tip, merged, base=UNKNOWN, path="", archive=None):
     """Audit one path. pre/tip/merged are bytes, or None when the path is absent
-    in that revision. base is bytes, None (absent in the base) or UNKNOWN."""
+    in that revision. base is bytes, None (absent in the base) or UNKNOWN. archive
+    is the archive sibling in the merged tree, or None when there is none to read."""
     P, T, M = _Index(pre), _Index(tip), _Index(merged)
     B = None if base is UNKNOWN else _Index(base)
 
@@ -349,6 +380,23 @@ def audit(pre, tip, merged, base=UNKNOWN, path=""):
         for x in sorted(came):
             rewritten[x] = [len(gone[x]), came[x]]
         died_tip_deleted = [k for k in died_tip_deleted if _check_id(P.recs[k][0]) not in rewritten]
+
+    # Rows the tip deleted that the merged archive sibling holds: rotation, not loss. Every version
+    # main has of the row must find a copy that holds all of its values.
+    moved, lacking = [], {}
+    if died_tip_deleted and archive is not None:
+        A = _Index(archive)
+        for k in died_tip_deleted:
+            copies = A.recs.get(k)
+            if not copies:
+                continue
+            gap = sorted({f for v in P.recs[k] for f in min((_values_missing(v, c) for c in copies), key=len)})
+            if gap:
+                lacking[k] = gap
+            else:
+                moved.append(k)
+        arrived = set(moved)
+        died_tip_deleted = [k for k in died_tip_deleted if k not in arrived]
 
     invented = [k for k in M.recs if k not in P.recs and k not in T.recs]
     twins = [k for k, rm in M.recs.items()
@@ -426,13 +474,16 @@ def audit(pre, tip, merged, base=UNKNOWN, path=""):
                  "tip_only": len(died_tip_only)},
         "tip_adds": len(tip_adds),
         **({"rewritten": rewritten} if rewritten else {}),
+        **({"moved": len(moved)} if moved else {}),
+        **({"archive_lacks": len(lacking)} if lacking else {}),
         "invented": len(invented),
         "twins": len(twins),
         "changed": {"delivered": delivered, "drift": drift,
                     "content": {c: len(v) for c, v in content.items() if v}},
         "samples": {
             "main_lost": _sample(indexes, died_main),
-            "tip_deleted": _sample(indexes, died_tip_deleted),
+            "tip_deleted": _sample(indexes, died_tip_deleted, lacking),
+            **({"moved": _sample(indexes, moved)} if moved else {}),
             "tip_only": _sample(indexes, died_tip_only),
             "invented": _sample(indexes, invented),
             "twins": _sample(indexes, twins),
@@ -475,6 +526,16 @@ def render(rep):
         more = " (+%d more)" % (len(names) - SAMPLE_N) if len(names) > SAMPLE_N else ""
         out.append("  rewritten check body, an in-place edit and not a loss, %d check(s): %s%s"
                    % (len(names), shown, more))
+    if rep.get("moved"):
+        shown = rep["samples"]["moved"]
+        more = " (+%d more)" % (rep["moved"] - len(shown)) if rep["moved"] > len(shown) else ""
+        out.append("  moved to the archive sibling, not a loss, %d record(s): %s%s"
+                   % (rep["moved"], ", ".join(shown), more))
+    if rep.get("archive_lacks"):
+        out.append("  %d tip-deleted record(s) are in the archive sibling, but the archive copy lacks values main "
+                   "holds (the [names] below)" % rep["archive_lacks"])
+    if rep.get("archive_unread"):
+        out.append("  archive sibling not read, so no move was checked: %s" % rep["archive_unread"])
     notes = {"main_lost": "died, main-lost",
              "tip_deleted": "died, tip-deleted (main's copy untouched since the base)",
              "tip_only": "died, tip-only", "invented": "invented", "twins": "twins",
@@ -520,8 +581,18 @@ def audit_revisions(repo, path, pre, tip, merged, base=None, max_bytes=MAX_BLOB_
         found = _git(repo, "merge-base", pre, tip)
         base = found.stdout.decode().strip() if found.returncode == 0 else ""
     base_blob = _read_blob(repo, base, path, max_bytes) if base else UNKNOWN
-    return audit(_read_blob(repo, pre, path, max_bytes), _read_blob(repo, tip, path, max_bytes),
-                 _read_blob(repo, merged, path, max_bytes), base_blob, path)
+    blobs = [_read_blob(repo, rev, path, max_bytes) for rev in (pre, tip, merged)]
+    archive, unread = None, ""
+    sibling = _archive_sibling(path)
+    if sibling:
+        try:
+            archive = _read_blob(repo, merged, sibling, max_bytes)
+        except Unmeasured as e:  # excuses nothing, and the report says the sibling went unread
+            unread = str(e)
+    rep = audit(*blobs, base_blob, path, archive)
+    if unread and rep["died"]["tip_deleted"]:
+        rep["archive_unread"] = _clean(unread, 160)
+    return rep
 
 
 def main(argv=None):

@@ -519,8 +519,9 @@ def stale_pair_reason(project_root: Path) -> Optional[str]:
       own-pid              the recorded pid is this process, which has not
                            published yet.
       other-program        the recorded pid is a program of this host that is no
-                           daemon of this home, and nobody answers on the published
-                           port. A machine that keeps its name leaves this at a
+                           daemon of this home, and no daemon of this home answers on
+                           the published port. Another home's can have the port by
+                           now, or a web server. A machine that keeps its name leaves this at a
                            power cut or a reboot, and refusing on it refused every
                            start. With several homes on one machine it is easily
                            the daemon of another one: they start together.
@@ -531,7 +532,11 @@ def stale_pair_reason(project_root: Path) -> Optional[str]:
     see write_pid_and_port_atomic). Everything else returns None too, and the caller
     keeps its pid-only answer. What program has the pid is never proof by itself:
     each sealed unit runs in its own PID namespace, so a pid read in one unit names
-    nothing about a daemon in another. But such a daemon answers on its port.
+    nothing about a daemon in another. But such a daemon answers on its port and gives that
+    pid as its own, or it wants a token that isn't known here (401). Another home's daemon
+    refuses (421), but only after it has looked at the token, and only where it can see this
+    home's folder. One with a token of its own, or a sealed one with the same number, is
+    therefore taken for this home's, and the start is refused as beside a daemon that lives.
     """
     pid = read_pid(project_root)
     if pid is None:
@@ -541,9 +546,10 @@ def stale_pair_reason(project_root: Path) -> Optional[str]:
         return "foreign-host-lapsed" if foreign_host_hold(project_root) is None else None
     if pid == os.getpid():
         return "own-pid"
-    port = read_port(project_root)
-    if pid_is_another_program(pid, project_root) and not (port and port_answers_http(port)):
-        return "other-program"
+    if pid_is_another_program(pid, project_root):
+        status, daemon = published_health(project_root, timeout=3.0)
+        if daemon != pid and status != 401:
+            return "other-program"
     return None
 
 
@@ -799,27 +805,42 @@ def published_pid_lives(project_root: Path, pid: int, timeout: float = 2.0) -> b
     the published port and names it as its own. A pid that is not alive here can be in another
     PID namespace of this host: under the seal (arm-pidns-exec) the store daemon has one of its
     own, and a successor that an agent's command started has a pid of the agent's. They share
-    the loopback. Asked in the name of this home, a daemon of another one refuses (421); one
-    that wants a token gets this daemon's."""
-    import http.client
+    the loopback."""
+    return is_pid_alive(pid) or published_health(project_root, timeout)[1] == pid
+
+
+def published_health(project_root: Path, timeout: float = 2.0):
+    """(HTTP status, the pid that it gives as its own) of what answers on the published port; None
+    for what isn't known. Asked in the name of this home, a daemon of another one refuses (421); one
+    that wants a token gets this daemon's. The port can be any program's by now: nobody is followed
+    to another address, with that token, and `timeout` is for all that is said there together. Over a
+    plain socket, for http.client reads the first lines of an answer for as long as they come."""
     import json as _json
-    import urllib.request
-    if is_pid_alive(pid):
-        return True
     port = read_port(project_root)
     if not port:
-        return False
-    headers = {"X-Mind-Home": os.fsencode(project_root).decode("latin-1")}  # its bytes, as _rt.py sends them
+        return None, None
+    asks = [b"GET /v1/admin/health HTTP/1.0", b"Host: 127.0.0.1:%d" % port,
+            b"X-Mind-Home: " + os.fsencode(project_root)]  # its bytes, as _rt.py sends them
     token = os.environ.get("MIND_API_TOKEN", "").strip()
     if token:
-        headers["Authorization"] = f"Bearer {token}"
-    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        asks.append(b"Authorization: Bearer " + token.encode("utf-8"))
+    said, until = b"", time.monotonic() + timeout
+    with contextlib.suppress(OSError), socket.create_connection(("127.0.0.1", port), timeout=timeout) as line:
+        line.sendall(b"\r\n".join(asks) + b"\r\n\r\n")
+        while len(said) < 1 << 20 and time.monotonic() < until:
+            line.settimeout(max(0.01, until - time.monotonic()))
+            more = line.recv(1 << 16)
+            if not more:
+                break
+            said += more
+    head, _, body = said.partition(b"\r\n\r\n")  # what it said until then counts
+    status = re.match(rb"HTTP/\d\.\d (\d{3})\b", head)
+    if status is None:
+        return None, None
     try:
-        with opener.open(urllib.request.Request(
-                f"http://127.0.0.1:{port}/v1/admin/health", headers=headers), timeout=timeout) as answer:
-            return _json.loads(answer.read()).get("pid") == pid
-    except (OSError, ValueError, AttributeError, http.client.HTTPException):
-        return False
+        return int(status[1]), _json.loads(body).get("pid") if status[1] == b"200" else None
+    except (ValueError, AttributeError):  # it answers, and is no daemon
+        return int(status[1]), None
 
 
 def adoptable_orphan(pids, *, environ_of=pid_environ, age_of=pid_age_seconds,

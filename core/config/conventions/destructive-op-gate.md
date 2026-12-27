@@ -135,7 +135,14 @@ through a variable, `xargs rm`, a program fed to a shell by here-string or pipe
 (`bash <<< "rm -rf x"`, `echo "rm -rf x" | bash`: only a heredoc body and `bash -c STR`
 are read as code), and the race between this check and the delete. The archive's
 durability (no retention clock, outside every sync root) is a human judgment the gate
-cannot see. These are stated so a green run is not read as total coverage. Each limit
+cannot see. The device-path detector (/dev, /proc, /sys) reads cp, ln, mv, install, rm,
+truncate and redirects only: `dd of=`, `tee` and a path built inside a script are not read. It
+refuses a verb on ANY device path (/dev/shm files aside, judged on the normalised path), a
+redirect or a non-forcing cp or ln except to the usual sinks, an unresolved suffix after a device
+root (`/dev/$f`), and `-t` targets; `bash -o NAME -c STR` is unpacked. g-378-19993 measured it over
+94,450 recorded Bash calls of one transcript: 2 device-path refusals (both `rm -f /dev/null`
+shapes), and the wrapper's device needle started the guard on 2 calls, with a positive control
+(`ln -sfn x /dev/null`) refused. These are stated so a green run is not read as total coverage. Each limit
 is pinned by a `test_known_limit_*` case, so closing one is a deliberate edit.
 
 A script that deletes internally can hold the same proof by calling

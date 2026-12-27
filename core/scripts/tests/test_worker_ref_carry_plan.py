@@ -326,7 +326,7 @@ def test_argument_refusals(fx):
     assert run("refs/workers/alpha/none", ["a.py"], GOAL)["code"] == "ref-unresolved"
     assert run(ref, [], GOAL)["code"] == "paths-required"
     assert run(ref, ["../x"], GOAL)["code"] == "path-invalid"
-    assert run(ref, ["a.py"], GOAL, source=fx.base + "0")["code"] == "from-unresolved"
+    assert run(ref, ["a.py"], GOAL, source="f" * 40)["code"] == "from-unresolved"
     assert run(ref, ["a.py"], GOAL, source="main")["code"] == "from-not-on-ref"
     assert run(ref, ["a.py"], GOAL, onto="nope")["code"] == "onto-unresolved"
 

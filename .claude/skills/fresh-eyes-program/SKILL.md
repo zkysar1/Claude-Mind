@@ -245,29 +245,15 @@ Bash: pending-questions-read.sh --all-agents   # this agent's and every partner'
 # --unread-only filters by the REVIEWING agent's read-state, NOT by who the
 # signal is about — program-wide drift is still read program-wide, it just stops
 # counting once the reviewing agent has actioned (marked-read) it.
-# CHANNEL + TAGS CORRECTED 2026-07-30 (g-001-268). The prior form read
-# `--channel findings` filtering tags {program_drift, program-drift,
-# self_evolution, self-drift} and returned ZERO across 108 unread findings while
-# a portfolio divergence was plainly measurable. Cause was a triple mismatch, not
-# an absence of drift:
-#   (a) the live writer is self-drift-gate.py, which posts `--channel coordination
-#       --tags self-drift-gate` (verified in that script, not inferred) — so the
-#       reader had both the wrong CHANNEL and the wrong TAG;
-#   (b) the findings board's actual drift vocabulary in use is `program-alignment`
-#       (30 posts) — none of the four filtered tags appear at all;
-#   (c) Phase 2.6's pending-questions path (above) was retired by guard-380 on
-#       2026-04-22, so it can only ever return 0.
-# Read BOTH channels and match the tags that are actually written. Adding a tag
-# to this filter without confirming a WRITER emits it recreates the same zero.
+# Channels and tags CORRECTED 2026-07-30 (g-001-268); WHY:
+# core/config/rationale/fresh-eyes-review-signal-history.md § fresh-eyes-program 2.6b
+Bash: bash core/scripts/fresh-eyes-program-prepass.sh --drift-posts   # the two reads below, filtered to the script's DRIFT_TAGS
+# A channel "not read", or no board_signals line: run these and filter by hand
+# to DRIFT_TAGS (grep -A1 '^DRIFT_TAGS' core/scripts/fresh-eyes-program-prepass.py):
 Bash: board-read.sh --channel coordination --since 60d --unread-only --json
 Bash: board-read.sh --channel findings --since 60d --unread-only --json
-  → filter to findings WHERE tags intersect
-    {'self-drift-gate',      # self-drift-gate.py, coordination channel — the live writer
-     'program-alignment',    # the tag fresh-eyes-program itself posts under
-     'program_drift', 'program-drift', 'self_evolution', 'self-drift'}
-    The first two are the ones with confirmed writers; the last four are kept for
-    forward-compatibility and currently match nothing.
-  → call these board_signals
+  → the kept posts are board_signals (only self-drift-gate and program-alignment
+    have confirmed writers; add a tag to DRIFT_TAGS only once a writer emits it)
   → SCOPE (diverges deliberately from guard-493 AND fresh-eyes-review 2.3b):
     do NOT add --author $MIND_AGENT and do NOT restrict to "directed at this
     agent". guard-493 mandates per-agent scoping ONLY for board-reads feeding a

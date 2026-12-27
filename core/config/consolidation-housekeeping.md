@@ -177,6 +177,9 @@ Bash: MIND_AGENT={agent} py -3 core/scripts/body-claims-release.py --agent {agen
 
 ## Step 9: Continuation Handoff
 
+The long form. In a stop, if you can't write the file, go on: graceful-stop D4.1
+writes a short one from one sentence of yours.
+
 ```
 Bash: goal-selector.sh → get top-ranked goal for next session
 Write agents/<agent>/session/handoff.yaml:

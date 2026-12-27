@@ -45,7 +45,9 @@ Fail-open: any error prints the summary/JSON with an `error` field and exits
 0 — the LLM falls back to per-phase checks. The battery must never block the
 loop.
 
-Invocation (aspirations/SKILL.md Phase -0.5, after heartbeat-tick): direct
+Invocation (aspirations/SKILL.md Phase -0.5a0, after heartbeat-tick): the orchestrator's
+`loop-state-restore.sh --entry-marks --entry-battery` runs the thin wrapper with no
+arguments after the restore's JSON, this output on its stderr. By hand: direct
 `py -3 core/scripts/orchestrator-entry-battery.py` or the thin wrapper
 `bash core/scripts/orchestrator-entry-battery.sh`.
 """

@@ -463,6 +463,67 @@ def test_two_racing_flushers_apply_the_batch_once(tmp_path):
     assert statuses.count("flushed") == 1, statuses
 
 
+# `tree.write_tree` is the other door: it folds the batch into a write it makes anyway.
+
+@pytest.fixture()
+def write_tree(tmp_path):
+    import tree
+    p = _index(tmp_path, {"a": {"retrieval_count": 1}})
+    tree.TREE_PATH = str(p)   # shadows the lazy lookup until it is deleted
+    yield p, tree.write_tree
+    del tree.TREE_PATH
+
+
+def _summary(data):
+    data["nodes"]["a"]["summary"] = "new"
+    return "the answer"
+
+
+def test_write_tree_folds_the_batch_into_its_own_write(write_tree):
+    p, write = write_tree
+    _spool(p, "a", "a")
+    assert write(_summary) == "the answer"
+    node = yaml.safe_load(p.read_text(encoding="utf-8"))["nodes"]["a"]
+    assert (node["summary"], node["retrieval_count"]) == ("new", 3)
+    assert trs.pending_deltas(p) == {}
+
+
+def test_write_tree_keeps_the_batch_until_its_write_has_landed(write_tree, monkeypatch):
+    import _fileops
+    p, write = write_tree
+    _spool(p, "a", "a")
+    before = p.read_bytes()
+
+    def no_room(*a, **k):
+        raise OSError("disk full")
+
+    with monkeypatch.context() as m:
+        m.setattr(_fileops, "_atomic_write_with_fallback", no_room)
+        with pytest.raises(OSError, match="disk full"):
+            write(_summary)
+    with pytest.raises(KeyError):
+        write(lambda data: data["nodes"]["gone"])   # a change that raises writes nothing
+    assert p.read_bytes() == before and trs.pending_deltas(p)["a"]["delta"] == 2
+    write(_summary)
+    assert _counts(p)["a"] == 3 and trs.pending_deltas(p) == {}
+
+
+def test_write_tree_counts_the_batch_once_when_its_change_runs_twice(write_tree, monkeypatch):
+    """As on a shared store that answers "somebody else wrote": the first pass is thrown away."""
+    import _fileops
+    p, write = write_tree
+    _spool(p, "a", "a")
+    real, seen = _fileops.locked_modify_yaml, []
+
+    def run_the_modifier_twice(path, fn, *a, **k):
+        fn({"nodes": {"a": {"retrieval_count": 100}}})
+        return real(path, fn, *a, **k)
+
+    monkeypatch.setattr(_fileops, "locked_modify_yaml", run_the_modifier_twice)
+    assert write(lambda data: seen.append(data["nodes"]["a"]["retrieval_count"]) or len(seen)) == 2
+    assert seen == [100, 1] and _counts(p)["a"] == 3 and trs.pending_deltas(p) == {}
+
+
 def test_every_name_the_lane_creates_is_machine_local_to_the_sync_layer():
     """The spool sits in a SYNCED dir; a synced counter spool is drained by every box."""
     import owncloud_sync as o

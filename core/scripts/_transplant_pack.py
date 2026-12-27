@@ -618,7 +618,7 @@ def cmd_verify(args):
             wp = ""
             for line in conf.read_text(encoding="utf-8", errors="ignore").splitlines():
                 if line.startswith("WORLD_PATH="):
-                    wp = line.split("=", 1)[1].strip()
+                    wp = line.split("=", 1)[1].strip().strip('"').strip("'")
             if wp and Path(wp).is_dir() and any(Path(wp).iterdir()):
                 passes.append(f"{name}: world path reachable ({wp})")
             elif wp:

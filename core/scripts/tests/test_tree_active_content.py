@@ -116,6 +116,18 @@ class ActiveContent(unittest.TestCase):
         self.assertEqual(rows[1]["sections_found"], single["sections_found"])
         self.assertEqual(rows[2]["active_content"], "## Verified Values\n\nv")
 
+    def test_one_key_with_a_trailing_comma_is_a_list_of_one_row(self):
+        """execute-retrieve.sh --active-content sends "<keys>," (item 531)."""
+        self.add("a", NODE_A)
+        self.add("gone")  # registered, file never written
+        rc, out, err = self.run_cli("a,")
+        self.assertEqual((rc, err), (0, ""))
+        rows = json.loads(out)
+        self.assertEqual([(r["key"], r["file"]) for r in rows], [("a", "world/a.md")])
+        rc, out, _ = self.run_cli("gone,")
+        self.assertEqual((rc, json.loads(out)),
+                         (1, [{"key": "gone", "file": "world/gone.md", "error": "file_missing"}]))
+
     def test_node_with_no_active_sections_is_null_not_an_error(self):
         self.add("p", NODE_PLAIN)
         self.add("a", NODE_A)

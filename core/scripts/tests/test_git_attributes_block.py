@@ -34,19 +34,23 @@ ENV = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
 RELEASE_ROUTES = {
     "agents/a/skill-invocations.jsonl": "union",
     "agents/a/health/2026-01-01.jsonl": "union",
+    "agents/a/retrieval-utility-features.jsonl": "union",
     "agents/a/experience.jsonl": "ayoai-ledger",
     "agents/a/experience-archive.jsonl": "ayoai-ledger",
     "agents/a/experience-meta.json": "ayoai-ledger",
+    "agents/a/curator-gate-features.jsonl": "union",
     "agents/a/changelog.jsonl": "ayoai-ledger",
     "agents/a/journal.jsonl": "ayoai-ledger",
     "agents/a/aspirations.jsonl": "ayoai-ledger",
     "agents/a/aspirations-meta.json": "ayoai-ledger",
+    "agents/a/board-triage-features.jsonl": "union",
     "agents/a/health/.last-check": "ayoai-ledger",
     "agents/a/experiential-index.yaml": "ayoai-ledger",
     "agents/a/weakness-report.yaml": "ayoai-ledger",
     "agents/a/developmental-stage.yaml": "ayoai-ledger",
     "agents/a/journal/2026/12/2026-12-10.md": "ayoai-journal-md",
     "core/config/verify-learning-checks.jsonl": "ayoai-append-ledger",
+    "agents/a/program-alignment-features.jsonl": "union",
 }
 OLD_ROOT_FILE = "# a root file kept whole from an older release: it routes nothing\n"
 
@@ -122,6 +126,16 @@ def test_a_root_file_that_predates_the_release_gets_every_route_from_the_block(t
     assert attr(repo, "eol", "agents/a/aspirations.jsonl") == {"agents/a/aspirations.jsonl": "lf"}
 
 
+def test_two_checkouts_that_both_append_a_retrieval_features_row_merge_with_the_root_file(tmp_path):
+    """Without a route git takes the two appends for a conflict, and a conflict stops the push lane."""
+    repo = make_repo(tmp_path / "repo", (ROOT / ".gitattributes").read_text(encoding="utf-8"))
+    got = diverge_appends(repo, repo / "agents" / "a" / "retrieval-utility-features.jsonl",
+                          b'{"n":0}\n', b'{"n":0}\n{"n":1}\n', b'{"n":0}\n{"n":2}\n')
+    assert got.returncode == 0, got.stdout + got.stderr
+    assert (repo / "agents" / "a" / "retrieval-utility-features.jsonl").read_bytes().splitlines() == [
+        b'{"n":0}', b'{"n":1}', b'{"n":2}']
+
+
 def test_the_block_outranks_a_conflicting_route_in_the_root_file(tmp_path):
     repo = make_repo(tmp_path / "repo", "agents/*/aspirations.jsonl merge=union\n")
     assert attr(repo, "merge", "agents/a/aspirations.jsonl") == {"agents/a/aspirations.jsonl": "union"}
@@ -130,6 +144,16 @@ def test_the_block_outranks_a_conflicting_route_in_the_root_file(tmp_path):
 
     assert attr(repo, "merge", "agents/a/aspirations.jsonl") == {
         "agents/a/aspirations.jsonl": "ayoai-ledger"}
+
+
+def test_two_checkouts_that_both_append_a_curator_features_row_merge_with_the_root_file(tmp_path):
+    """Item 516's log, the same way: two appends at EOF from one base are not a conflict."""
+    repo = make_repo(tmp_path / "repo", (ROOT / ".gitattributes").read_text(encoding="utf-8"))
+    got = diverge_appends(repo, repo / "agents" / "a" / "curator-gate-features.jsonl",
+                          b'{"n":0}\n', b'{"n":0}\n{"n":1}\n', b'{"n":0}\n{"n":2}\n')
+    assert got.returncode == 0, got.stdout + got.stderr
+    assert (repo / "agents" / "a" / "curator-gate-features.jsonl").read_bytes().splitlines() == [
+        b'{"n":0}', b'{"n":1}', b'{"n":2}']
 
 
 def _fake_root(tmp_path, routes_text):
@@ -171,6 +195,16 @@ def test_a_block_with_no_end_marker_is_left_alone(tmp_path):
 
     assert gab.install(fake, None, info).startswith("skipped")
     assert info.read_bytes() == before
+
+
+def test_two_checkouts_that_both_append_a_board_features_row_merge_with_the_root_file(tmp_path):
+    """Item 515's log, the same way: two appends at EOF from one base are not a conflict."""
+    repo = make_repo(tmp_path / "repo", (ROOT / ".gitattributes").read_text(encoding="utf-8"))
+    got = diverge_appends(repo, repo / "agents" / "a" / "board-triage-features.jsonl",
+                          b'{"n":0}\n', b'{"n":0}\n{"n":1}\n', b'{"n":0}\n{"n":2}\n')
+    assert got.returncode == 0, got.stdout + got.stderr
+    assert (repo / "agents" / "a" / "board-triage-features.jsonl").read_bytes().splitlines() == [
+        b'{"n":0}', b'{"n":1}', b'{"n":2}']
 
 
 def test_a_world_inside_the_repo_gets_the_readings_route_and_one_outside_does_not(tmp_path):
@@ -255,3 +289,13 @@ def test_a_linked_worktree_shares_the_clones_info_attributes(tmp_path, monkeypat
 
     assert gab.info_attributes_path(repo).resolve() == info_file(repo).resolve()
     assert gab.info_attributes_path(wt).resolve() == info_file(repo).resolve()
+
+
+def test_two_checkouts_that_both_append_an_alignment_features_row_merge_with_the_root_file(tmp_path):
+    """Item 517's log, the same way: two appends at EOF from one base are not a conflict."""
+    repo = make_repo(tmp_path / "repo", (ROOT / ".gitattributes").read_text(encoding="utf-8"))
+    got = diverge_appends(repo, repo / "agents" / "a" / "program-alignment-features.jsonl",
+                          b'{"n":0}\n', b'{"n":0}\n{"n":1}\n', b'{"n":0}\n{"n":2}\n')
+    assert got.returncode == 0, got.stdout + got.stderr
+    assert (repo / "agents" / "a" / "program-alignment-features.jsonl").read_bytes().splitlines() == [
+        b'{"n":0}', b'{"n":1}', b'{"n":2}']

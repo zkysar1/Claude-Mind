@@ -107,6 +107,12 @@ BACKUP_PREFIXES = ("backup/",)
 
 JUNK_GLOBS = ("*.stackdump", "*.orig", "*.rej")
 
+# `gh pr list` cap. Both gh lanes ask for --limit PR_LIST_LIMIT, and gh returns
+# at most that many rows. A repo whose list reaches the cap is TRUNCATED: the
+# rows past the cap (the OLDEST open PRs) are silently missing from the report,
+# so a repo at the cap must be named in the summary warnings ().
+PR_LIST_LIMIT = 100
+
 # Stashes that intersect these paths hold LIVE GOVERNED STORES hostage:
 # iteration-commit's stash-overlap filter (rb-1127) drops any staged file
 # that overlaps a stash entry, so a stale stash whose paths touch these
@@ -372,18 +378,23 @@ def _gh_merged_heads(repo):
     ONE call per repo, not one per branch: the per-branch shape would be ~25x
     the API traffic on a heavily-branched service repo and would push the
     sweep into rate-limit territory for no extra information.
+
+    Returns (heads, capped, err). `capped` is True when the list REACHED the
+    cap, i.e. the rows past it (the oldest merged PRs) are missing -- a repo at
+    the cap is TRUNCATED and must be named in the summary warnings (g-306-792).
     """
     if not shutil.which("gh"):
-        return {}, "gh not on PATH"
-    rc, so, se = run([GH, "pr", "list", "--state", "merged", "--limit", "100",
+        return {}, False, "gh not on PATH"
+    rc, so, se = run([GH, "pr", "list", "--state", "merged",
+                      "--limit", str(PR_LIST_LIMIT),
                       "--json", "number,headRefName,mergeCommit,mergedAt"],
                      cwd=str(repo), timeout=120)
     if rc != 0:
-        return {}, (se or so).strip()[:200]
+        return {}, False, (se or so).strip()[:200]
     try:
         rows = json.loads(so or "[]")
     except Exception as exc:  # noqa: BLE001
-        return {}, "unparseable gh json: %s" % exc
+        return {}, False, "unparseable gh json: %s" % exc
     heads = {}
     for r in rows:
         h = r.get("headRefName")
@@ -391,7 +402,7 @@ def _gh_merged_heads(repo):
             heads[h] = {"pr": r.get("number"),
                         "merge_commit": (r.get("mergeCommit") or {}).get("oid"),
                         "merged_at": r.get("mergedAt")}
-    return heads, None
+    return heads, len(rows) >= PR_LIST_LIMIT, None
 
 
 def lane_branches(repo, open_ids, goal_text, goal_index_ok, merged_heads):
@@ -594,19 +605,25 @@ def lane_junk(repo):
 
 
 def lane_open_prs(repo, stale_days=14):
-    """Lane 6 -- open-PR staleness report."""
+    """Lane 6 -- open-PR staleness report.
+
+    Returns (rows, capped, err). `capped` is True when the open list REACHED the
+    cap, i.e. the rows past it (the OLDEST open PRs) are missing -- a repo at the
+    cap is TRUNCATED and must be named in the summary warnings (g-306-792).
+    """
     if not shutil.which("gh"):
-        return [], "gh not on PATH"
-    rc, so, se = run([GH, "pr", "list", "--state", "open", "--limit", "100",
+        return [], False, "gh not on PATH"
+    rc, so, se = run([GH, "pr", "list", "--state", "open",
+                      "--limit", str(PR_LIST_LIMIT),
                       "--json", "number,title,updatedAt,isDraft,headRefName"],
                      cwd=str(repo), timeout=120)
     if rc != 0:
-        return [], (se or so).strip()[:200]
+        return [], False, (se or so).strip()[:200]
     try:
         rows = json.loads(so or "[]")
     except Exception as exc:  # noqa: BLE001
-        return [], "unparseable gh json: %s" % exc
-    return rows, None
+        return [], False, "unparseable gh json: %s" % exc
+    return rows, len(rows) >= PR_LIST_LIMIT, None
 
 
 # ------------------------------------------------------------------- main ----
@@ -637,17 +654,19 @@ def sweep_repo(repo, open_ids, goal_text, goal_index_ok, do_fetch, stale_days,
         if rc != 0:
             rec["fetch_error"] = (se or "").strip()[:200]
 
-    merged_heads, gh_err = _gh_merged_heads(repo)
+    merged_heads, merged_capped, gh_err = _gh_merged_heads(repo)
     rec["gh_error"] = gh_err
+    rec["pr_list_capped"] = merged_capped
     rec["worktree"] = lane_worktree(repo)
     rec["branches"] = lane_branches(repo, open_ids, goal_text, goal_index_ok,
                                     merged_heads)
     rec["stashes"] = lane_stash(repo)
     rec["freshness"] = lane_freshness(repo)
     rec["junk"] = lane_junk(repo)
-    prs, pr_err = lane_open_prs(repo, stale_days)
+    prs, pr_capped, pr_err = lane_open_prs(repo, stale_days)
     rec["open_prs"] = prs
     rec["open_prs_error"] = pr_err
+    rec["open_prs_capped"] = pr_capped
     return rec
 
 
@@ -762,6 +781,21 @@ def main(argv=None):
                         "(%s): the fleet totals cover the other %d only"
                         % (len(foreign), len(records), home_owner,
                            home_owner_source, len(ours)))
+    # A `gh pr list` lane that REACHED the cap is truncated: the rows past the
+    # cap (the OLDEST open PRs) are missing, so a count like open_prs under-
+    # reports for that repo. Name every truncated repo instead of letting the
+    # under-count pass as a complete one ().
+    for r in records:
+        if r.get("open_prs_capped"):
+            warnings.append(
+                "repo %s: the open-PR list hit the %d-row cap and is truncated "
+                "(the oldest open PRs past the cap are missing from this report)"
+                % (r["name"], PR_LIST_LIMIT))
+        if r.get("pr_list_capped"):
+            warnings.append(
+                "repo %s: the merged-PR list hit the %d-row cap and is "
+                "truncated (the oldest merged PRs past the cap are missing from "
+                "this report)" % (r["name"], PR_LIST_LIMIT))
     totals = {
         "repos": len(records),
         "third_party_repos_excluded_from_candidates": len(foreign),

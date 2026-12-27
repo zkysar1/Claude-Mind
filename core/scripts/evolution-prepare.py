@@ -74,11 +74,11 @@ from hook_helpers import (
 _CLAUDE_EXCLUDED_TOPLEVEL = {".history", "agents"}
 
 
-# Path segments that disqualify a core/ file from script_edit tracking.
+# Path segments that disqualify a source file from script_edit tracking.
 # These are auto-generated, vendored, or snapshot stores — including them
 # would produce noise (pyc files churn on every Python run) or self-
 # reference loops (.history/ is the snapshot destination).
-_CORE_EXCLUDED_SEGMENTS = frozenset({
+_SOURCE_EXCLUDED_SEGMENTS = frozenset({
     "__pycache__",
     ".pytest_cache",
     ".python-shim",
@@ -86,29 +86,22 @@ _CORE_EXCLUDED_SEGMENTS = frozenset({
 })
 
 
-# Extensions tracked per core/ subtree. The split is intentional: scripts/
-# and runtime/ are code; config/ is data. Other subtrees (logs/, evolution/)
-# are runtime output, not source — skip entirely.
-_CORE_TRACKED_EXTS = {
-    "scripts": (".sh", ".py"),
-    "runtime": (".py",),
-    "config":  (".md", ".yaml", ".yml", ".json", ".jsonl"),
+# Extensions tracked per source tree. The split is intentional: scripts/ and
+# the daemon's src/ are code; config/ is data. Other subtrees (core/logs/,
+# mind_api/state/) are runtime output, not source — skip entirely.
+_SOURCE_TRACKED_EXTS = {
+    ("core", "scripts"): (".sh", ".py"),
+    ("core", "config"): (".md", ".yaml", ".yml", ".json", ".jsonl"),
+    ("mind_api", "src"): (".py",),
 }
 
 
-def _is_tracked_core_path(parts):
-    """True when a PROJECT_ROOT-relative path under core/ should be tracked.
-
-    parts: tuple of path components; caller ensures parts[0] == "core".
-    """
-    if len(parts) < 2:
+def _is_tracked_source_path(parts):
+    """True when a PROJECT_ROOT-relative path (its components) should be tracked."""
+    if any(seg in _SOURCE_EXCLUDED_SEGMENTS for seg in parts):
         return False
-    if any(seg in _CORE_EXCLUDED_SEGMENTS for seg in parts):
-        return False
-    exts = _CORE_TRACKED_EXTS.get(parts[1])
-    if not exts:
-        return False
-    return parts[-1].endswith(exts)
+    exts = _SOURCE_TRACKED_EXTS.get(parts[:2])
+    return bool(exts) and parts[-1].endswith(exts)
 
 
 def classify_path(abs_path, project_root, world_dir):
@@ -156,10 +149,8 @@ def classify_path(abs_path, project_root, world_dir):
                 return (None, None)
             # Script: core/scripts/**/*.{sh,py}, mind_api/src/**/*.py,
             #         core/config/**/*.{md,yaml,yml,json,jsonl}
-            if len(parts) >= 2 and parts[0] == "core":
-                if _is_tracked_core_path(parts):
-                    return ("script_edit", "/".join(parts))
-                return (None, None)
+            if _is_tracked_source_path(parts):
+                return ("script_edit", "/".join(parts))
             # Agent self.md: agents/<agent>/self.md (Phase 2.5.D: under agents/ parent).
             # Was previously: <agent>/self.md (len(parts)==2) — silently dead since 2.5.D.
             if (

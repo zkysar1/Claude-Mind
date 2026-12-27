@@ -134,7 +134,7 @@ Output (guard-424 fail-loud-on-stderr; guard-614 structured on every exit path):
              then the imperative:
       [iteration-open] NEXT ACTION REQUIRED: ...
   --json  -- {checked_at, mode, status, completeness, stages, findings, blind,
-              coverage, candidates, ledger, precheck_skill?, phase_marker?, error?}
+              coverage, candidates, held_goal, ledger, precheck_skill?, phase_marker?, error?}
 
 Fail-open throughout: every stage is independently timed and trapped, a timeout
 renders as rc=124 in the table, and the script exits 0 even when a stage dies. It
@@ -155,6 +155,7 @@ import argparse
 import datetime as _dt
 import json
 import re
+import shlex
 import subprocess
 import sys
 import time
@@ -436,6 +437,10 @@ STAGES = (
         "note": "consolidation_health snapshot refresh (reducer-side; never sets the skill stamp)",
     },
 )
+
+# The rows of the first stage are steps that are due (a run's first aspire, an owed close), or checks that could not
+# run: no no-op settles one.
+_ENTRY_CHECKS = "entry-checks/"
 
 
 def _now_iso() -> str:
@@ -1242,7 +1247,11 @@ def _apply_ledger(report, write):
         # A failed WRITE does not unsay the classification above: the rows it
         # produced are true. It only means --dispose has nothing fresh to attach to.
         try:
-            finding_ledger.record_run(doc, rows, report["checked_at"], states=states)
+            finding_ledger.record_run(
+                doc, rows, report["checked_at"], states=states,
+                others=[finding_ledger.finding_key(r) for r in
+                        [f for f in report["findings"] if f.get("holding")]
+                        + report.get("blind", []) + report.get("held", [])])
             finding_ledger.save(path, doc)
             summary["recorded"] = True
         except Exception as exc:
@@ -1361,7 +1370,11 @@ def _emit(report, as_json):
             g["goal_id"], g["source"], g["why"], "and its claim could not be given back (%s)." % g["error"] if g["error"] else
             "so its claim was given back and the selector offers it again%s." % (" from %sZ" % g["until"] if g["until"] else "")))
     cands = report.get("candidates")
+    held_goal = report.get("held_goal")
     body_rest = None
+    if held_goal:
+        print("\nSELECTION: NOT RUN: this session still holds %s (%s queue)%s"
+              % (held_goal["goal_id"], held_goal["source"], _body_owes()))
     if cands is not None:
         resting = cands.get("count") == 0 or bool(cands.get("waits"))
         owes = _body_owes(resting)
@@ -1575,23 +1588,26 @@ def _emit(report, as_json):
         precheck_leg = "THEN "
     # A no-op is recorded where the next entry can see it (). Offered only
     # when the ledger is on and something is still open: a worker's entry has no ledger.
-    # And only for what --dispose takes: it refuses a finding without a fingerprint, and
+    # And only for what --dispose takes: a finding without a fingerprint takes no record, and
     # in a small world the open ones are often all of that kind ().
     led = report.get("ledger") or {}
     refuses = led.get("refuses") or []
+    bare = [k for k in refuses if not k.startswith(_ENTRY_CHECKS)]
     dispose_leg = ""
     if led.get("enabled") and n_open:
-        if all("%s/%s" % (f["stage"], f["name"]) in refuses for f in findings
-               if (f.get("ledger") or {}).get("state") != "unchanged"):
-            dispose_leg = ("None of the open ones takes a record (no fingerprint), so a no-op "
-                           "on one needs no command. ")
-        else:
+        takes_none = all("%s/%s" % (f["stage"], f["name"]) in refuses for f in findings
+                         if (f.get("ledger") or {}).get("state") != "unchanged")
+        if not takes_none:
             dispose_leg = ("A no-op is recorded with `bash core/scripts/iteration-open.sh "
                            "--dispose '<stage>/<name>=<reason>'`: the next entry then prints "
                            "that finding as one UNCHANGED line while its content holds, for "
                            "at most %d entries or %g h. " % (led["max_runs"], led["max_age_h"]))
-            if refuses:
-                dispose_leg += "It refuses (no fingerprint): %s. " % ", ".join(refuses)
+        if takes_none and bare == refuses:
+            dispose_leg = ("None of the open ones takes a record (no fingerprint), so a no-op "
+                           "on one needs no command. ")
+        elif bare:
+            dispose_leg += ("These take no record (no fingerprint), so a no-op on one "
+                            "needs no command: %s. " % ", ".join(bare))
     # A HOLDING row asks for nothing (). Said once, and only when one printed, so the
     # imperative stays byte-identical on an entry without any.
     hold_leg = ("HOLDING rows above need no disposition: no action is available on them now. "
@@ -1609,7 +1625,14 @@ def _emit(report, as_json):
     # skips all four, silently. test_iteration_open pins the order.
     # The one entry without them is the rest of a character's Mind (): with
     # nothing offered, the digest's branch for an empty queue would file new goals.
-    if body_rest:
+    if held_goal:
+        select_leg = ("RESUME %(goal_id)s: this session claimed it before and it is still open, so no Skill(aspirations-select), "
+                      "no goal-selector.sh and no new claim. Read its record (`bash core/scripts/aspirations-query.sh --goal-field "
+                      "id %(goal_id)s --full`), see what of it is already done, and go on with the rest: "
+                      "Skill(aspirations-execute). Only if it cannot go on now, give it back (`bash core/scripts/"
+                      "aspirations-release.sh --source %(source)s %(goal_id)s`) and run this script again: it then selects."
+                      % held_goal)
+    elif body_rest:
         select_leg = ("Phase 2: the selector offers nothing" + (" but the goal whose aspire waits" if cands.get("waits") else "")
                       + ", so this round is a rest, with no "
                       "Skill(aspirations-select) and no Skill(aspirations-execute). "
@@ -1648,6 +1671,41 @@ def _give_back(runner):
         rc, _out, _ms, err = runner(["aspirations-release.sh", "--source", source, goal_id, "--no-announce"], _STAGE_TIMEOUT_S)[:4]
         given.append({"goal_id": goal_id, "source": source, "why": why, "until": until, "error": err or (f"rc={rc}" if rc else None)})
     return given
+
+
+def _held_goal():
+    """The goal this session claimed and has not finished, {"goal_id", "source"}, or None ().
+
+    A compaction sends the loop back here in the middle of a goal. The selector offers no claimed goal, so ranking anew
+    dropped the one in hand, and it stayed claimed and unfinished for the rest of the run: on 2026-12-25 a member's first
+    goal was claimed 15 s before a compaction and never taken up again. Positive evidence only: the iteration checkpoint
+    names the goal, and its record is live, claimed by THIS session and not deferred. A worker Body has a loop of its own.
+    A goal whose own aspire waits is left to the rest of a character's Mind. Any doubt or failed read means selecting."""
+    import importlib.util
+    import os
+    try:
+        if _is_worker_body():
+            return None
+        from _paths import AGENT_DIR, WORLD_DIR, agent_state_dir
+        from _executing_goal import read_reducer_sid
+        spec = importlib.util.spec_from_file_location("postcompact_restore", SCRIPT_DIR / "postcompact-restore.py")
+        restore = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(restore)
+        anchor = restore._read_iteration_checkpoint() or {}
+        goal_id, source = anchor.get("goal_id"), anchor.get("source")
+        sid = (os.environ.get("MIND_SID") or "").strip() or read_reducer_sid(agent_state_dir(AGENT_DIR.name))
+        if not goal_id or source not in ("world", "agent") or anchor.get("cross_agent_owner") or not sid:
+            return None
+        live = restore._goal_live_status(goal_id, source)
+        if (live["status"] not in ("pending", "in-progress") or live["claimed_by_sid"] != sid or live["defer_reason"]):
+            return None
+        import body_manners
+        if body_manners.rests() and goal_id in [w[1] for w in body_manners.open_waits(AGENT_DIR, WORLD_DIR, None, body_manners._now())]:
+            return None
+        return {"goal_id": goal_id, "source": source}
+    except (Exception, SystemExit) as exc:  # noqa: BLE001 - loop entry is never blocked by this read
+        _crumb(f"held goal not read ({type(exc).__name__}: {str(exc)[:120]}); selecting")
+        return None
 
 
 def _selection(runner):
@@ -1894,18 +1952,21 @@ def run(as_json=False, apply=False, runner=None, md_path=None, marker=None) -> i
     _mark_in_flight("selection")
     if apply:
         report["given_back"] = _give_back(runner)
-    report["candidates"] = _selection(runner)
+    report["held_goal"] = held_goal = _held_goal()   # after the give-back: a claim given back is not held
+    report["candidates"] = None if held_goal else _selection(runner)
     _sel_ms = int((time.perf_counter() - _sel_t0) * 1000)
-    report["candidates"]["elapsed_ms"] = _sel_ms
+    if not held_goal:
+        report["candidates"]["elapsed_ms"] = _sel_ms
     report["stages"].append({
         "key": "selection",
-        "rc": 1 if report["candidates"].get("error") else 0,
+        "rc": 1 if not held_goal and report["candidates"].get("error") else 0,
         "elapsed_ms": _sel_ms,
-        "note": "goal-selector.sh candidates (outside the STAGES registry)",
+        "note": ("NOT RUN: this session still holds %s" % held_goal["goal_id"] if held_goal
+                 else "goal-selector.sh candidates (outside the STAGES registry)"),
     })
     _crumb(f"   selection done {_sel_ms}ms")
     _mark_in_flight("")
-    if report["candidates"].get("error"):
+    if not held_goal and report["candidates"].get("error"):
         errors.append("selector: " + report["candidates"]["error"])
         # A SELECTOR THAT COULD NOT BE READ IS A BLIND STAGE, NOT A QUIET
         # QUEUE (). Selection runs OUTSIDE the STAGES loop, so
@@ -2007,14 +2068,29 @@ def dry_run(as_json=False, md_path=None) -> int:
     return 0
 
 
+def _dispose_refusal(key, reason, near, takes):
+    """Why --dispose refused `key`, with the one command to type instead (: a Mind met this
+    refusal three times or more in one run, and it named no command that works)."""
+    if not takes:
+        return ("no finding of the last entry takes a record, so a no-op on one needs no command: "
+                "go on.")
+    why = ("it needs your reason, which the next entry shows." if key in takes else
+           "the last entry printed no finding of that name that takes a record. These do: %s."
+           % ", ".join(takes))
+    spec = "%s=%s" % (near or "<one of these>", reason.strip() or "<why nothing is to be done>")
+    return "%s The command: bash core/scripts/iteration-open.sh --dispose %s" % (why, shlex.quote(spec))
+
+
 def dispose_cli(specs):
     """--dispose STAGE/NAME=REASON (repeatable, ): record a no-op against the
     fingerprint the LAST entry printed for that finding. One line per spec; rc 2 when
     any spec is refused, so a refused disposition never reads as a recorded one.
 
-    Refused, never guessed: a name the last entry did not print with a fingerprint (one
-    typed from memory), a spec with no reason, a worker Body (it has no ledger), a ledger
-    that is off or unreadable. The specs that do attach are written in one save."""
+    Refused, never guessed: a name the last entry did not print, a spec with no reason, a
+    worker Body (it has no ledger), a ledger that is off or unreadable. A refused spec is
+    answered with the command that is taken. A row the last entry did print and that takes no
+    record (no fingerprint; blind, held, holding) is not refused: nothing is recorded and
+    nothing has to be. The specs that do attach are written in one save."""
     try:
         if _is_worker_body():
             print("[iteration-open] --dispose refused: the ledger is reducer-side, and a "
@@ -2030,23 +2106,35 @@ def dispose_cli(specs):
         if problem:
             print("[iteration-open] --dispose refused: %s." % problem, file=sys.stderr)
             return 2
-        printed = sorted(((doc.get("last_run") or {}).get("findings")) or {})
+        last = doc.get("last_run") or {}
+        takes, bare = sorted(last.get("findings") or {}), list(last.get("no_record") or [])
         attached = refused = 0
-        for spec in specs:
-            key, sep, reason = spec.partition("=")
+        whole = []
+        for word in specs:
+            # The shell hands over a reason typed without quotes word by word: a word that names no row belongs to it.
+            if whole and not ("=" in word or "/" in word or finding_ledger.meant(word, takes + bare)):
+                whole[-1] += " " + word
+            else:
+                whole.append(word)
+        for spec in whole:
+            key, _, reason = spec.partition("=")
             key = key.strip()
+            near = finding_ledger.meant(key, takes + bare)
+            if near and near + ":" in key:
+                key, reason = near, ""  # a row pasted whole: behind its "=" stands its own detail, no reason
+            if near in bare:
+                print("[iteration-open] nothing to record for %s: %s" % (
+                    near, "a no-op does not settle an entry check. Do what its row asks."
+                    if near.startswith(_ENTRY_CHECKS) else
+                    "it takes no record, so it prints in full at every entry, and a no-op on it "
+                    "needs no command. Do what its row asks, or go on."))
+                continue
             try:
-                if not sep:
-                    raise ValueError("expected STAGE/NAME=REASON")
                 row = finding_ledger.dispose(doc, key, reason)
-            except KeyError:
+            except (KeyError, ValueError):
                 refused += 1
-                print("[iteration-open] refused %s: the last entry did not print it with a "
-                      "fingerprint. It printed: %s" % (key, ", ".join(printed) or "(nothing)"),
-                      file=sys.stderr)
-            except ValueError as exc:
-                refused += 1
-                print("[iteration-open] refused %s: %s" % (key or spec[:40], exc), file=sys.stderr)
+                print("[iteration-open] refused %s: %s" % (
+                    key or "(no name)", _dispose_refusal(key, reason, near, takes)), file=sys.stderr)
             else:
                 attached += 1
                 print("disposed %s (fp %s, entry %s): %s"
@@ -2088,7 +2176,7 @@ def main() -> int:
                    help="list every tier-table lane and its wiring status; run nothing")
     p.add_argument("--tier-table", default=None,
                    help="override the tier-table source path (tests only)")
-    p.add_argument("--dispose", action="append", metavar="STAGE/NAME=REASON", default=None,
+    p.add_argument("--dispose", action="extend", nargs="+", metavar="STAGE/NAME=REASON", default=None,
                    help="record a no-op disposition for a finding the LAST entry printed; "
                         "the next entry shows it as one UNCHANGED line while its content "
                         "holds (g-115-12270). Repeatable. Runs nothing else.")

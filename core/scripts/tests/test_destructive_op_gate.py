@@ -208,6 +208,117 @@ ALLOWED = [
     'rm -rf "$UNSET"',
 ]
 
+# --- device-path refusals and passes () ---
+
+DEVICE_REFUSED = [
+    # verb-based: rm, mv, ln -f, cp -f, install, truncate on /dev, /proc, /sys
+    "rm -f /dev/null 2>/dev/null; split -n r/3 -d list part",
+    "rm /dev/null",
+    "rm -f /dev/sda",
+    "rm -f /proc/1/mem",
+    "rm -f /sys/kernel/debug",
+    "mv /tmp/x /dev/null",
+    "mv /tmp/x /proc/1/mem",
+    "mv /tmp/x /sys/kernel/debug",
+    "ln -sfn x /dev/null 2>/dev/null",
+    "ln -sf /tmp/x /dev/sda",
+    "ln -sfn x /proc/1/mem",
+    "for v in a b c; do ln -sfn x /dev/null 2>/dev/null; done",
+    "cp -f /tmp/x /dev/sda",
+    "cp -rf /tmp/x /dev/sda",
+    "cp --remove-destination /tmp/x /dev/sda",
+    "install /tmp/x /dev/sda",
+    "install /tmp/x /proc/1/mem",
+    "truncate /dev/sda",
+    "truncate /proc/1/mem",
+    # redirect-based: > and >> to a non-sink device path
+    "echo x > /dev/sda",
+    "echo x >> /proc/1/mem",
+    "echo x > /sys/kernel/debug",
+    "echo x > /dev/zero",
+    "echo x 2>/dev/sda",
+    "cat < /dev/sda > /dev/sdb",
+    "echo x >| /dev/sda",
+    "echo x &>> /dev/sda",
+    # : sources, targets, unresolved suffixes, backups, -o before -c, shm traversal
+    "mv /dev/null /tmp/x",
+    "cp /tmp/x /dev/sda",
+    "cp -t /dev /tmp/x",
+    "ln -sf -t /dev /tmp/x",
+    "ln -s x /dev/sda",
+    "install -t /dev /tmp/x",
+    "cd /dev && ln -sfn x null",
+    "rm -f /dev/$f",
+    "echo x > /dev/shm/../sda",
+    "bash -o pipefail -c 'rm -f /dev/sda'",
+    "cp -b /tmp/x /dev/null",
+    "ln -sb x /dev/null",
+    "cat <> /dev/sda",
+    # beside the two kernel switches that are allowed below: another one, a longer name, a way round, a verb
+    "echo 2 > /proc/sys/vm/overcommit_memory",
+    "echo 3 > /proc/sys/vm/drop_caches.bak",
+    "echo 1 > /proc/sys/vm/drop_caches/../../kernel/panic",
+    "echo 1 > /proc/sys/vm/../kernel/panic",
+    "rm -f /proc/sys/vm/drop_caches",
+    "truncate -s 0 /proc/sys/vm/compact_memory",
+]
+
+DEVICE_ALLOWED = [
+    # reading is not refused
+    "cat /dev/null",
+    "cat /proc/cpuinfo",
+    "ls /dev/sda",
+    "head /dev/urandom",
+    # nor is reading through a redirect
+    "tr '\\0' ' ' < /proc/4211/cmdline; echo",
+    "read -r up _ < /proc/uptime",
+    "head -c 16 </dev/urandom | xxd",
+    "wc -l 2>/dev/null < /proc/net/tcp",
+    "grep -c x <<< /dev/sda",
+    # redirects to the usual sinks and /dev/shm are allowed
+    "echo x > /dev/null",
+    "echo x 2>/dev/null",
+    "echo x > /dev/stdout",
+    "echo x > /dev/stderr",
+    "echo x > /dev/tty",
+    "echo x > /dev/fd/1",
+    "echo x > /dev/shm/test",
+    "rm -f /dev/shm/x",
+    "cd /dev/shm && echo x > f",
+    "cd /sys && cat x 2>&1 | head -n 1",
+    "cd /proc && truncate -s 0 /tmp/f",
+    "ln -s x /dev/null",
+    "tr -dc a-z < /dev/urandom | head -c 8",
+    "echo x >> /dev/shm/log",
+    # and to the two kernel switches that give page cache back and hold no data
+    "sync; echo 3 > /proc/sys/vm/drop_caches",
+    "echo 1 > /proc/sys/vm/compact_memory",
+    # ln without force: the link name is /tmp/link, not the device
+    "ln -s /dev/null /tmp/link",
+    "ln -sfn /dev/null /tmp/link",
+    # cp without force: not refused
+    "cp /tmp/x /dev/null",
+    "cp /tmp/my-file.sh /dev/null",
+    # unrelated commands
+    "echo hello",
+    "ls /dev/null",
+]
+
+
+@pytest.mark.parametrize("cmd", DEVICE_REFUSED)
+def test_device_refused(tree, cmd):
+    v = ev(tree, cmd)
+    assert v.refuse, (cmd, v.notes)
+    assert fail_opens(v) == []
+    assert any(f.kind.startswith("device-path") for f in v.findings)
+
+
+@pytest.mark.parametrize("cmd", DEVICE_ALLOWED)
+def test_device_allowed(tree, cmd):
+    v = ev(tree, cmd)
+    assert not v.refuse, (cmd, [f.as_list() for f in v.findings])
+    assert fail_opens(v) == []
+
 
 @pytest.mark.parametrize("cmd", REFUSED)
 def test_refused(tree, cmd):
@@ -471,10 +582,21 @@ def test_evaluate_never_raises(tree, cmd):
 
 
 def test_segments_drop_redirects_and_fd_digits():
-    assert dog._segments("rm -rf x 2>/dev/null") == ([["rm", "-rf", "x"]], True)
-    assert dog._segments("echo a >out b") == ([["echo", "a", "b"]], True)
-    assert dog._segments("a && b | c; d") == ([["a"], ["b"], ["c"], ["d"]], True)
-    assert dog._segments('echo "open') == ([], False)
+    segs, targets, complete = dog._segments("rm -rf x 2>/dev/null")
+    assert segs == [["rm", "-rf", "x"]]
+    assert complete is True
+    assert targets == [["/dev/null"]]
+    segs, targets, complete = dog._segments("echo a >out b <in")
+    assert segs == [["echo", "a", "b"]]
+    assert complete is True
+    assert targets == [["out"]]  # only what is written to
+    segs, targets, complete = dog._segments("a && b | c; d")
+    assert segs == [["a"], ["b"], ["c"], ["d"]]
+    assert complete is True
+    assert targets == [[], [], [], []]
+    segs, targets, complete = dog._segments('echo "open')
+    assert segs == []
+    assert complete is False
 
 
 def test_sub_end_honours_quotes_nesting_and_escapes():
@@ -541,7 +663,9 @@ def test_stdin_is_script(owner, expected):
 @pytest.mark.parametrize("cmd,expected", [
     ("ls", False), ("git status", False), ("npm run format", False), ("rm -rf x", True),
     ("terraform destroy", True), ("tool --delete x", True), ("tool rb x", True), ("tool purge", True),
-    ("tool truncate t", True), ("echo form", False), ("mv a b", False), ("tool-rm x", False),
+    ("tool truncate t", True), ("echo form", False), ("mv a b", True), ("tool-rm x", False),
+    ("ln -sf a b", True), ("cp -f a b", True), ("install a b", True),
+    ("cat /dev/null", True), ("echo x > /dev/sda", True), ("ls /proc/", True),
 ])
 def test_prefilter(cmd, expected):
     assert dog.prefilter(cmd) is expected

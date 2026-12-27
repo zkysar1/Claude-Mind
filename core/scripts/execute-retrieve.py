@@ -5,6 +5,9 @@ The digest had the model send three calls whose arguments all come from the goal
 primary_nodes list it chose in Step 2, none reading another's output. This runs the same
 three scripts with the same arguments, in the same order:
 
+  0. tree-read.sh --active-content "<tree-nodes>,"   (Step 3's read; only with
+     --active-content, skipped when the list is empty; the trailing comma asks for the
+     list form, one row per key, for one key too)
   1. tree-retrieval-bump.sh --keys <tree-nodes>   (Step 3; skipped when the list is empty)
   2. retrieve.sh --supplementary-only --category C --goal G --tree-nodes "<tree-nodes>"
      (Step 4). It writes retrieval-session.json and fires the Step 4a commons hook, whose
@@ -17,14 +20,19 @@ Each part runs through bash_cmd with its own timeout, and no part's failure stop
 Stdout is one JSON object:
   {"bump": <its JSON>, "bump_rc", "retrieve": <its JSON>, "retrieve_rc",
    "strategy": <its JSON>, "strategy_rc", "errors": {part: message}}
-A part whose output is not a JSON object is null, never an empty result, and has an
-`errors` entry, so an unread store never reads as "no guardrails apply". Each `errors`
+and, with --active-content only, "active": <its list>, "active_rc" (without the flag the
+output is exactly as before). A part whose output is not a JSON object (for `active`, a
+JSON list with one row per key, in order) is null, never an empty result, and has an
+`errors` entry, so an unread store never reads as "no guardrails apply" and an unread node
+never reads as "no active content". An rc 1 `active` list (some keys not read) is kept
+with its error rows, plus an `errors` entry naming those keys. Each `errors`
 entry is also printed on stderr as "execute-retrieve: <part>: <message>":
   not run (<reason>)   the script could not be started
   unknown (<reason>)   it timed out (it may have written: do not resend a bump), or it
                        exited 0 with output that is not a JSON object
   rc=N: <stderr tail>  it exited non-zero (its JSON, when it printed any, is kept)
-A skipped bump reads {"result": "skipped", "reason": "no --tree-nodes"} with bump_rc null.
+A skipped bump reads {"result": "skipped", "reason": "no --tree-nodes"} with bump_rc null,
+and so does a skipped `active` part. The `active` part never changes the exit code.
 
 Exit code: retrieve.sh's, so the call fails exactly when Step 4's retrieval did (0, 1, 7
 ...). 7 also when retrieve.sh did not finish or exited 0 with output that is not a JSON
@@ -33,6 +41,7 @@ body). 2 on bad arguments.
 
 Usage:
   execute-retrieve.sh --goal G --source world|agent --category C [--tree-nodes k1,k2]
+                      [--active-content]
   execute-retrieve.sh --selftest   (stub scripts in a temp dir; writes nothing else)
 """
 from __future__ import annotations
@@ -50,7 +59,8 @@ sys.path.insert(0, str(SCRIPT_DIR))
 
 # retrieve.sh bounds each daemon call at 240 s and retries once through autospawn;
 # tree-retrieval-bump.py bounds its tree write at 120 s.
-TIMEOUTS = {"bump": 180, "retrieve": 600, "strategy": 300}
+# tree-read.sh --active-content reads one file per key, with no daemon call.
+TIMEOUTS = {"active": 120, "bump": 180, "retrieve": 600, "strategy": 300}
 UNREADABLE_RETRIEVE_RC = 7
 
 
@@ -82,8 +92,8 @@ def _tail(text, n=300):
     return text[-n:] if text else "no stderr"
 
 
-def _part(run, name, script, args, timeouts):
-    """(parsed JSON object or None, rc or None, stderr, error message or None)."""
+def _part(run, name, script, args, timeouts, kind=dict):
+    """(parsed JSON value of type `kind` or None, rc or None, stderr, error message or None)."""
     timeout = timeouts[name]
     try:
         proc = run(script, args, timeout)
@@ -96,21 +106,44 @@ def _part(run, name, script, args, timeouts):
         val = json.loads(out)
     except ValueError:
         val = None
-    if not isinstance(val, dict):
+    if not isinstance(val, kind):
         val = None
     if rc != 0:
         return val, rc, err, f"rc={rc}: {_tail(err)}"
     if val is None:
-        return None, rc, err, "unknown (rc=0, output is not a JSON object)"
+        what = "a JSON list" if kind is list else "a JSON object"
+        return None, rc, err, f"unknown (rc=0, output is not {what})"
     return val, rc, err, None
 
 
-def retrieve_all(goal, source, category, tree_nodes, run=None, timeouts=None):
+def _active_part(run, keys, timeouts):
+    """Step 3's read: (rows or None, rc or None, error message or None)."""
+    if not keys:
+        return {"result": "skipped", "reason": "no --tree-nodes"}, None, None
+    rows, rc, _err, msg = _part(run, "active", "tree-read.sh",
+                                ["--active-content", keys + ","], timeouts, kind=list)
+    # Only rc 0 (every row read) or rc 1 (rows printed, some error rows) is an answer.
+    if rows is not None and rc not in (0, 1):
+        rows = None
+    if rows is not None and [r.get("key") if isinstance(r, dict) else None
+                             for r in rows] != keys.split(","):
+        return None, rc, "unknown (the rows do not match the keys)"
+    return rows, rc, msg
+
+
+def retrieve_all(goal, source, category, tree_nodes, run=None, timeouts=None,
+                 active_content=False):
     """(result dict, retrieve.sh's stderr, exit code)."""
     run = run or make_runner()
     timeouts = timeouts or TIMEOUTS
     keys = ",".join(parse_keys(tree_nodes))
     out: dict = {"errors": {}}
+
+    if active_content:
+        val, rc, msg = _active_part(run, keys, timeouts)
+        out["active"], out["active_rc"] = val, rc
+        if msg:
+            out["errors"]["active"] = msg
 
     if keys:
         val, rc, _err, msg = _part(run, "bump", "tree-retrieval-bump.sh", ["--keys", keys],
@@ -158,6 +191,10 @@ def selftest() -> int:
         "retrieve.sh": 'echo "[commons] verdict" >&2; echo \'{"reasoning_bank": [], '
                        '"guardrails": [{"id": "guard-1"}]}\'',
         "strategy-apply.sh": 'echo "goal unreadable" >&2; exit 1',
+        "tree-read.sh": 'echo \'[{"key": "a", "file": "a.md", "active_content": null, '
+                        '"sections_found": []}, {"key": "b", "error": "node_not_found"}]\'; '
+                        'echo "--active-content: 1 of 2 keys not read: b (node_not_found)" >&2; '
+                        'exit 1',
     }
     with tempfile.TemporaryDirectory() as tmp:
         for name, body in stubs.items():
@@ -170,6 +207,12 @@ def selftest() -> int:
         assert "[commons] verdict" in err, err
         assert out["strategy"] is None and out["strategy_rc"] == 1, out
         assert out["errors"] == {"strategy": "rc=1: goal unreadable"}, out
+        assert "active" not in out, out
+        out, _, code = retrieve_all("g-1-1", "world", "framework", "a,b", run=make_runner(tmp),
+                                    active_content=True)
+        assert code == 0 and out["active_rc"] == 1, out
+        assert [r["key"] for r in out["active"]] == ["a", "b"], out
+        assert out["errors"]["active"].startswith("rc=1: --active-content: 1 of 2"), out
         out, _, code = retrieve_all("g-1-1", "world", "framework", "", run=make_runner(tmp))
         assert out["bump"]["result"] == "skipped" and out["bump_rc"] is None and code == 0, out
         (Path(tmp) / "retrieve.sh").write_text("#!/usr/bin/env bash\necho not-json\n",
@@ -178,7 +221,7 @@ def selftest() -> int:
         assert code == UNREADABLE_RETRIEVE_RC and out["retrieve"] is None, out
         assert out["errors"]["retrieve"].startswith("unknown"), out
         assert out["bump_rc"] == 0, out
-    print("execute-retrieve selftest: OK (3 cases)")
+    print("execute-retrieve selftest: OK (4 cases)")
     return 0
 
 
@@ -192,12 +235,13 @@ def main(argv=None) -> int:
     ap.add_argument("--source", required=True, choices=["world", "agent"])
     ap.add_argument("--category", required=True)
     ap.add_argument("--tree-nodes", default="")
+    ap.add_argument("--active-content", action="store_true")
     try:
         args = ap.parse_args(argv)
     except SystemExit as exc:
         return 2 if exc.code else 0
     out, retrieve_err, code = retrieve_all(args.goal, args.source, args.category,
-                                           args.tree_nodes)
+                                           args.tree_nodes, active_content=args.active_content)
     emit(out, retrieve_err)
     return code
 

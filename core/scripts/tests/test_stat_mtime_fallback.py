@@ -89,7 +89,9 @@ BSD_FORMAT_RE = re.compile(r"""\bstat\b[^|;&]*\s-[A-Za-z]*f\s*['"]?%""")
 # hand. _paths.sh cap_log_file: GNU rejects `-f%z` at option parsing ("unknown
 # option -- %", empty stdout, measured 2026-10-29), so `|| echo 0` yields a
 # number, and the caller compares with a fail-open `[ -gt ] 2>/dev/null`.
-NOT_A_CAPTURE = {("_paths.sh", "size")}
+# validate-paths.sh _vp_disk: the number of the disk that a folder is on, only ever compared with another
+# answer of the same call. For a folder that is there GNU has answered `-c %d` by then.
+NOT_A_CAPTURE = {("_paths.sh", "size"), ("validate-paths.sh", "disk")}
 
 # `-c` fails for a matching path; in race mode `-f` prints GNU's filesystem
 # report for it and exits 1, in gone mode both fail silently. Everything else,

@@ -28,8 +28,25 @@ from wm import read_wm, read_yaml, WM_PATH  # noqa: E402
 # pure-Python dump took ~4.5 s of a hook whose PreCompact budget is 10 s; with
 # the two pure-Python reads the hook ran 12.9-13.5 s and was killed every time.
 # Every value here came from a safe load or is a plain scalar, so the safe
-# dumper represents all of it.
+# dumper represents all of it, except for what _dump says.
 _SAFE_DUMPER = getattr(yaml, "CSafeDumper", yaml.SafeDumper)
+
+
+def _dump(checkpoint):
+    """The checkpoint's text. libyaml refuses a lone surrogate (half an emoji), which the store takes
+    and keeps escaped, so the pure-Python dumper writes that one, as _yaml_load reads it (g-378-20010)."""
+    form = {"default_flow_style": False, "allow_unicode": True, "sort_keys": False}
+    try:
+        return yaml.dump(checkpoint, Dumper=_SAFE_DUMPER, **form)
+    except UnicodeEncodeError:
+        return yaml.dump(checkpoint, Dumper=yaml.SafeDumper, **form)
+
+
+def _as_list(value):
+    """A queue as a list: the store takes a sentence, a map or a number for it too."""
+    if not value:
+        return []
+    return value if isinstance(value, list) else [value]
 
 
 def _box_identity():
@@ -113,25 +130,36 @@ def main():
         _record_placement(hook_input.get("trigger", "auto"))
         return
 
+    try:
+        _save_checkpoint(hook_input)
+    except Exception:
+        # The compaction goes on without its checkpoint, so it is counted all the same.
+        _record_placement(hook_input.get("trigger", "auto"))
+        raise
+
+
+def _save_checkpoint(hook_input):
     wm = read_wm()
     slots = wm.get("slots") or {}
 
     # Read existing checkpoint if precompact fired multiple times this session.
-    # wm.read_yaml: {} when absent, libyaml when available ().
-    existing = read_yaml(CHECKPOINT_PATH)
-
-    compact_count = existing.get("compact_count", 0) + 1
+    # wm.read_yaml: {} when absent, libyaml when available (). One that cannot be read gives
+    # way to the new one, else it would end this hook at every compaction from here on ().
+    try:
+        existing = read_yaml(CHECKPOINT_PATH)
+        compact_count = existing.get("compact_count", 0) + 1
+    except Exception as exc:  # noqa: BLE001
+        log(f"the older checkpoint cannot be read, a new one takes its place ({type(exc).__name__}: {exc})")
+        existing, compact_count = {}, 1
 
     # Accumulate prior encoding items across multiple compactions
-    prior_encoding = existing.get("encoding_queue", [])
+    prior_encoding = _as_list(existing.get("encoding_queue"))
     if compact_count > 1 and prior_encoding:
-        prior_all = existing.get("prior_encoding_items", [])
-        prior_all.extend(prior_encoding)
-        prior_encoding = prior_all
+        prior_encoding = _as_list(existing.get("prior_encoding_items")) + prior_encoding
 
     # Retrieval manifest — top-level for direct access by postcompact-restore
-    active_ctx = slots.get("active_context") or {}
-    retrieval_manifest = active_ctx.get("retrieval_manifest")
+    active_ctx = slots.get("active_context")
+    retrieval_manifest = active_ctx.get("retrieval_manifest") if isinstance(active_ctx, dict) else None
 
     # Pending background agents (informational — actual data in pending-agents.yaml)
     pending_agents_file = AGENT_DIR / "session" / "pending-agents.yaml"
@@ -152,7 +180,7 @@ def main():
         "session_id": wm.get("session_id"),
         "trigger": hook_input.get("trigger", "auto"),
         # encoding_queue is TOP-LEVEL in working-memory.yaml (not inside slots)
-        "encoding_queue": wm.get("encoding_queue", []),
+        "encoding_queue": _as_list(wm.get("encoding_queue")),
         "prior_encoding_items": prior_encoding if compact_count > 1 else [],
         "last_goal_category": wm.get("last_goal_category", ""),
         # --- Full WM snapshot (captures ALL slots including dynamic ones) ---
@@ -176,14 +204,10 @@ def main():
 
     # Atomic write (tmp + rename)
     tmp = CHECKPOINT_PATH.with_suffix(".tmp")
-    tmp.write_text(
-        yaml.dump(checkpoint, Dumper=_SAFE_DUMPER, default_flow_style=False,
-                  allow_unicode=True, sort_keys=False),
-        encoding="utf-8",
-    )
+    tmp.write_text(_dump(checkpoint), encoding="utf-8")
     os.replace(str(tmp), str(CHECKPOINT_PATH))
 
-    eq_count = len(checkpoint.get("encoding_queue") or [])
+    eq_count = len(checkpoint["encoding_queue"])
     prior_count = len(prior_encoding) if compact_count > 1 else 0
     total_slots = len(slots)
     non_null_slots = sum(1 for v in slots.values() if v is not None and v != [] and v != {})

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The fixed calls that open every goal's execution (aspirations-execute 4-pre, 3.9 and 4).
+"""The fixed calls that open every goal's execution (aspirations-execute 4-pre, 3.9, 3.97, 4).
 
 Each step is advisory and fail-open, and each keeps its own output:
 
@@ -23,6 +23,20 @@ Each step is advisory and fail-open, and each keeps its own output:
      (g-115-3811, sig-48). Unconditional by design: no matcher scored above 0.12 precision
      (g-115-4446), and a skip condition is one more thing that can be wrong. Scan it; if a
      listed skill already does this goal's procedure, invoke it instead of hand-rolling.
+  6. --inbound only: inbound-signal-sweep.sh --goal G --category C --blocked-by IDS, the call
+     the skill's Phase 3.97 made, with the same arguments. Its stdout is printed whole under
+     "▸ INBOUND (rc N)". A sweep that could not run, exited non-zero or printed no readable
+     JSON says "not run/unknown (<reason>)" and Phase 3.97 runs the sweep by hand; one that
+     listed errors says "not run/unknown" too, since its count may miss what it could not
+     read. Never a clean result it cannot show. It runs after steps 1-5 and before step 7,
+     the order of the skill's separate call (after integrate, before Phase 4's Step 1). Its
+     one write, a diary line when a signal fired, is read by no step here or in 3.95-3.96.
+     Not passed on a cross-agent goal: the sweep keeps every author but MIND_AGENT and
+     writes the diary as MIND_AGENT, and Phase 3.97's call has never carried ENV_PREFIX.
+  7. --tree-summary only: load-tree-summary.sh, so the execute digest's Step 1 call goes. It
+     prints "Read <path>" (an existing, non-empty file), "in context", or "not loaded
+     (<reason>)", never silence; on not loaded Step 1 runs load-tree-summary.sh as before. Not
+     passed on a cross-agent goal: the context-reads tracker resolves through MIND_AGENT.
 
 Status in-progress and `started` ride the claim's --start (g-374-495); this writes neither.
 A cross-agent goal's ${ENV_PREFIX} goes on this one call; every step inherits it.
@@ -81,7 +95,9 @@ def unblock_line(res: dict) -> str | None:
     return None
 
 
-def open_goal(goal_id: str, source: str, world_dir, run=None) -> tuple[dict, list[str]]:
+def open_goal(goal_id: str, source: str, world_dir, run=None,
+              tree_summary: bool = False, inbound=None) -> tuple[dict, list[str]]:
+    """inbound: None (step 6 off) or (category, blocked_by), passed to the sweep verbatim."""
     run = run or _run
     say: list[str] = []
     out: dict = {"goal_id": goal_id, "errors": {}}
@@ -133,19 +149,97 @@ def open_goal(goal_id: str, source: str, world_dir, run=None) -> tuple[dict, lis
     out["forged_skills"] = {"printed": bool(so.strip())}
     if rc != 0:
         out["errors"]["forged_skills"] = se or f"rc={rc}"
+    if inbound is not None:
+        inbound_step(run, goal_id, *inbound, out=out, say=say)
+    if tree_summary:
+        tree_summary_step(run, out, say)
     return out, say
+
+
+def inbound_step(run, goal_id: str, category: str, blocked_by: str, *,
+                 out: dict, say: list[str]) -> None:
+    rc, so, se = _call(run, "inbound-signal-sweep.sh", "--goal", goal_id,
+                       "--category", category, "--blocked-by", blocked_by)
+    res = _json(so)
+    count, signals = (res or {}).get("count"), (res or {}).get("signals")
+    errs = (res or {}).get("errors")
+    reason, by_hand = None, False
+    if rc != 0:
+        reason, by_hand = f"rc {rc}: {se.splitlines()[-1][:200] if se else 'no stderr'}", True
+    elif res is None:
+        reason, by_hand = "no JSON object in its output", True
+    elif not isinstance(count, int) or not isinstance(signals, list) or count != len(signals):
+        reason, by_hand = "its JSON has no count matching its signals", True
+    elif errs:
+        first = errs[0] if isinstance(errs, list) else errs
+        reason = (f"{len(errs) if isinstance(errs, list) else 1} error(s) under errors, "
+                  f"first: {str(first)[:200]}")
+    out["inbound"] = {"status": "not_run" if by_hand else ("unknown" if reason else "read"),
+                      "rc": rc}
+    if isinstance(count, int) and not by_hand:
+        out["inbound"]["count"] = count
+    if reason:
+        out["errors"]["inbound"] = reason
+        tail = "; Phase 3.97 runs inbound-signal-sweep.sh by hand" if by_hand else ""
+        head = f"▸ INBOUND (rc {rc}): not run/unknown ({reason}){tail}"
+    else:
+        head = f"▸ INBOUND (rc {rc}): count {count}"
+    say.append(head + ("\n" + so.rstrip() if so.strip() else ""))
+
+
+def tree_summary_step(run, out: dict, say: list[str]) -> None:
+    rc, so, se = _call(run, "load-tree-summary.sh")
+    lines = [ln.strip() for ln in so.splitlines() if ln.strip()]
+    path, reason = None, None
+    if rc != 0:
+        reason = f"rc {rc}: {se.splitlines()[-1][:200] if se else 'no stderr'}"
+    elif len(lines) > 1:
+        reason = f"{len(lines)} lines of output, expected one path"
+    elif lines:
+        p = Path(lines[0])
+        try:
+            ok = p.is_file() and p.stat().st_size > 0
+        except OSError:
+            ok = False
+        if ok:
+            path = str(p)
+        else:
+            reason = "the returned path is missing or empty"
+    skip = "; Step 1: skip load-tree-summary.sh"
+    if reason:
+        out["tree_summary"] = {"status": "not_loaded", "rc": rc}
+        out["errors"]["tree_summary"] = reason
+        say.append(f"▸ tree-summary: not loaded ({reason}); Step 1 runs load-tree-summary.sh")
+    elif path:
+        out["tree_summary"] = {"status": "read", "rc": rc, "path": path}
+        say.append(f"▸ tree-summary: Read {path}{skip}")
+    else:
+        out["tree_summary"] = {"status": "in_context", "rc": rc}
+        say.append(f"▸ tree-summary: in context{skip}")
 
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--goal", required=True)
     ap.add_argument("--source", required=True, choices=["world", "agent"])
+    ap.add_argument("--tree-summary", action="store_true",
+                    help="also run load-tree-summary.sh (step 7); never on a cross-agent goal")
+    ap.add_argument("--inbound", action="store_true",
+                    help="also run inbound-signal-sweep.sh (step 6); never on a cross-agent goal")
+    ap.add_argument("--category", help="with --inbound: the sweep's --category")
+    ap.add_argument("--blocked-by", help="with --inbound: the sweep's --blocked-by")
     try:
         args = ap.parse_args(argv)
     except SystemExit as exc:
         return 2 if exc.code else 0
+    if not args.inbound and (args.category is not None or args.blocked_by is not None):
+        print("execute-open: --category and --blocked-by go with --inbound", file=sys.stderr)
+        return 2
+    kw: dict = {"tree_summary": args.tree_summary}
+    if args.inbound:   # without the flag, open_goal is called exactly as before
+        kw["inbound"] = (args.category or "", args.blocked_by or "")
     from _paths import WORLD_DIR
-    out, say = open_goal(args.goal, args.source, WORLD_DIR)
+    out, say = open_goal(args.goal, args.source, WORLD_DIR, **kw)
     for block in say:
         print(block)
     print(json.dumps(out, ensure_ascii=False))

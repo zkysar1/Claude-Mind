@@ -227,7 +227,8 @@ class _FakeBe:
     what composite_gc_restore returns, or raises when it gives an Exception."""
     env_id = ENV_ID
 
-    def __init__(self, *, apply_result=None, enum_results=None, runs=(), restore=None, state=None, ledger=None):
+    def __init__(self, *, apply_result=None, enum_results=None, runs=(), restore=None, state=None, ledger=None, lost=()):
+        self.lost = lost
         self.apply_result = apply_result
         self.enum_results = list(enum_results or [])
         self.runs = runs
@@ -253,6 +254,11 @@ class _FakeBe:
     def composite_gc_state_put(self, path, doc, obj):
         self.puts.append((doc, obj))
         self.docs[doc] = obj
+
+    def composite_missing_segments(self, path):
+        if isinstance(self.lost, Exception):
+            raise self.lost
+        return list(self.lost)
 
     def composite_gc_runs(self):
         if isinstance(self.runs, Exception):
@@ -384,6 +390,19 @@ def test_apply_with_both_licences_archives_deletes_and_records(s3, tmp_path, wri
     state = _doc(w, "state")
     assert state["last_pass_at"] == pytest.approx(later) and state["last_verdict"] == "applied"
     assert res["post"]["severity"] == "deleted" and run_id in res["post"]["body"]
+    # : the pass reports seconds per phase, the backend's five plus the runner's ledger write
+    assert set(res["phase_s"]) == {"enumerate_s", "archive_s", "receipt_s", "delete_s", "restore_s", "ledger_write_s"}
+    assert all(isinstance(v, float) and v >= 0 for v in res["phase_s"].values())
+
+
+def test_an_observe_pass_reports_no_apply_phases_even_after_an_apply_on_the_same_backend(s3, tmp_path, writer_on, gc_on):
+    w = _world(tmp_path, s3)
+    t0 = time.time()
+    runner.run_pass(w.be, w.p, now=t0)
+    runner.run_pass(w.be, w.p, apply=True, now=t0 + GRACE + 10)
+    assert w.be.gc_last_timings  # the control: the apply left a reading on the backend
+    res = runner.run_pass(w.be, w.p, force=True, now=t0 + GRACE + 20)
+    assert res["mode"] == "observe" and set(res["phase_s"]) <= {"ledger_write_s"}
 
 
 # ---- 4. cadence and lease ---------------------------------------------------------------------------
@@ -671,6 +690,49 @@ def test_a_late_restore_puts_back_an_object_a_late_head_names_and_needs_no_flag(
     assert clean["verdict"] == "observed" and clean["anomalies"] == [] and clean["late_restored"] == {}
 
 
+@pytest.mark.parametrize("inside", [False, True], ids=["change-elsewhere", "change-in-the-lost-segment"])
+def test_a_write_over_a_head_that_names_a_lost_segment_hides_nothing_and_loses_nothing(s3, tmp_path, monkeypatch, writer_on,
+                                                                                       gc_on, inside):
+    """: a writer that reads the head it replaces no longer offers every segment, so it does not notice one the store
+    lost. It must still name it: the reader stops, the pass reports it, and what comes back is what the newest head names."""
+    monkeypatch.setattr(comp, "MIN_RAW_BYTES", 1)
+    w = _world(tmp_path / "seed", s3)
+    t0 = time.time()
+    runner.run_pass(w.be, w.p, now=t0)
+    run_id = runner.run_pass(w.be, w.p, apply=True, now=t0 + GRACE + 10)["run_id"]
+    late = comp.plan_write(w.head2, w.raw1)
+    etag = w.s3.put_object(Bucket=BUCKET, Key=w.key, Body=late.head, Metadata={codec.META_PLAIN_MD5: hashlib.md5(w.raw1).hexdigest()})["ETag"]
+    assert not _present(w, w.orphan)  # the control: the newest head names a segment the store has lost
+
+    tap = _Tap(s3)
+    cold, mine, _key = _setup(tmp_path / "writer", tap)  # holds the newest file and its fence, and no head
+    mine.parent.mkdir(parents=True, exist_ok=True)
+    mine.write_bytes(w.raw1)
+    cold._etags[w.key] = etag
+    new = _state((2, 101) if inside else (3, 50))
+    cold.write_bytes(mine, new)
+    assert len([c for c in tap.calls if c[0] == "put_object" and "/%s/" % comp.SEGMENT_DIR in c[1]]) == 1  # not every segment
+    head = s3.get_object(Bucket=BUCKET, Key=w.key)["Body"].read()
+    assert comp.head_object_names(head) == _names(new) and (w.orphan in _names(new)) is not inside
+
+    def fresh(name):
+        be, p, _k = _setup(tmp_path / name, s3)
+        return be.read_authoritative_bytes(p)
+
+    after = t0 + GRACE + 10 + runner.INTERVAL_S + 1
+    if inside:  # the change replaced the lost segment by a whole new one: nothing is missing, and the old one stays away
+        assert fresh("before") == new
+        res = runner.run_pass(w.be, w.p, now=after)
+        assert res["late_restored"] == {} and res["anomalies"] == [] and not _present(w, w.orphan)
+    else:
+        with pytest.raises(comp.IntegrityError):
+            fresh("before")
+        res = runner.run_pass(w.be, w.p, now=after)
+        assert res["verdict"].startswith("refused: head-names-unlisted-segments") and res["post"]["severity"] == "anomaly"
+        assert res["late_restored"] == {run_id: [w.orphan]}
+    assert fresh("after") == new  # the newest list, with this write's own change
+
+
 def test_the_late_restore_visits_runs_by_age_and_only_real_run_ids(writer_on):
     ids = {"inside": comp.gc_run_id(NOW_I - HORIZON + 1, []), "boundary": comp.gc_run_id(NOW_I - HORIZON, []),
            "fresh": comp.gc_run_id(NOW_I - 10, []), "future": comp.gc_run_id(NOW_I + 100, []),
@@ -724,6 +786,54 @@ def test_a_late_restore_whose_archive_copy_is_gone_is_reported_not_skipped_as_no
     failed = [a for a in res["anomalies"] if "late-restore-failed" in a and run_id in a]
     assert failed and "archive copy" in failed[0] and w.orphan in failed[0]  # reported, with the object it cannot restore
     assert res["post"]["severity"] == "anomaly" and run_id in res["post"]["body"]
+
+
+def _listings(tap, mark=0):
+    return [c for c in tap.calls[mark:] if c[0] == "list_objects_v2" and "/%s/" % comp.SEGMENT_DIR in c[1]]
+
+
+def test_a_lost_segment_is_found_and_put_back_without_listing_the_segment_directory(s3, tmp_path, writer_on, gc_on):
+    w = _world(tmp_path, s3)
+    t0 = time.time()
+    runner.run_pass(w.be, w.p, now=t0)
+    assert _listings(w.tap)  # the control: a pass over a whole store does list it
+    t1 = t0 + GRACE + 10
+    run_id = runner.run_pass(w.be, w.p, apply=True, now=t1)["run_id"]
+    _publish(w.s3, w.key, w.raw1, old_head=w.head1)  # a late head that names the deleted object
+    assert w.be.composite_missing_segments(w.p) == [w.orphan]
+    ledger, mark = _raw(w, "ledger"), len(w.tap.calls)
+    res = runner.run_pass(w.be, w.p, apply=True, now=t1 + runner.INTERVAL_S + 1)
+    assert res["late_restored"] == {run_id: [w.orphan]} and w.be.composite_missing_segments(w.p) == []
+    assert not _listings(w.tap, mark) and _raw(w, "ledger") == ledger
+    assert w.orphan in res["post"]["body"] and "still lost" not in res["post"]["body"] and res["post"]["severity"] == "anomaly"
+    assert w.be.read_authoritative_bytes(w.p) == w.raw1
+
+
+def test_a_lost_segment_no_archive_holds_is_named_as_still_lost(s3, tmp_path, writer_on):
+    w = _world(tmp_path, s3)
+    name = sorted(w.names2)[0]
+    w.s3.delete_object(Bucket=BUCKET, Key=comp.segment_s3_key(w.key, name))
+    res = runner.run_pass(w.be, w.p, now=time.time())
+    assert res["verdict"] == "refused: head-names-unlisted-segments: 1" and res["prune"]["verdict"] == "not-run"
+    told = [a for a in res["anomalies"] if a.startswith("still lost after the restore")]
+    assert name in told[0] and REL in told[0] and "head written by" in told[0] and told[0] in res["post"]["body"]
+    assert hashlib.md5(comp.plan_write(None, w.raw2).segments[name]).hexdigest() in name  # the way the alarm names gives the bytes
+    assert _doc(w, "state")["last_verdict"] == res["verdict"]
+
+
+def test_a_segment_is_not_lost_when_the_head_has_moved_on_from_it(s3, tmp_path, writer_on):
+    w = _world(tmp_path, s3)
+    gone = next(iter(w.names2 - _names(w.raw1)))
+    seg = comp.segment_s3_key(w.key, gone)
+    w.s3.delete_object(Bucket=BUCKET, Key=seg)
+    w.tap.rule("head_object", lambda kw: kw["Key"] == seg, lambda kw: _publish(w.s3, w.key, w.raw1), when="finally")
+    assert w.be.composite_missing_segments(w.p) == []
+
+
+def test_a_check_that_fails_is_reported_and_the_pass_goes_on(writer_on):
+    be = _FakeBe(enum_results=[_enum()], lost=_client_error("SlowDown", "HeadObject"))
+    res = runner.run_pass(be, PATH, now=NOW_I)
+    assert res["verdict"] == "observed" and any(a.startswith("lost-segment-check-failed") for a in res["anomalies"])
 
 
 def test_an_archive_that_cannot_be_listed_is_an_anomaly_not_a_stop(writer_on):

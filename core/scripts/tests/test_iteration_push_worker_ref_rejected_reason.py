@@ -15,6 +15,7 @@ Hermetic: a bare-repo "origin" and clones in tmp_path; nothing touches the live 
 """
 
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -159,3 +160,31 @@ def test_an_unreachable_origin_shows_git_reason_and_no_carrier_lines(clean_clone
     assert reason and "(nothing)" not in reason[0], f"git's reason is missing.\n{err}"
     assert "Do not force over it" not in err and "FETCH_HEAD" not in err, (
         f"carrier lines printed for a failure that is not a rejection.\n{err}")
+
+
+@pytest.mark.parametrize("what", ["carrier", "main"])
+def test_a_refusal_by_the_pre_push_hook_is_shown_whole(clean_clone, what):
+    """: git's last line says only 'failed to push some refs'; the hook's text above it says what to do."""
+    work = clean_clone["work"]
+    hook = work / ".git" / "hooks" / "pre-push"
+    hook.parent.mkdir(parents=True, exist_ok=True)
+    hook.write_text("#!/bin/sh\necho '[wip-commit-gate] REFUSED for this push' >&2\n"
+                    "echo '    git revert --no-edit abcdef1234' >&2\nexit 1\n", encoding="utf-8")
+    hook.chmod(0o755)
+    _git(work, "config", "core.hooksPath", str(hook.parent))
+    _commit_file(work, "mine.txt", "this Body's unit\n", "this Body's unit")
+
+    res = _run_push(work) if what == "carrier" else subprocess.run(
+        [BASH, SCRIPT.as_posix(), "--repo", str(work), "--min-commits", "1", "--fetch-interval-min", "0"],
+        capture_output=True, text=True, env=_env())
+
+    for text in (res.stderr, _persisted_log(work)):
+        assert "[wip-commit-gate] REFUSED for this push" in text and "git revert --no-edit abcdef1234" in text, text
+
+
+def test_every_push_failure_that_logs_only_gits_last_line_shows_the_hooks_text_too():
+    lines = SCRIPT.read_text(encoding="utf-8").splitlines()
+    sites = [(i, m.group(1)) for i, line in enumerate(lines)
+             for m in [re.search(r"""push(?:-race recovery)? FAILED .*printf '%s' "\$(\w+)" \| tail -n 1""", line)] if m]
+    assert len(sites) >= 4, sites  # the probe finds them at all
+    assert [i + 1 for i, var in sites if lines[i + 1].strip() != f'_ip_log_hook_refusal "${var}"'] == []

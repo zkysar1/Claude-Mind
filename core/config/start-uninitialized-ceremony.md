@@ -335,15 +335,16 @@ B7. Write `agents/<agent>/local-paths.conf`:
    ```bash
    # Paths to external world and meta directories
    # Written by /start — edit manually to change locations
-   WORLD_PATH={validated_world_path}
-   META_PATH={validated_meta_path}
+   WORLD_PATH="{validated_world_path}"
+   META_PATH="{validated_meta_path}"
    ```
    IMPORTANT: Use forward slashes on all platforms (e.g., `C:/Users/Shared/world`,
    not `C:\Users\Shared\world`). Backslashes are interpreted as escape sequences
-   when bash sources the file. Python handles both slash styles.
+   when bash sources the file. Python handles both slash styles. Keep the quotes: without
+   them bash reads nothing from a path that has a space in it.
 
    **One of the two under `.mind-data/`, the other one elsewhere**: write the other
-   one into `.mind-data/.env.local` as well (`WORLD_PATH=...` or `META_PATH=...`).
+   one into `.mind-data/.env.local` as well (`WORLD_PATH="..."` or `META_PATH="..."`).
    As soon as `.mind-data/` exists, a path that only this conf names is ignored.
 
 B8. Confirm paths:
@@ -434,7 +435,8 @@ These are NOT the same thing. The Program is the world's purpose. Self is the ag
 **C0. Initialize infrastructure** (all modes):
 `bash core/scripts/init-mind.sh`
 (Stops with `NOT IN USE` when the agents that are already there would no longer find their
-memory. Show the user these lines, correct the two folders as they say, and run it again.)
+memory, and with `MEMORY OUT OF SIGHT?` when the project was moved away from under its own.
+Show the user these lines, correct the two folders as they say, and run it again.)
 
 **C0.1. Ensure daemon is running** (all modes, fail-open):
 `bash core/scripts/mind-api-start.sh || echo "[start] daemon-start failed (non-fatal)" >&2`

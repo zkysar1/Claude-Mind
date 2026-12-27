@@ -248,3 +248,71 @@ def test_postflight_refuses_branch_delete_without_merged_verdict(pair):
         capture_output=True,
     ).returncode
     assert rc == 0, "branch must survive a refused delete"
+
+
+def _postflight(clone, upstream, tag=""):
+    """rc on a clone that is level with its upstream, so that only the tag can decide it."""
+    class A:
+        target = str(clone)
+        branch = ""
+        pr = ""
+        plant_clone = ""
+        also_confirm = []
+        apply = False
+
+    A.tag, A.upstream = tag, upstream
+    return pgs.cmd_postflight(A())
+
+
+def _level(clone, upstream):
+    _git(clone, "fetch", "-q", "origin")
+    _git(clone, "merge", "-q", "--ff-only", upstream)
+
+
+def _release(up, version):
+    init = up / "mind_api" / "src" / "__init__.py"
+    init.parent.mkdir(parents=True)
+    init.write_text(f'"""d"""\n__version__ = "{version}"\n')
+    _git(up, "add", "-A")
+    _git(up, "commit", "-qm", f"release {version}")
+
+
+def test_postflight_a_missing_tag_is_action_needed(pair):
+    """v2.12.143 was merged and never tagged; postflight printed MISSING and ended with 0."""
+    _, clone, up = pair
+    _level(clone, up)
+    r, rc = _postflight(clone, up, tag="v9.9.9")
+    assert r["mechanical"]["final_confirm"][str(clone)]["verdict"] == "SYNCED"
+    assert (r["mechanical"]["tag"]["verdict"], rc) == ("MISSING", 2)
+
+
+def test_postflight_without_a_tag_argument_reads_the_version_of_the_merged_tree(pair):
+    upstream_repo, clone, up = pair
+    _release(upstream_repo, "9.9.9")
+    _level(clone, up)
+    r, rc = _postflight(clone, up)
+    assert (r["mechanical"]["tag"]["tag"], r["mechanical"]["tag"]["verdict"], rc) == ("v9.9.9", "MISSING", 2)
+
+
+def test_postflight_a_tag_that_is_there_is_clean(pair):
+    upstream_repo, clone, up = pair
+    _release(upstream_repo, "9.9.9")
+    _git(upstream_repo, "tag", "-a", "v9.9.9", "-m", "r")
+    _level(clone, up)
+    r, rc = _postflight(clone, up)
+    assert (r["mechanical"]["tag"]["verdict"], rc) == ("OK", 0), r
+
+
+def test_postflight_a_tree_without_a_version_is_not_checked(pair):
+    _, clone, up = pair
+    _level(clone, up)
+    r, rc = _postflight(clone, up)
+    assert (r["mechanical"]["tag"]["verdict"], rc) == ("NOT_CHECKED", 0), r
+
+
+def test_postflight_an_unreadable_remote_is_not_a_missing_tag(pair):
+    _, clone, up = pair
+    _level(clone, up)
+    _git(clone, "remote", "set-url", "origin", str(clone.parent / "nowhere"))
+    r, rc = _postflight(clone, up, tag="v9.9.9")
+    assert (r["mechanical"]["tag"]["verdict"], rc) == ("UNREADABLE", 3), r

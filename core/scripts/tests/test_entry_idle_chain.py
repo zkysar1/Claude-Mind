@@ -217,3 +217,117 @@ def test_battery_footer_names_the_chain_before_the_calls_it_runs():
         chain.VERIFY_WAKE[1] + " verify-wake", "identity restore"]
     positions = [footer.index(item) for item in order]
     assert positions == sorted(positions), footer
+
+
+# --digests (LLM-reduction item 526): the loader the outcome leads to runs before the outcome line.
+LOADER_STUB = '''#!/usr/bin/env bash
+echo "{name} $*" >> "$STUB_LOG"
+if [ -n "${{STUB_SLEEP_LOADER:-}}" ]; then sleep "$STUB_SLEEP_LOADER"; fi
+if [ -n "${{STUB_ERR_LOADER:-}}" ]; then printf '%s\\n' "$STUB_ERR_LOADER" >&2; fi
+if [ -n "${{STUB_OUT_LOADER:-}}" ]; then printf '%s\\n' "$STUB_OUT_LOADER"; fi
+exit "${{STUB_RC_LOADER:-0}}"
+'''
+REC, LOOP = chain.RECOVERY_LOADER, chain.LOOP_LOADER
+
+
+@pytest.fixture
+def dstubs(stubs):
+    for name in (REC, LOOP):
+        (stubs / name).write_text(LOADER_STUB.format(name=name), encoding="utf-8")
+    digest = stubs.parent / "digest.md"
+    digest.write_text("# digest\n", encoding="utf-8")
+    return stubs, digest
+
+
+@pytest.mark.parametrize("env,code,outcome", [
+    ({"STUB_OUT_QG": '{"outcome": "noop"}'}, 0, "CLEAN verify-wake rc=0"),
+    ({"STUB_OUT_QG": '{"outcome": "miss"}', "STUB_RC_QG": 2}, 20, "DRIFT verify-wake rc=2"),
+    ({"STUB_OUT_QG": '{"outcome": "error"}', "STUB_RC_QG": 1}, 21, "VERIFY-WAKE-ERROR rc=1"),
+])
+def test_digests_runs_the_loop_loader_after_verify_wake_and_before_the_outcome(dstubs, env, code, outcome):
+    stubs, digest = dstubs
+    proc, calls = _run(stubs, "--digests", STUB_OUT_LOADER=digest, **env)
+    assert [c.strip() for c in calls] == ALL + [LOOP]
+    assert proc.returncode == code
+    assert proc.stdout.splitlines()[-2:] == [f"digest: Read {digest}", f"entry-idle: {outcome}"]
+
+
+def test_digests_runs_the_recovery_loader_on_idle_tick(dstubs):
+    stubs, digest = dstubs
+    directive = "=== IDLE TICK ===\nCHECKPOINT_SLEEP=1"
+    proc, calls = _run(stubs, "--digests", STUB_OUT_IDLE=directive, STUB_OUT_LOADER=digest)
+    assert [c.strip() for c in calls] == ALL[:4] + [REC]
+    assert proc.returncode == chain.EXIT_IDLE_TICK
+    assert proc.stdout == f"{directive}\ndigest: Read {digest}\nentry-idle: IDLE-TICK\n"
+
+
+def test_digests_runs_no_loader_on_hit_or_held(dstubs):
+    stubs, _ = dstubs
+    proc, calls = _run(stubs, "--digests", STUB_OUT_QCC="=== QUIESCENCE CACHE HIT ===")
+    assert proc.returncode == chain.EXIT_HIT and len(calls) == 1 and "digest:" not in proc.stdout
+    proc, calls = _run(stubs, "--digests", "--hold-verify-wake")
+    assert proc.returncode == chain.EXIT_HELD and calls[-1].strip() == "idle-tick.sh"
+    assert proc.stdout == "entry-idle: HELD verify-wake\n"
+
+
+def test_digests_in_context_only_when_the_loader_ran_clean_and_printed_nothing(dstubs):
+    stubs, _ = dstubs
+    proc, _ = _run(stubs, "--digests")
+    assert proc.returncode == 0
+    assert proc.stdout.splitlines()[-2:] == ["digest: in context", "entry-idle: CLEAN verify-wake rc=0"]
+
+
+@pytest.mark.parametrize("env,why", [
+    ({"STUB_RC_LOADER": 1, "STUB_ERR_LOADER": "tracker unreadable"}, f"{LOOP} rc 1: tracker unreadable"),
+    ({"STUB_RC_LOADER": 3}, f"{LOOP} rc 3: no stderr"),
+    ({"STUB_OUT_LOADER": "/a.md\n/b.md"}, f"{LOOP} printed 2 lines, expected one path"),
+    ({"STUB_OUT_LOADER": "/no/such/digest.md"}, f"{LOOP} returned a missing or empty path"),
+])
+def test_a_failed_loader_is_not_checked_and_keeps_the_outcome_and_exit_code(dstubs, env, why):
+    stubs, _ = dstubs
+    proc, _ = _run(stubs, "--digests", **env)
+    assert proc.returncode == chain.EXIT_CLEAN
+    assert proc.stdout.splitlines()[-2:] == [f"digest: not checked ({why})",
+                                             "entry-idle: CLEAN verify-wake rc=0"]
+
+
+def test_a_missing_or_slow_loader_is_not_checked(dstubs, monkeypatch, capsys):
+    stubs, _ = dstubs
+    (stubs / LOOP).unlink()
+    proc, _ = _run(stubs, "--digests")
+    assert proc.returncode == chain.EXIT_CLEAN
+    assert proc.stdout.splitlines()[-2].startswith(f"digest: not checked ({LOOP} rc ")
+    monkeypatch.setattr(chain, "LOADER_TIMEOUT", 1)
+    monkeypatch.setenv("STUB_LOG", str(stubs.parent / "slow.log"))
+    monkeypatch.setenv("STUB_SLEEP_LOADER", "5")
+    chain._digest(stubs, REC)
+    assert capsys.readouterr().out == f"digest: not checked ({REC} timed out after 1s)\n"
+
+    def boom(*a, **k):
+        raise OSError("no bash")
+    monkeypatch.setattr(chain.subprocess, "run", boom)
+    chain._digest(stubs, REC)
+    assert capsys.readouterr().out == f"digest: not checked (could not start {REC}: no bash)\n"
+
+
+def test_without_digests_the_output_is_unchanged_and_no_loader_runs(dstubs):
+    stubs, digest = dstubs
+    proc, calls = _run(stubs, STUB_OUT_QG='{"outcome": "noop"}', STUB_OUT_LOADER=digest)
+    assert [c.strip() for c in calls] == ALL
+    assert proc.stdout == '{"outcome": "noop"}\nentry-idle: CLEAN verify-wake rc=0\n'
+
+
+def test_the_loaders_are_the_real_check_file_loaders():
+    for name, digest in ((REC, "blocked-sleep-recovery-digest.md"), (LOOP, "aspirations-loop-digest.md")):
+        text = (CORE_SCRIPTS / name).read_text(encoding="utf-8")
+        assert "context-reads.py\" check-file" in text and digest in text, name
+
+
+def test_skill_passes_digests_and_keeps_both_loaders_as_fallbacks():
+    block = _entry_block()
+    assert "entry-idle-chain.sh --digests" in block
+    tick = block[block.index("IDLE-TICK:"):block.index("HELD:")]
+    assert "`digest:` path" in tick and "Bash: core/scripts/load-blocked-sleep-recovery.sh" in tick
+    text = (REPO / ".claude" / "skills" / "aspirations" / "SKILL.md").read_text(encoding="utf-8")
+    body = text[text.index("# ═══ SINGLE ITERATION"):text.index("# ═══ END SINGLE ITERATION")]
+    assert "Phase -0.5e's `digest:` path" in body and "Bash: load-loop-digest.sh" in body

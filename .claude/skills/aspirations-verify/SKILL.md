@@ -83,12 +83,13 @@ with its remedy:
 ```
 Bash: bash core/scripts/verify-preflight.sh --goal <goal-id> --source <source> \
         [--artifact <Q1 file>]... [--source-file <cited source>] \
-        [--claim "<Q1 file-state claim>" --evidence "<in-turn Read/ls output>"] \
+        [--claim "<Q1 file claim>" --evidence "$(grep -HF -e '<words>' <file>)"] \
         [--summary-file <closure note, when the record has none>] [--status skipped|blocked]
 ```
 
 rc 0 = nothing failed, 3 = a FAIL, 4 = a check could not run (not a pass).
-Never pipe it (guard-1150). Fix EVERY finding, re-run once. SKIPPED
+Never pipe it (guard-1150). Give it your Bash tool's longest timeout: its
+model calls may take 8 minutes. Fix EVERY finding, re-run once. SKIPPED
 means it did not apply: not evidence. With an `--artifact`, run
 `retrieve.sh` first, whatever `checks` holds: Q4 SKIPS on an empty manifest
 (g-115-10759). Why: `core/scripts/verify-preflight.py`.
@@ -216,11 +217,11 @@ this goal succeeded?" Must reference a checkable artifact.
   File-State Claims): if the Q1 artifact claim references a specific file
   (e.g., "handoff.yaml reflects session N", "config.yaml contains Y"), the
   claim must be backed by an in-turn Read/ls/stat of that file — not narrated
-  from prior-session memory. Pass it to the pre-flight as `--claim`, with the
-  in-turn Read/ls outputs as `--evidence`; its `positive-state` line is
-  `positive-state-gate.py`'s verdict. FAIL = claim unverified → `all_passed = false`,
-  status → pending; the pre-flight appends the `verification_gap` to sensory_buffer.
-  Re-read the file before re-verifying. Known false positive → re-run with
+  from prior-session memory. Pass it to the pre-flight as `--claim`, with in-turn
+  output that names the file (`ls -l`, `grep -H`) as `--evidence`; its
+  `positive-state` line is `positive-state-gate.py`'s verdict. FAIL = claim
+  unverified → `all_passed = false`, status → pending, and a `verification_gap` in
+  sensory_buffer; its fix prints what passes. Known false positive → re-run with
   `--override-positive-state "<justification>"`.
 
 **Q1.5 GENERATED CHECKLIST** (TICKing All the Boxes, 2410.03608 — BRD Gap 15;
@@ -373,9 +374,7 @@ Bash: bash core/scripts/dependent-unblock.sh --source {source} --goal <completed
 The wrapper stamps `unblocked_by = <completed-goal-id>` and
 `unblocked_summary = ${output_summary}` on each dependent goal so consumers
 (downstream agents, audit tooling, postcompact-restore) can see which
-predecessor produced the injected text. Replaces the prior LLM-orchestrated
-loop that was silently drifting (early sessions skipped the description
-prepend; the rb-428 family hoists each such loop into a single bash unit).
+predecessor produced the injected text.
 
 ### On Fail
 

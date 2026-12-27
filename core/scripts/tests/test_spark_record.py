@@ -340,3 +340,83 @@ def test_an_increment_that_hangs_costs_the_counters_not_the_row(monkeypatch, tmp
     monkeypatch.setattr(m, "TIMEOUT", 1)
     r = m.record("g-1-01", ["sq-1"], ["sq-1"], answers=False, log="tied two ideas")
     assert r["increment"].startswith("failed") and r["log"] == "ok" and sink.is_file()
+
+
+# ── --asked active (item 521): the script reads the active set itself ─────────
+ACTIVE_ROWS = [{"id": "sq-001", "category": "a", "text": "x"},
+               {"id": "sq-002", "category": "b", "text": "y"},
+               {"id": "sq-050", "category": "a", "text": "z"}]
+
+
+class ActiveFake(LogFake):
+    """LogFake whose spark-questions-read.sh answers `read` = (rc, stdout, stderr)."""
+
+    def __init__(self, read=(0, json.dumps(ACTIVE_ROWS), ""), **kw):
+        super().__init__(**kw)
+        self.read = read
+
+    def __call__(self, script, *args, stdin=None):
+        if script == "spark-questions-read.sh":
+            self.calls.append((script, args))
+            return self.read
+        return super().__call__(script, *args, stdin=stdin)
+
+
+def test_asked_active_counts_every_active_id_in_order(monkeypatch, capsys):
+    f = ActiveFake()
+    monkeypatch.setattr(m, "_run", f)
+    assert m.main(["--goal", "g-1-01", "--asked", "active", "--fired", "sq-002",
+                   "--floor", "2026-12-19T10:00:00"]) == 0
+    out = capsys.readouterr().out.splitlines()
+    assert out[0] == "spark: asked=3 (active) fired=1 increment=ok answers=kept exp-g-1-01"
+    assert f.calls[0] == ("spark-questions-read.sh", ("--active", "--brief"))
+    assert f.calls[1] == ("spark-questions-increment.sh",
+                          ("sq-001", "times_asked", "sq-002", "times_asked", "sq-050", "times_asked",
+                           "sq-002", "sparks_generated"))
+    res = json.loads(out[1])
+    assert res["asked"] == ["sq-001", "sq-002", "sq-050"] and res["asked_from"] == "active"
+    assert f.calls[-1][1][2] == '{"asked": ["sq-001", "sq-002", "sq-050"], "fired": ["sq-002"]}'
+
+
+def test_an_explicit_list_reads_no_active_set(monkeypatch, capsys):
+    f = ActiveFake()
+    monkeypatch.setattr(m, "_run", f)
+    assert m.main(["--goal", "g-1-01", "--asked", "sq-001", "--no-answers"]) == 0
+    assert "spark-questions-read.sh" not in [s for s, _ in f.calls]
+    assert capsys.readouterr().out.splitlines()[0] == "spark: asked=1 fired=0 increment=ok answers=skipped"
+
+
+def test_an_unresolved_active_set_writes_nothing_and_never_says_zero(monkeypatch, capsys):
+    cases = [((1, "", "spark-questions-read.sh: store_unreadable\n"),
+              "active read failed (rc=1): spark-questions-read.sh: store_unreadable"),
+             ((3, "", ""), "active read failed (rc=3)"),
+             ((0, "Error: x", ""), "active read is not a JSON list"),
+             ((0, "[]", ""), "active read named no question"),
+             ((0, '[{"category": "a"}]', ""), "active read named no question")]
+    for read, why in cases:
+        f = ActiveFake(read=read)
+        monkeypatch.setattr(m, "_run", f)
+        assert m.main(["--goal", "g-1-01", "--asked", "active", "--fired", "sq-001",
+                       "--log", "a thing"]) == 0
+        out = capsys.readouterr().out.splitlines()
+        assert out[0] == (f"spark: asked=unresolved ({why}) fired=1 increment=skipped "
+                          "answers=skipped log=skipped")
+        assert "asked=0" not in out[0]
+        assert [s for s, _ in f.calls] == ["spark-questions-read.sh"] and f.rows == []
+        assert json.loads(out[1])["asked"] == "unresolved"
+
+
+def test_unresolved_without_log_names_no_log():
+    r = m.unresolved("g-1-01", [], "active read failed (rc=1)", None)
+    assert "log" not in r
+    assert m.line(r) == ("spark: asked=unresolved (active read failed (rc=1)) fired=0 "
+                         "increment=skipped answers=skipped")
+
+
+def test_full_spark_passes_active_and_the_routine_path_keeps_its_list():
+    text = SKILL.read_text(encoding="utf-8")
+    assert text.count("--asked <every id asked>") == 1   # the routine path's subset only
+    assert "spark-record.sh --goal {goal.id} --asked active --fired <ids that sparked>" in text
+    assert "`asked=unresolved`: re-run, ids typed" in text
+    routine = text[text.index('IF outcome_class == "routine_spark":'):text.index("RETURN  # Skip full spark")]
+    assert "--asked <every id asked> --fired <ids that sparked> --no-answers" in routine

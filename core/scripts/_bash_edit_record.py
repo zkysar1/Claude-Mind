@@ -62,7 +62,8 @@ def _changed_files(proot, since, until, skip_dir):
     named, and a junction like a link; a directory that cannot be read is passed over. The time is the one in the directory entry,
     which Windows hands over with the listing: a stat of every file was nine tenths of the walk there (4,702 files: 0.71 s against
     0.08 s, 2026-12-17). An entry can be old only while some process still holds the file open for writing. What that hides is a change
-    without a row, and those are listed at commit and never staged.
+    without a row. Only a session-scoped commit lists such a change instead of staging it: the per-goal close passes no session scope and
+    its partner filter needs the row, so it can stage another agent's unfinished write.
     """
     stack = [(os.path.join(proot, root), root) for root in (".claude", "core")]
     while stack:

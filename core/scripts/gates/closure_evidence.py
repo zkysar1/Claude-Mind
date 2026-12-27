@@ -348,13 +348,13 @@ def parse_rows(note: str) -> Dict[str, list]:
             rest = m.group(2).lstrip("*_ \t:\u2014\u2013-")
             sm = STATUS_RE.match(rest)
             if not sm:
-                malformed.append({"n": int(m.group(1)), "header": line.strip()[:160],
+                malformed.append({"n": int(m.group(1)), "header": line.strip()[:160], "span": [i],
                                   "released": i in released})
                 order.append(malformed[-1])
                 cur = None
                 continue
             status = "MET" if sm.group(1).upper() == "MET" else "NOT MET"
-            cur = {"n": int(m.group(1)), "status": status,
+            cur = {"n": int(m.group(1)), "status": status, "span": [i],
                    "corrected": bool(CORRECTED_RE.search(line[:m.start(2)])),
                    "header": line.strip(), "text": rest[sm.end():], "released": i in released}
             rows.append(cur)
@@ -363,6 +363,7 @@ def parse_rows(note: str) -> Dict[str, list]:
             cur = None
         elif cur is not None:
             cur["text"] += "\n" + line
+            cur["span"].append(i)
     restated = {e["n"] for e in order if not e["released"]}
     history = {id(e) for e in order if e["released"] and e["n"] in restated}
     last = {e["n"]: e for e in order if id(e) not in history}
@@ -418,27 +419,10 @@ def _open_claim_re(goal_id: str) -> "re.Pattern[str]":
 
 
 def _drop_superseded(note: str) -> str:
-    """The note without the rows a later corrected row supersedes, found by the
-    walk parse_rows makes, so the two readers agree on which rows stand."""
-    lines = _row_lines(note)
-    entries: List[dict] = []
-    cur: Optional[dict] = None
-    for i, line in enumerate(lines):
-        m = ROW_RE.match(line)
-        if m:
-            rest = m.group(2).lstrip("*_ \t:\u2014\u2013-")
-            entry = {"n": int(m.group(1)), "idx": [i],
-                     "corrected": bool(CORRECTED_RE.search(line[:m.start(2)]))}
-            entries.append(entry)
-            cur = entry if STATUS_RE.match(rest) else None
-        elif _ends_row(line):
-            cur = None
-        elif cur is not None:
-            cur["idx"].append(i)
-    last = {e["n"]: e for e in entries}
-    drop = {i for e in entries if last[e["n"]] is not e and last[e["n"]]["corrected"]
-            for i in e["idx"]}
-    return "\n".join(line for i, line in enumerate(lines) if i not in drop)
+    """The note without the rows that parse_rows calls superseded, so its readers agree on
+    which rows stand."""
+    gone = {i for e in parse_rows(note)["superseded"] for i in e["span"]}
+    return "\n".join(line for i, line in enumerate(_row_lines(note)) if i not in gone)
 
 
 #: The marker iteration-close's released path (_verify_released, ) puts on
@@ -517,6 +501,34 @@ def _drop_release_blocks(note: str) -> str:
             buf = []
     out.extend(buf)
     return "\n".join(out)
+
+
+def standing_note(note: str) -> Tuple[str, str]:
+    """(the note as it stands, its history), for a reader that judges what a close claims now
+    (g-378-19768). Measured on the 123 zakcode closes the re-read hold covered 2026-12-20..22:
+    24 notes still carried a replaced row or an earlier pass's release summary, the reader
+    doubted that text too, and 15 of those 24 closers had to answer a doubt with a quote,
+    against 28 of the other 99.
+
+    A row that a corrected row or a closing summary replaces is dropped, since its replacement says
+    it again. A released pass's block is history when every row that stands comes after it, or when a closing
+    summary was written over it (_released_history_lines) and no standing row is inside it. A release
+    later than a standing row is the newer word, and stays. A note with neither comes back as it was."""
+    now = _drop_superseded(note) if parse_rows(note)["superseded"] else (note or "")
+    lines, stand = _row_lines(now), [r["span"][0] for r in parse_rows(now)["rows"]]
+    over = _released_history_lines(lines)
+    out: List[str] = []
+    history: List[str] = []
+    start = 0
+    for i, line in enumerate(lines):
+        if line.startswith("[appended:") and line.rstrip().endswith("]"):
+            old = line.startswith(RELEASE_SENTINEL) and (
+                all(n > i for n in stand) or (i in over and not any(start <= n <= i for n in stand)))
+            (history if old else out).extend(lines[start:i + 1])
+            start = i + 1
+    if not history:
+        return now, ""
+    return "\n".join(out + lines[start:]), "\n".join(history)
 
 
 def open_claims(note: str, goal_id: str) -> List[dict]:

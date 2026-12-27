@@ -12,6 +12,15 @@
 # `prior: UNLOCATED (N=k)`, never an empty block. Line 1 is always the bare N; without
 # --prior the output is only that line (the Phase 5.6 write-time re-run uses it).
 #
+# --rules (only with --prior; item 494): after the prior point, print `rules:` and the
+# headers and rule starts (`^(##|[0-9]+\. \*)`, grep -n) of the parent node
+# directive-lane-compliance.md and its folder's *rules-*.md, the read Phase 2.0(b) made by
+# hand. They come from the STORE copy, through backend-cat.sh like the shard, never the
+# mirror. The step runs only on the success path, after N and the prior point are printed,
+# and never changes the exit code. Anything short of a full read (a failed list or read,
+# no rules file, grep trouble, no line matched) prints `rules: not read (<why>)`, never an
+# empty list; the skill keeps its by-hand grep for that case.
+#
 # WHY A SCRIPT AND NOT A LINE IN THE SKILL (, guard-5508): a skill body is
 # rewritten with its invocation arguments before the model reads it. Under `--cadence`,
 # the only automatic path, the awk positional parameter of the old inline probe became
@@ -41,12 +50,17 @@ set -u
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PRIOR=0
+RULES=0
 for a in "$@"; do
     case "$a" in
         --prior) PRIOR=1 ;;
+        --rules) RULES=1 ;;
         *) echo "usage: fresh-eyes-series-n.sh [--prior] (unknown argument: $a)" >&2; exit 2 ;;
     esac
 done
+if [ "$RULES" = 1 ] && [ "$PRIOR" = 0 ]; then
+    echo "usage: fresh-eyes-series-n.sh [--prior [--rules]] (--rules needs --prior)" >&2; exit 2
+fi
 AGENT="${MIND_AGENT:-}"
 if [ -z "$AGENT" ]; then
     echo "FATAL: MIND_AGENT is unset — cannot name this agent's series shard, so N is UNALLOCATABLE this pass." >&2
@@ -120,3 +134,26 @@ END {
 }' "$S")"
 RC=$?
 if [ "$RC" = 0 ] && [ -n "$OUT" ]; then printf '%s\n' "$OUT"; else echo "prior: UNLOCATED (N=$N)"; fi
+ST=$?
+[ "$RULES" = 1 ] || exit "$ST"
+
+# --rules. The shard's temp copy ($S, $ERR) is done with, so each read reuses it.
+not_read() { echo "rules: not read ($1)"; exit "$ST"; }
+D="${P%/*}"
+NAMES="$(bash "$SCRIPT_DIR/backend-cat.sh" list "$D" 2> "$ERR")" || not_read "list of $D failed: $(head -c 200 "$ERR" | tr '\n' ' ')"
+FILES=("$D.md")
+while IFS= read -r nm; do
+    case "$nm" in *rules-*.md) FILES+=("$D/$nm") ;; esac
+done < <(printf '%s\n' "$NAMES" | LC_ALL=C sort)
+[ "${#FILES[@]}" -gt 1 ] || not_read "no *rules-*.md file in $D"
+HITS=""
+for f in "${FILES[@]}"; do
+    bash "$SCRIPT_DIR/backend-cat.sh" cat "$f" > "$S" 2> "$ERR" || not_read "read of $f failed: $(head -c 200 "$ERR" | tr '\n' ' ')"
+    h="$(grep -nE '^(##|[0-9]+\. \*)' "$S")"; g=$?
+    [ "$g" -le 1 ] || not_read "grep over $f exited $g"
+    [ -z "$h" ] || HITS="$HITS$(printf '%s\n' "$h" | sed "s#^#$f:#")"$'\n'
+done
+[ -n "$HITS" ] || not_read "no header or rule start in ${#FILES[@]} files"
+echo "rules: store copy; a range: bash core/scripts/backend-cat.sh cat <file> | sed -n 'a,bp'"
+printf '%s' "$HITS"
+exit "$ST"

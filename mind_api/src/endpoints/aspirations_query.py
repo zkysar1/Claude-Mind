@@ -86,7 +86,7 @@ matches nothing in the LIVE stores then:
   2. consults `archived_census.evicted_ids` across every aspiration record it
      loaded (live + archive, world + agent) via
      `_goal_census.census_evicted_ids` — the same SSOT tombstone helper
-     `goal-resolve.py` and `retrieve.py::_is_goal_terminal` import. A census
+     `goal-resolve.py` and `retrieve.py::_goal_id_is_terminal` import. A census
      hit returns ONE tombstone row: `{disposition: "evicted", goal_id, asp_id,
      terminal_status, source, census}` with HTTP 200. `terminal_status` is the
      ONLY status fact the census carries — it says a goal went terminal,
@@ -153,7 +153,7 @@ from ..peer_queue_read import (
 )
 
 # The tombstone census lives in core/scripts (the CLI-side SSOT;
-# goal-resolve.py and retrieve.py::_is_goal_terminal import the same module).
+# goal-resolve.py and retrieve.py::_goal_id_is_terminal import the same module).
 # core/scripts is on sys.path from daemon boot (agent_paths.py), but the
 # in-process test daemon bypasses it — make it importable here the way
 # endpoints/retrieve.py does, and import the leaf module once at startup
@@ -165,6 +165,7 @@ if str(_SCRIPTS_DIR) not in sys.path:
 from _goal_census import census_evicted_ids as _census_evicted_ids  # noqa: E402
 from _goal_census import resolve_stranded_archive_status as _resolve_stranded_archive_status  # noqa: E402
 from _goal_fields import is_known as _goal_field_is_known  # noqa: E402
+from _goal_fields import with_text_fields as _with_text_fields  # noqa: E402
 
 
 # ⚠ DO NOT INLINE. Must match core/scripts/aspirations.py::VALID_GOAL_STATUSES
@@ -258,8 +259,13 @@ def _goal_matches(goal: Dict[str, Any], status_filter, field_filter, title_subst
         else:
             if str(actual) != value:
                 return False
+    if title_substr is None and desc_substr is None:
+        return True
+    # One stored goal whose title or description is not text answered 500 to
+    # every search (). It is read as empty, as the duplicate gate does.
+    goal = _with_text_fields(goal, "aspirations-query")
     if title_substr is not None:
-        title = goal.get("title", "")
+        title = goal.get("title") or ""
         if title_substr.lower() not in title.lower():
             return False
     if desc_substr is not None:

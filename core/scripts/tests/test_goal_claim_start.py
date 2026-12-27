@@ -202,3 +202,66 @@ def test_post_reports_failures_and_record():
 def test_main_bad_args():
     assert gcs.main(["pre", "--goal-id", "g"]) == 2
     assert gcs.main([]) == 2
+
+
+def _protocol_runner(calls, loader):
+    """Every write answers rc 0; load-execute-protocol.sh answers loader (a cp or an exception)."""
+    def run(script, *args):
+        calls.append(script)
+        if script == "load-execute-protocol.sh":
+            if isinstance(loader, Exception):
+                raise loader
+            return loader
+        return cp()
+    return run
+
+
+def test_post_execute_protocol_runs_the_loader_after_both_writes():
+    calls = []
+    res = gcs.post("g-1-7", "T", "alpha", False, run=_protocol_runner(
+        calls, cp("/x/core/config/execute-protocol-digest.md\n")), execute_protocol=True)
+    assert calls == ["execution-diary.sh", "team-state-in-flight.sh", "load-execute-protocol.sh"]
+    assert res["execute_protocol"] == "/x/core/config/execute-protocol-digest.md"
+    assert res["errors"] == []
+
+
+def test_post_execute_protocol_in_context_is_empty_and_absent_without_the_flag():
+    calls = []
+    res = gcs.post("g-1-8", "T", "alpha", False, run=_protocol_runner(calls, cp("")),
+                   execute_protocol=True)
+    assert res["execute_protocol"] == ""
+    calls.clear()
+    res = gcs.post("g-1-8", "T", "alpha", False, run=_protocol_runner(calls, cp("/p\n")))
+    assert "execute_protocol" not in res and "load-execute-protocol.sh" not in calls
+
+
+def test_post_execute_protocol_failure_is_named_and_never_an_error():
+    for loader, want in ((cp("/p\n", rc=1, err="tracker down"), "failed: rc 1: tracker down"),
+                         (subprocess.TimeoutExpired("bash", 600), "failed: rc None: TimeoutExpired")):
+        res = gcs.post("g-1-9", "T", "alpha", False, run=_protocol_runner([], loader),
+                       execute_protocol=True)
+        assert res["execute_protocol"].startswith(want), res
+        assert res["execute_protocol"] != "" and res["errors"] == []
+
+
+def test_main_post_execute_protocol_keeps_the_exit_code(monkeypatch, capsys):
+    seen = {}
+
+    def fake_post(goal_id, title, agent, need_record, run=None, execute_protocol=False):
+        seen["flag"] = execute_protocol
+        return {"goal_id": goal_id, "errors": [], "execute_protocol": "failed: rc 1: x"}
+    monkeypatch.setattr(gcs, "post", fake_post)
+    assert gcs.main(["post", "--goal-id", "g", "--title", "T", "--agent", "a",
+                     "--execute-protocol"]) == 0
+    assert seen["flag"] is True
+    assert json.loads(capsys.readouterr().out)["execute_protocol"] == "failed: rc 1: x"
+
+
+def test_digest_phase4_reads_post_execute_protocol_with_the_loader_as_fallback():
+    digest = (Path(__file__).resolve().parents[2] / "config" / "aspirations-loop-digest.md").read_text()
+    block = digest[digest.index("Claim-conflict gate"):digest.index("Phase 4.1.")]
+    post_line = next(ln for ln in block.splitlines() if "Bash: goal-claim-start.sh post" in ln)
+    assert "--execute-protocol" in post_line
+    fallback = block[block.index("execute_protocol path"):block.index("IF infrastructure_failure")]
+    assert '"failed"' in fallback and "Bash: load-execute-protocol.sh" in fallback
+    assert block.index("Bash: goal-claim-start.sh post") < block.index("Bash: load-execute-protocol.sh")

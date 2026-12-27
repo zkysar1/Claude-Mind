@@ -236,6 +236,22 @@ Still open before any environment is named, in either flag:
 - The 412 window is narrowed by U6 (next section) and U8, not closed: the gaps that remain are listed
   there and in the U8 section.
 
+## The writer reads the head it replaces when it does not hold it (g-378-15917)
+
+`_store_put` plans a write against the head this process last wrote or joined. A process that restarted, or one
+whose mirror another process on the box had already brought up to date, holds no head for the version it replaces.
+Its plan then named every segment: on the live store 164 packed segments, 163 of them refused with 412, and 163
+HEADs from the freshen below, all in a row and under the store's lock. Forced on a busy box that write took 12.8 to
+17.0 s (6 writes) without the wait for the lock, and 4.8 to 9.1 s (5 writes) when the head was read first
+(2026-12-25). Of 474 samples taken inside the upload of writes older than 15 s, 261 stood in that loop.
+
+`_replaced_head` now GETs that head once, under the same IfMatch as the head PUT, and the plan leaves out what it
+names. This adds no assumption: the head a process holds is used in the same way. It is only a shortcut. When the
+read is refused, fails, or returns anything but a readable head, the plan names every segment as before. When the
+head moves after the read, the head PUT answers 412 and the merge runs as before. One effect is gone: a write that
+offered every segment also put back a segment the store had lost. A joined read of such a head fails with
+`SegmentMissing`, and `composite_gc_restore` is the repair.
+
 ## The writer's freshen and the delete pass's re-check (U6, items (e) and (f))
 
 The 412 window: the writer's create-only segment PUT answers 412 for an object that is already
@@ -1919,7 +1935,9 @@ On 2026-12-25 the shared list was unreadable three times (00:44Z, about 00:55Z, 
 `_owncloud_composite.py`, then the edit was committed as "wip" and pushed. It put a marker made at process start in the head, so only the writing
 process could join it, and `split`'s own round trip runs in that process. `_composite_layout_guard.py` therefore asks before any segment is stored:
 does the head have only known parts, and can a separate process with the code of origin/main join it to the same bytes? If not, the write goes out as
-one whole file, which every reader takes, and one alarm stands on that box. Cost on the live list (28.7 MB, head 665 KB): 0.8 s for a proof, once
+one whole file, which every reader takes, and one alarm stands on that box. Its claims and releases print it, and it goes on the coordination board
+once for each cause on that box (g-374-17994), so the other boxes hear of it; a test run, a copy under a temp folder and a linked worktree post nothing.
+Cost on the live list (28.7 MB, head 665 KB): 0.8 s for a proof, once
 per code and head shape on a box; 4 ms for every other write.
 
 **A layout with a new part goes out in two steps.** (1) The readers land on main and reach every box; the writer stays on the plain or the old layout by

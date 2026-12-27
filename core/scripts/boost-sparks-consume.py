@@ -29,6 +29,13 @@ between makes wm-set refuse (rc 9) with nothing written, and the read and the
 clear run again, up to three times. Two consumers can therefore never both
 fire on one set, and a set that lands after the clear stays for the next spark.
 Why the read is JSON: core/config/rationale/aspirations-spark-phase-notes.md.
+
+    bash core/scripts/boost-sparks-consume.sh --peek
+
+reads the flag and never clears it: `BOOST: set (not cleared)` or `BOOST: not
+set`, exit 0; exit 1 and one stderr line when it cannot tell. spark-open.sh
+--boost runs it at Step 0.5, so a spark that finds the flag unset skips the
+consume call; the clear stays here, just before the handler, as before.
 """
 
 import argparse
@@ -131,7 +138,17 @@ def consume(run=default_run):
 
 def main(argv=None, run=default_run):
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.parse_args(argv)
+    ap.add_argument("--peek", action="store_true",
+                    help="read the flag and report it; never clear it")
+    args = ap.parse_args(argv)
+    if args.peek:
+        try:
+            is_set = read_flag(run)
+        except Unreadable as exc:
+            print("BOOST: unknown - %s" % exc, file=sys.stderr)
+            return 1
+        print("BOOST: set (not cleared)" if is_set else "BOOST: not set")
+        return 0
     try:
         verdict = consume(run)
     except Unreadable as exc:

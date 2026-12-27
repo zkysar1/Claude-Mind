@@ -19,7 +19,7 @@ IF wl.actionable and wl.held are both empty: go to Step 3.
 
 FOR EACH entry WHERE path == "micro-direct" (horizon micro, g-335-664):
     Reflect it via Step 2.5's direct path (write `lesson`, then
-    `pipeline-update-field.sh <id> reflected true` + `reflected_by <agent>`),
+    `pipeline-update-field.sh <id> reflected true`; it sets reflected_by),
     NOT via /reflect --on-hypothesis: its Step 0.5 aborts on a micro record,
     which then returns every run (a PERMANENT flag loop). --batch-micro reads
     working memory, so it cannot reach a record already in the pipeline.

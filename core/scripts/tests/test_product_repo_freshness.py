@@ -421,9 +421,11 @@ def test_phase_3_9_can_actually_reach_the_convention_that_carries_the_check(tmp_
     import os
     import subprocess as sp
     from _bash_helpers import BASH  # never a bare "bash" argv[0] ()
-    from _frontier_world import NO_WORLD, world_self_role
+    import _paths
+    from _frontier_world import missing_path_reason, world_self_role
     env = dict(os.environ)
-    if world_self_role() == NO_WORLD:  # the loader is still under test: give it a world holding the file
+    # The loader is still under test: a checkout whose world holds no such file gets a world that does.
+    if missing_path_reason(world_self_role(), _paths.WORLD_DIR, "conventions/pre-execution.md"):
         (tmp_path / "conventions").mkdir()
         (tmp_path / "conventions" / "pre-execution.md").write_text("# Pre-Execution\n", encoding="utf-8")
         env["MIND_WORLD"] = str(tmp_path)

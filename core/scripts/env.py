@@ -138,50 +138,64 @@ def _registry_env_value(env_var: str) -> str:
       - the registry maps a key that corresponds to *env_var*
     Otherwise returns "" (fail-open, silent — this is a read-only lookup).
     """
+    return _registry_lookup(env_var)[0]
+
+
+def _registry_lookup(env_var: str) -> tuple:
+    """Return (value, reason) for *env_var* from the environment registry.
+
+    *reason* is None when the registry answered (with a value, or cleanly
+    without one: ENVIRONMENT_ID unset, a key the registry never maps, or a key
+    the registry omits).  It names the failure when the registry COULD supply
+    this key but could not be read, so `has` with several keys reports that
+    key as unknown rather than false.  *value* is "" whenever reason is set,
+    exactly what _registry_env_value has always returned on those paths.
+    """
     from pathlib import Path as _P
     import os as _os
 
     env_id = _os.environ.get("ENVIRONMENT_ID", "").strip()
     if not env_id:
-        return ""
-
-    # Path-shaped guard: "../environments/real" would load another environment's
-    # registry.  Same check as storage_backend._apply_registry_defaults.
-    if env_id != _P(env_id).name or env_id in (".", ".."):
-        return ""
-
-    # The map and the registry live in the CODE root (where core/ lives).  Use
-    # PROJECT_ROOT from _paths (already imported at module top).
-    reg_file = PROJECT_ROOT / "core" / "config" / "environments" / f"{env_id}.yaml"
-    if not reg_file.is_file():
-        return ""
-
-    try:
-        from _yaml_load import safe_load as _safe_load
-        data = _safe_load(reg_file.read_text(encoding="utf-8")) or {}
-    except Exception:
-        return ""
-
-    if not isinstance(data, dict):
-        return ""
+        return "", None
 
     # Import the canonical map — the SAME dict the daemon and storage_backend
     # use.  Re-declaring it here would be a third divergent copy.
     try:
         from storage_backend import REGISTRY_KEY_TO_ENV
-    except Exception:
-        return ""
+    except Exception as exc:
+        return "", f"registry key map not importable: {type(exc).__name__}"
 
-    # Find the registry key whose value matches the requested env var.
-    for reg_key, mapped_env in REGISTRY_KEY_TO_ENV.items():
-        if mapped_env != env_var:
-            continue
+    reg_keys = [k for k, mapped in REGISTRY_KEY_TO_ENV.items() if mapped == env_var]
+    if not reg_keys:
+        return "", None  # the registry never supplies this key
+
+    # Path-shaped guard: "../environments/real" would load another environment's
+    # registry.  Same check as storage_backend._apply_registry_defaults.
+    if env_id != _P(env_id).name or env_id in (".", ".."):
+        return "", "ENVIRONMENT_ID is path-shaped"
+
+    # The registry lives in the CODE root (where core/ lives).  Use
+    # PROJECT_ROOT from _paths (already imported at module top).
+    reg_file = PROJECT_ROOT / "core" / "config" / "environments" / f"{env_id}.yaml"
+    if not reg_file.is_file():
+        return "", f"registry {env_id}.yaml not found"
+
+    try:
+        from _yaml_load import safe_load as _safe_load
+        data = _safe_load(reg_file.read_text(encoding="utf-8")) or {}
+    except Exception as exc:
+        return "", f"registry {env_id}.yaml unreadable: {type(exc).__name__}"
+
+    if not isinstance(data, dict):
+        return "", f"registry {env_id}.yaml is not a mapping"
+
+    for reg_key in reg_keys:
         val = data.get(reg_key)
         if val is None or str(val).strip() == "":
             continue  # registry omits this key (a local backend has no bucket)
-        return str(val).strip()
+        return str(val).strip(), None
 
-    return ""
+    return "", None
 
 
 # --- Subcommands ---
@@ -222,7 +236,13 @@ def cmd_has(args):
       2. environment registry (via REGISTRY_KEY_TO_ENV)
     An explicit env var is NOT consulted here — this subcommand answers
     "is this key configured for this box?", not "what is the process env?".
+
+    With several keys (`has A B`), see _cmd_has_many.  Presence only: no
+    value is ever printed.
     """
+    more = getattr(args, "more", None) or []
+    if more:
+        _cmd_has_many([args.key] + list(more))
     local = parse_local()
     val = local.get(args.key, "")
     if not val:
@@ -233,6 +253,48 @@ def cmd_has(args):
     else:
         print("false")
         sys.exit(1)
+
+
+def _cmd_has_many(keys):
+    """`has A B ...`: one line per key, `<KEY>: true`, `<KEY>: false` or
+    `<KEY>: unknown (<reason>)`, in the order given.
+
+    A key is unknown, never false, when the source that could hold it could not
+    be read: .env.local exists but cannot be parsed, or the registry could
+    supply this key and its read failed (_registry_lookup's reason).
+
+    Exit 0 when every key is true; 1 when any key is false (one is certainly
+    missing); else 2 when any key is unknown.  So any non-zero exit means "not
+    every key is known to be present".  The rc contract matches
+    box_capability_probe's reading of `has`: 0 present, 1 absent, other unknown.
+    """
+    local_reason = None
+    try:
+        local = parse_local()
+    except Exception as exc:
+        local, local_reason = {}, f".env.local unreadable: {type(exc).__name__}"
+
+    states = []
+    for key in keys:
+        if local.get(key, ""):
+            state = "true"
+        else:
+            val, reg_reason = _registry_lookup(key)
+            reason = local_reason or reg_reason
+            if val:
+                state = "true"
+            elif reason:
+                state = f"unknown ({reason})"
+            else:
+                state = "false"
+        states.append(state)
+        print(f"{key}: {state}")
+
+    if "false" in states:
+        sys.exit(1)
+    if any(st.startswith("unknown") for st in states):
+        sys.exit(2)
+    sys.exit(0)
 
 
 def cmd_value(args):
@@ -319,6 +381,7 @@ def main():
 
     has_p = sub.add_parser("has", help="Check if key exists and is non-empty")
     has_p.add_argument("key", help="Key name (UPPER_SNAKE_CASE)")
+    has_p.add_argument("more", nargs="*", help="More keys: one '<KEY>: true|false|unknown (<reason>)' line each")
 
     val_p = sub.add_parser("value", help="Return raw value for a key")
     val_p.add_argument("key", help="Key name (UPPER_SNAKE_CASE)")
