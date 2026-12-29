@@ -1,5 +1,16 @@
 [
   {
+    "version": "2.12.152",
+    "previous_version": "2.12.151",
+    "date": "2026-12-29",
+    "breaking": false,
+    "cross_world": false,
+    "summary": "Release v2.12.151 plus one change: a repair of where an answer goes. While somebody waits for an answer, every row that a character's loop hands out begins with one text that says where the answer is heard: in the chat for a message typed there, through the body for words spoken in the world. It is an improvement and not the end of that repair. No model call more; a row is 122 to 264 tokens longer while somebody waits. A Mind without a character's loop does what it did. Known faults, both in v2.12.151 too: null-device-guard.sh, called only by hand or by its test, does not come back when its last option has no value; the check of waiting goals ends with an error on a machine without gh when a goal waits for a pull request that it names. Before an update: stop the agents and commit. Tests: the whole suite on this source, set up like a new home: CONTROL 4/4 seeded probes red in each of 12 parts, 72,193 tests, 12 red in 3 files, all of them red on v2.12.151 too.",
+    "upgrade_recipe": null,
+    "rollback_recipe": null,
+    "min_source": null
+  },
+  {
     "version": "2.12.151",
     "previous_version": "2.12.150",
     "date": "2026-12-27",
