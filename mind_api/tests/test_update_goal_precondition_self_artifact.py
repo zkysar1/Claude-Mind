@@ -60,7 +60,9 @@ def _verification(*waits):
 
 
 def _stored_waits(project_root):
-    return (_stored(project_root).get("verification") or {}).get("preconditions")
+    """The stored waits as their writer sent them: the daemon adds a time limit (net_at) to a wait that has none."""
+    waits = (_stored(project_root).get("verification") or {}).get("preconditions")
+    return waits and [{k: v for k, v in w.items() if k != "net_at"} for w in waits]
 
 
 @pytest.fixture
@@ -140,6 +142,18 @@ def test_only_a_wait_the_write_introduces_is_tested(goal):
     # a changed wait is a new wait
     code, body = _update_goal(port, "verification", _verification(dict(OWN_WAIT, repo="example-owner/example-other")))
     assert code == 400 and json.loads(body)["error"] == "precondition_self_artifact", body
+
+
+def test_a_stored_wait_its_writer_marks_again_is_no_new_wait(goal):
+    """goal-precondition-set.py renews its marks on a wait it is given again (): the wait is the old one."""
+    project_root, port = goal
+    old = dict(OWN_WAIT, stored_at="2026-12-08T00:00:00")
+    assert _update_goal(port, "verification", _verification(old), headers=OVERRIDE)[0] == 200
+    again = dict(OWN_WAIT, stored_at="2026-12-09T00:00:00", held_since="2026-12-08T00:00:00",
+                 net_at="2999-01-01T00:00:00")
+    code, body = _update_goal(port, "verification", _verification(again))
+    assert code == 200, body
+    assert _stored(project_root)["verification"]["preconditions"] == [again]
 
 
 def test_other_verification_writes_and_other_fields_are_untouched(goal):

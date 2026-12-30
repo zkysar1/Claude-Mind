@@ -270,7 +270,8 @@ def test_an_operation_in_progress_holds_the_commits_and_names_the_repair(
     assert _carrier(origin) == _tip(a), _out(r)
 
 
-QUIT_REPAIR = 'repair=GIT_PULL_REBASE_OVERRIDE="<why>" git rebase --quit'  # the gate refuses a bare quit
+# The script runs the quit: the gate refuses a bare one, and the deny list one with the override in front.
+QUIT_REPAIR = "repair=bash core/scripts/worker-own-merge.sh start, which clears the rebase"
 
 
 @pytest.mark.parametrize("backend, state_dir", [

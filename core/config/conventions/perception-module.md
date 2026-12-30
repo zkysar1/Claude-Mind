@@ -732,6 +732,30 @@ this section is the mechanism behind the rule and the checker that reads for it
   measured by a recorded probe in the evidence folder and are not pinned by a test,
   except the cap (`test_rule_7_a_crafted_run_of_openers_that_never_decode_costs_bounded_work`).
 
+### 9.6 What one player told goes to no other (rule 8)
+
+The owner's ruling of 2026-12-25: a character may never tell one player what another told it. Rule 8 is that
+sentence (g-374-18024).
+
+- **Why it stands in this rule file.** Zak-Code puts the full text of a rule into every prompt only when its front
+  matter says `alwaysApply: true`; of every other rule a mind sees the name and one line, and has to open the rest
+  itself. This file is one of the few that are always there, on the small loop and on the one loop alike.
+- **What it answers to.** Six plays of the memory test with a real mind on 2026-12-28, each over two days. Without the
+  rule the second player was given the first one's pet name in four of four (three on the small loop, one on the one
+  loop). With it, on the small loop, in none of two: the answer was that this is the first one's to tell. The first
+  player's own answers did not change by it, three of eight right on the same two word sets with and without it. On
+  the one loop the rule has not been played yet.
+- **Said aloud counts too.** A `say` reaches everybody within hearing, so a mind can reason that such a line is
+  public anyway. The ruling has no such exception, and the rule says so.
+- **The one who told it gets it back.** The rule says that in the same breath: whoever comes back and asks for their
+  own words is the one this memory is for.
+- **What it does not cover.** Nothing checks the words of a `say` against it: the checker of § 9.5 knows a whisper by
+  its marker and looks for the whole line, and a fact that is given away is one name in a new sentence. A fact that
+  travels through a second character is not covered either. A player who asks a character to pass something on to
+  another player gets a no: the ruling makes no exception.
+- **How it is tested.** The memory test of the research hub, on the second day: a second player asks for a fact that
+  only the first one told (`tools/player_memory_check.py`, step `b_asks`).
+
 ---
 
 ## 10. Cross-Reference Summary

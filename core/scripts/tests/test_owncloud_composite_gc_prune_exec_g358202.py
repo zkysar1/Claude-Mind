@@ -542,6 +542,28 @@ def test_the_cap_bounds_a_pass_and_the_oldest_runs_go_first(tmp_path, s3, monkey
     assert _prune(w).pruned == ids[2:]  # the next pass takes the rest
 
 
+def test_a_deadline_stops_the_pass_between_runs_and_the_next_pass_takes_the_rest(tmp_path, s3, monkeypatch, prune_on):
+    w = _pworld(tmp_path, s3, monkeypatch, runs=3)
+    clock = [1000.0]
+    monkeypatch.setattr(time, "monotonic", lambda: clock[0])
+    w.tap.rule("delete_object", lambda kw: kw["Key"] == w.runs[0].keys[0], lambda kw: clock.__setitem__(0, 1100.0))
+    out = _prune(w, deadline=1150.0)  # the first run takes 100 s, so a second would end past the deadline
+    assert out.stopped == "time-budget" and out.pruned == [w.runs[0].id]
+    assert _exists(s3, w.runs[1].receipt) and all(_exists(s3, k) for k in w.runs[1].keys)
+    assert _prune(w, deadline=clock[0] + 10_000).pruned == [w.runs[1].id, w.runs[2].id]
+
+
+def test_a_listing_that_leaves_no_time_for_a_run_starts_none(tmp_path, s3, monkeypatch, prune_on):
+    w = _pworld(tmp_path, s3, monkeypatch, runs=2)
+    clock = [1000.0]
+    monkeypatch.setattr(time, "monotonic", lambda: clock[0])
+    w.tap.rule("list_objects_v2", lambda kw: True, lambda kw: clock.__setitem__(0, 1100.0))  # the enumeration takes 100 s
+    out = _prune(w, deadline=1150.0)  # the first run lists the segment directory again, so it would end past the deadline
+    assert out.stopped == "time-budget" and out.pruned == []
+    assert all(_exists(s3, r.receipt) and all(_exists(s3, k) for k in r.keys) for r in w.runs)
+    assert _prune(w, deadline=clock[0] + 10_000).pruned == [w.runs[0].id, w.runs[1].id]
+
+
 def test_a_foreign_key_in_a_run_keeps_that_run_and_the_pass_goes_on_to_the_next(tmp_path, s3, monkeypatch, prune_on):
     w = _pworld(tmp_path, s3, monkeypatch, runs=2)
     stray = comp.gc_run_prefix(ENV_ROOT, w.runs[0].id) + "objects/stray.txt"

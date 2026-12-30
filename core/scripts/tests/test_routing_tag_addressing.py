@@ -1,17 +1,10 @@
-""": the shared board-routing-tag addressing rule, and the consumer
-that files goals from it.
+""": the shared board-routing-tag addressing rule.
 
-`insight-trigger-sweep.py` REFUSES a bare `requires_action_by:<agent>` when the
-name is in the collision set (declared by more than one deployment's roster) and
-tells the poster to write `<agent>@<env-id>` instead — pinned by
-test_insight_trigger_sweep_addressing.py. The NON-sweep consumers then tested
-that tag with exact string equality, so the qualified form the sweep recommends
-compared unequal and was dropped in SILENCE.
-
-That is a pincer, and it is why this could not be fixed by qualifying the posts:
-bare fails LOUDLY upstream, qualified fails SILENTLY downstream, so mass-
-qualifying would have converted a visible failure into an invisible one while
-looking exactly like a fix.
+A bare `requires_action_by:<agent>` is ambiguous when more than one deployment's
+roster declares the name, so cross-deployment-channel.md recommends
+`<agent>@<env-id>` there. The board's consumers tested that tag with exact
+string equality, so the recommended form compared unequal and was dropped in
+SILENCE.
 
 The rule (core/config/conventions/cross-deployment-channel.md "Addressing an
 agent"), now implemented once in peer_surface.routing_tag_targets_agent:
@@ -115,12 +108,9 @@ def test_live_corpus_shape_still_refused():
     "requires_action_by:zeta@" + PEER_ENV,
 ])
 def test_unresolvable_self_env_fails_open(tag):
-    """DELIBERATE DIVERGENCE from insight-trigger-sweep.py, which REFUSES an
-    explicit @env target when ENVIRONMENT_ID is unresolvable (guard-1562 — name
-    what each direction newly admits or refuses).
+    """An explicit @env target is admitted when ENVIRONMENT_ID is unresolvable
+    (guard-1562 — name what each direction newly admits or refuses).
 
-    The sweep FILES A GOAL, so a wrong route there is a durable cross-deployment
-    mutation and refusing is recoverable because the refusal names the post.
     These consumers print an advisory / decide whether to surface work to their
     OWN agent: a false positive is one dismissible line, a false negative is the
     silent lane-skip of guard-1310. Do not "align" the two postures — this pin
@@ -160,16 +150,16 @@ def test_parse_splits_on_first_at_only():
     assert ps.parse_routing_tag("zeta") == ("zeta", None)
 
 
-# ── consumer wiring: insight-trigger-gate ────────────────────────────────────
+# ── consumer wiring: insight-trigger-scan ────────────────────────────────────
 # A green predicate certifies the FUNCTION, never the WIRING (guard-1943), so
-# these drive the gate's real _collect_triggers. This is the highest-severity
-# consumer in the family: it is what FILES the Investigate goal on an
-# `invalidates` finding, so a dropped trigger means a partner's "your assumption
-# is dead" never reaches the agent at all.
+# these drive the scan's real scan() with its real addressing check. This is the
+# highest-severity consumer in the family: it is what puts an `invalidates`
+# finding in front of the agent it names, so a dropped trigger means a partner's
+# "your assumption is dead" never reaches the agent at all.
 
 def _finding(msg_id, requires_by):
     return {
-        "id": msg_id, "author": "alpha",
+        "id": msg_id, "author": "alpha", "type": "finding",
         "tags": ["insight_trigger", "severity:invalidates",
                  "requires_action_by:" + requires_by, "affects:g-115-9999"],
         "text": "the assumption behind g-115-9999 is dead",
@@ -177,12 +167,16 @@ def _finding(msg_id, requires_by):
 
 
 @pytest.fixture
-def gate(monkeypatch):
-    mod = _load("itg_routing_under_test", "insight-trigger-gate.py")
-    # Isolate from this box's real insight-actions.jsonl.
-    monkeypatch.setattr(mod, "_already_processed", lambda _id: False)
-    monkeypatch.setattr(mod, "ENVIRONMENT_ID", SELF_ENV)
-    return mod
+def listed(monkeypatch):
+    """The ids of the findings the scan puts in front of an agent."""
+    import _paths
+    monkeypatch.setattr(_paths, "ENVIRONMENT_ID", SELF_ENV)
+    mod = _load("its_routing_under_test", "insight-trigger-scan.py")
+
+    def run(rec, agent):
+        out = mod.scan([rec], agent, lambda _gid: "pending")
+        return [t["id"] for t in out["actionable"]]
+    return run
 
 
 @pytest.mark.parametrize("requires_by,acts", [
@@ -192,22 +186,21 @@ def gate(monkeypatch):
     ("zetax@" + SELF_ENV,  False),  # LOAD-BEARING: prefix sibling
     ("alpha",              False),  # unrelated agent
 ])
-def test_gate_routes_both_addressing_forms(gate, requires_by, acts):
-    got = gate._collect_triggers([_finding("msg-" + requires_by, requires_by)],
-                                 "zeta")
+def test_scan_routes_both_addressing_forms(listed, requires_by, acts):
+    got = listed(_finding("msg-" + requires_by, requires_by), "zeta")
     assert (len(got) == 1) is acts
 
 
-def test_gate_still_skips_findings_with_no_routing_tag(gate):
+def test_scan_still_skips_findings_with_no_routing_tag(listed):
     """UNTOUCHED CLAUSE (guard-1807). The absent-tag skip is a real policy —
     with no `requires_action_by`, both agents see it and neither is required to
     act. The excluded class this change admits failed the EQUALITY clause, not
     this one, so deleting a clause was never the right edit."""
-    rec = {"id": "msg-none", "author": "alpha",
+    rec = {"id": "msg-none", "author": "alpha", "type": "finding",
            "tags": ["insight_trigger", "severity:invalidates",
                     "affects:g-115-9999"],
            "text": "no routing tag"}
-    assert gate._collect_triggers([rec], "zeta") == []
+    assert listed(rec, "zeta") == []
 
 
 # ── suspected_routing_tags: the write-side advisory () ──────────────
@@ -332,7 +325,6 @@ def test_structured_metadata_is_not_an_addressing_attempt():
     three times and proposed `requires_action_by:g-326-292` — routing a post to
     a GOAL ID, advice that converts a working `affects:` tag into a dead one
     (guard-3982). `severity:` and `affects:` are consumed vocabulary:
-    insight-trigger-sweep.py matches `^affects:(g-\\d+-\\d+)$` and
     aspirations-select Phase 2.07 parses both by name.
     """
     tags = ['severity:enables', 'affects:g-326-292', 'affects:g-326-205',

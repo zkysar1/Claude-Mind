@@ -68,7 +68,7 @@ ENV_ROOT = ENV_ID + "/"
 NOW_I = 1_800_000_000.0
 PATH = Path("/x/world/aspirations.jsonl")
 LOCK_KEY = ENV_ID + "/" + REL + ".gc.lock"
-HORIZON = runner.TRUST_WINDOW_S + runner.INTERVAL_S
+HORIZON = runner.RESTORE_HORIZON_S  #  note 3: the archive's own retention, not the trust window
 
 
 @pytest.fixture(autouse=True)
@@ -265,6 +265,9 @@ class _FakeBe:
             raise self.runs
         return list(self.runs)
 
+    def composite_head_writer(self, path):
+        return "box-that-wrote-it"
+
     def composite_gc_restore(self, path, run_id):
         self.calls.append(("restore", run_id))
         out = self.restore(run_id)
@@ -390,8 +393,9 @@ def test_apply_with_both_licences_archives_deletes_and_records(s3, tmp_path, wri
     state = _doc(w, "state")
     assert state["last_pass_at"] == pytest.approx(later) and state["last_verdict"] == "applied"
     assert res["post"]["severity"] == "deleted" and run_id in res["post"]["body"]
-    # : the pass reports seconds per phase, the backend's five plus the runner's ledger write
-    assert set(res["phase_s"]) == {"enumerate_s", "archive_s", "receipt_s", "delete_s", "restore_s", "ledger_write_s"}
+    # : the pass reports seconds per phase, the backend's six plus the runner's ledger write and prune
+    assert set(res["phase_s"]) == {"enumerate_s", "archive_s", "receipt_s", "look_s", "delete_s", "restore_s",
+                                   "ledger_write_s", "prune_s"}
     assert all(isinstance(v, float) and v >= 0 for v in res["phase_s"].values())
 
 
@@ -402,7 +406,7 @@ def test_an_observe_pass_reports_no_apply_phases_even_after_an_apply_on_the_same
     runner.run_pass(w.be, w.p, apply=True, now=t0 + GRACE + 10)
     assert w.be.gc_last_timings  # the control: the apply left a reading on the backend
     res = runner.run_pass(w.be, w.p, force=True, now=t0 + GRACE + 20)
-    assert res["mode"] == "observe" and set(res["phase_s"]) <= {"ledger_write_s"}
+    assert res["mode"] == "observe" and set(res["phase_s"]) <= {"ledger_write_s", "prune_s"}  # no apply phase
 
 
 # ---- 4. cadence and lease ---------------------------------------------------------------------------
@@ -821,6 +825,98 @@ def test_a_lost_segment_no_archive_holds_is_named_as_still_lost(s3, tmp_path, wr
     assert _doc(w, "state")["last_verdict"] == res["verdict"]
 
 
+def test_an_unlistable_archive_is_not_reported_as_searched_and_empty(writer_on):
+    """ note 2(a): a listing that RAISED used to read exactly like a listing that came back empty —
+    the alarm said "No recent archive run holds them" either way, so a box that could not see its archive was told
+    there was nothing to take the segments from. The sentence now says the archive could not be listed."""
+    be = _FakeBe(enum_results=[_enum()], lost=["asp-2/0." + "a" * 32 + ".jsonl"],
+                 runs=_client_error("AccessDenied", "ListObjectsV2"))
+    res = runner.run_pass(be, PATH, now=NOW_I)
+    report = res["restore_report"]
+    assert report is not None and report["listed"] is False and report["why"]  # the record says what happened
+    told = [a for a in res["anomalies"] if a.startswith("still lost after the restore")]
+    assert told and "could not be listed" in told[0], told
+    assert "No recent archive run holds them" not in told[0], "the searched-and-empty claim must not survive an unlisted archive"
+    assert "do not read this as searched-and-empty" in told[0]
+
+
+def test_the_alarm_names_the_runs_the_restore_tried_and_the_older_ones_it_skipped(writer_on):
+    """The same claim, once the archive WAS listed: which runs were tried, and which older ones were outside the horizon."""
+    fresh, old = comp.gc_run_id(NOW_I - 10, []), comp.gc_run_id(NOW_I - 10 * HORIZON, [])
+    be = _FakeBe(enum_results=[_enum()], lost=["asp-2/0." + "a" * 32 + ".jsonl"], runs=[old, fresh])
+    res = runner.run_pass(be, PATH, now=NOW_I)
+    assert res["restore_report"]["listed"] is True
+    assert res["restore_report"]["tried"] == [fresh] and res["restore_report"]["skipped_old"] == [old]
+    told = [a for a in res["anomalies"] if a.startswith("still lost after the restore")][0]
+    assert fresh in told and old in told, "both the tried run and the skipped older run must be named"
+    assert "were tried" in told and "were not tried" in told
+
+
+def test_the_restore_horizon_is_the_archives_own_retention_not_the_trust_window(writer_on):
+    """ note 3: a run the prune may still remove is by definition a run whose copies still exist, so the
+    horizon is the retention. It was 28 h against a 14 d retention, so runs aged 1 to 13 days — runnable — were never
+    tried, and the alarm told the reader no recent run held the segments."""
+    assert HORIZON == comp.GC_PRUNE_AFTER_S + runner.INTERVAL_S, HORIZON
+    assert HORIZON > runner.TRUST_WINDOW_S + runner.INTERVAL_S  # the control: it is wider than the old one
+    inside, boundary = comp.gc_run_id(NOW_I - HORIZON + 1, []), comp.gc_run_id(NOW_I - HORIZON, [])
+    beyond = comp.gc_run_id(NOW_I - HORIZON - 1, [])
+    be = _FakeBe(enum_results=[_enum()], runs=[inside, boundary, beyond])
+    res = runner.run_pass(be, PATH, now=NOW_I)
+    visited = [c[1] for c in be.calls if c[0] == "restore"]
+    assert visited == [inside], "a run at exactly the horizon age is past it; one second inside is not"
+    assert res["restore_report"]["skipped_old"] == [boundary, beyond], "both are named, not dropped"
+
+
+def test_a_run_a_day_old_is_tried_where_the_old_horizon_never_reached_it(writer_on):
+    """The concrete regression: a run aged one day was outside the 28 h horizon and was never given its turn."""
+    aged = comp.gc_run_id(NOW_I - DAY, [])
+    be = _FakeBe(enum_results=[_enum()], runs=[aged])
+    res = runner.run_pass(be, PATH, now=NOW_I)
+    assert [c[1] for c in be.calls if c[0] == "restore"] == [aged]
+    assert res["restore_report"]["tried"] == [aged] and res["restore_report"]["skipped_old"] == []
+
+
+def test_the_lost_names_the_restore_put_back_are_not_reported_as_still_lost(writer_on):
+    """ note 4 (mutation proof, site 1): the runner asks the backend for the lost set a SECOND time after
+    the late restore, and the backend's own second check re-reads the head and asks whether each name is STILL named
+    and still absent. If the runner skips that second ask, or reports on the FIRST set, a segment the restore just put
+    back is named as still lost and the alarm sends a reader to another box that already has it."""
+    lost = ["asp-2/0." + "a" * 32 + ".jsonl"]
+    asks = {"n": 0}
+
+    class _RestoringBe(_FakeBe):
+        """First ask: the name is lost. The restore puts it back. Second ask: the store no longer lacks it."""
+
+        def composite_missing_segments(self, path):
+            asks["n"] += 1
+            return list(lost) if asks["n"] == 1 else []
+
+        def composite_gc_restore(self, path, run_id):
+            self.calls.append(("restore", run_id))
+            return list(lost)  # put it back
+
+    be = _RestoringBe(enum_results=[_enum()], runs=[comp.gc_run_id(NOW_I - 10, [])])
+    res = runner.run_pass(be, PATH, now=NOW_I)
+    assert [c[1] for c in be.calls if c[0] == "restore"], "the control: the restore was actually attempted"
+    assert asks["n"] == 2, "the control: the lost set was asked a second time, after the restore"
+    assert not any(a.startswith("still lost after the restore") for a in res["anomalies"]), \
+        "a segment the restore put back must not be reported as still lost: %s" % res["anomalies"]
+
+
+def test_the_lost_segment_early_return_keeps_the_earlier_prune_block(writer_on):
+    """ note 4 (mutation proof, site 2): the lost-segment early return writes the state with `prior`, the
+    earlier prune block, not None. If it passes None instead, a pass that finds a lost segment erases the prune
+    progress of the pass before it, and the archive is pruned against a stale clock."""
+    earlier = {"observe": {"at": NOW_I - 100.0, "verdict": "observed", "counts": {"pruned": 0}}}
+    be = _FakeBe(enum_results=[_enum()], lost=["asp-2/0." + "a" * 32 + ".jsonl"], runs=(),
+                 state={"format": 1, "last_pass_at": 1.0, "prune": earlier})
+    res = runner.run_pass(be, PATH, now=NOW_I)
+    assert res["verdict"].startswith("refused: head-names-unlisted-segments")
+    doc = be.docs["state"]
+    assert doc.get("prune") == earlier, \
+        "the early return must carry the earlier prune block forward, not replace it with %r" % doc.get("prune")
+
+
 def test_a_segment_is_not_lost_when_the_head_has_moved_on_from_it(s3, tmp_path, writer_on):
     w = _world(tmp_path, s3)
     gone = next(iter(w.names2 - _names(w.raw1)))
@@ -843,45 +939,36 @@ def test_an_archive_that_cannot_be_listed_is_an_anomaly_not_a_stop(writer_on):
     assert [d for d, _o in be.puts] == ["ledger", "state"]
 
 
-# ---- 7. refusals and retries ------------------------------------------------------------------------
+# ---- 7. refusals -------------------------------------------------------------------------------------
 
 
-def test_a_head_commit_during_the_listing_is_retried_and_succeeds(s3, tmp_path, writer_on):
+def test_a_head_commit_during_the_listing_does_not_stop_the_pass(s3, tmp_path, writer_on, monkeypatch):
+    monkeypatch.setattr(runner, "_prune", lambda *a, **k: None)  # the delete pass alone: the prune lists for itself
     w = _world(tmp_path, s3)
     raw3 = _state((2, 100), (3, 50))
     w.tap.rule("list_objects_v2", lambda kw: kw.get("Prefix") == comp.segment_s3_key(w.key, ""),
                lambda kw: _publish(w.s3, w.key, raw3, old_head=w.head2), when="after")
-    sleeps = []
-    res = runner.run_pass(w.be, w.p, now=time.time(), sleep=sleeps.append)
-    assert res["attempts"] == 2 and res["verdict"] == "observed" and res["anomalies"] == []
-    assert sleeps == [runner.HEAD_MOVED_BACKOFF_S]
+    mark = len(w.tap.calls)
+    res = runner.run_pass(w.be, w.p, now=time.time())
+    assert res["verdict"] == "observed" and res["anomalies"] == [] and len(_listings(w.tap, mark)) == 1
+    assert w.be.read_authoritative_bytes(w.p) == raw3  # the control: the head did move
 
 
-def test_a_head_that_keeps_moving_reads_busy_after_the_bound_and_is_routine(s3, tmp_path, writer_on):
+def test_a_refused_enumeration_is_reported_and_not_retried(writer_on):
+    be = _FakeBe(enum_results=[_enum(_plan(refused=["head-changed-layout"]))])
+    res = runner.run_pass(be, PATH, now=NOW_I)
+    assert be.enum_calls == 1 and res["verdict"] == "refused: head-changed-layout"
+    assert res["anomalies"] == ["pass refused: head-changed-layout"]
+
+
+def test_the_state_document_keeps_the_seconds_of_each_phase(s3, tmp_path, writer_on, gc_on):
     w = _world(tmp_path, s3)
-    pred = lambda kw: kw.get("Prefix") == comp.segment_s3_key(w.key, "")  # noqa: E731
-    heads = [w.head2]
-    for i, extra in enumerate([((2, 100), (3, 50)), ((2, 100), (3, 50), (1, 7)), ((2, 100), (3, 50), (1, 7), (3, 90))]):
-        def commit(kw, extra=extra):
-            heads.append(_publish(w.s3, w.key, _state(*extra), old_head=heads[-1])[1])
-        w.tap.rule("list_objects_v2", pred, commit, when="after")
-    sleeps = []
-    res = runner.run_pass(w.be, w.p, now=time.time(), sleep=sleeps.append)
-    assert res["attempts"] == runner.HEAD_MOVED_ATTEMPTS and res["verdict"] == "busy"
-    assert res["anomalies"] == [] and res["post"] is None
-    assert len(sleeps) == runner.HEAD_MOVED_ATTEMPTS - 1
-
-
-def test_the_retry_bound_and_backoff_with_a_canned_backend(writer_on):
-    moved = _enum(_plan(refused=["head-moved-during-enumeration"]))
-    be = _FakeBe(enum_results=[moved])
-    sleeps = []
-    res = runner.run_pass(be, PATH, now=NOW_I, sleep=sleeps.append)
-    assert be.enum_calls == res["attempts"] == runner.HEAD_MOVED_ATTEMPTS and res["verdict"] == "busy"
-    assert sleeps == [runner.HEAD_MOVED_BACKOFF_S] * (runner.HEAD_MOVED_ATTEMPTS - 1)
-    other = _FakeBe(enum_results=[_enum(_plan(refused=["head-missing"]))])
-    res2 = runner.run_pass(other, PATH, now=NOW_I, sleep=sleeps.append)
-    assert other.enum_calls == 1 and res2["verdict"] == "refused: head-missing"  # only the head-moved refusal is retried
+    t0 = time.time()
+    runner.run_pass(w.be, w.p, now=t0)
+    res = runner.run_pass(w.be, w.p, apply=True, now=t0 + GRACE + 10)
+    assert res["deleted"] == [w.orphan]
+    kept = _doc(w, "state")["last_phase_s"]
+    assert kept == res["phase_s"] and {"enumerate_s", "archive_s", "look_s", "delete_s"} <= set(kept)
 
 
 def test_a_legacy_whole_file_at_the_key_is_not_yet_composite_and_routine(s3, tmp_path, writer_on):
@@ -952,14 +1039,6 @@ def test_a_licensed_apply_and_a_plain_observe_report_no_refusal(writer_on):
     assert res["verdict"] == "applied" and "apply_refused" not in res and res["anomalies"] == []
     res = runner.run_pass(_FakeBe(enum_results=[_enum()]), PATH, now=NOW_I)
     assert res["verdict"] == "observed" and "apply_refused" not in res and res["anomalies"] == [] and res["post"] is None
-
-
-def test_a_refusal_repeated_across_head_moved_retries_is_reported_once(writer_on):
-    moved = _plan(refused=["head-moved-during-enumeration"])
-    be = _FakeBe(apply_result=_applied("gc-not-enabled"), enum_results=[_enum(moved), _enum(moved), _enum()])
-    res = runner.run_pass(be, PATH, apply=True, now=NOW_I, sleep=lambda s: None)
-    assert (be.apply_calls, res["attempts"], res["verdict"]) == (3, 3, "observed")
-    assert len(res["anomalies"]) == 1 and res["anomalies"][0].startswith("apply refused: gc-not-enabled (")
 
 
 def test_the_state_document_records_the_requested_mode_and_the_refusal(writer_on):
@@ -1422,13 +1501,54 @@ def test_a_refused_or_failed_prune_is_an_anomaly_that_stamps_and_keeps_the_delet
 
 
 @pytest.mark.parametrize("delete", [_applied("head-changed-layout", plan=_plan()), RuntimeError("x"),
-                                    _applied(None, plan=_plan(refused=["head-moved-during-enumeration"]))],
-                         ids=["refused", "raised", "busy"])
+                                    _applied(None, plan=_plan(refused=["not-a-head"]))],
+                         ids=["refused", "raised", "not-yet-composite"])
 def test_the_prune_runs_only_after_a_delete_pass_that_ended_clean(writer_on, delete):
     be = _PruneBe(prune_enums=[_penum()], apply_result=delete)
     res = runner.run_pass(be, PATH, apply=True, now=NOW_I, sleep=lambda s: None)
     assert res["verdict"] not in runner._PRUNE_AFTER_VERDICTS
     assert be.prune_calls == [] and res["prune"]["verdict"] == "not-run" and "prune" not in be.docs["state"]
+
+
+def test_a_pass_whose_listing_leaves_no_time_skips_the_prune_and_stamps_nothing(writer_on):
+    be = _PruneBe(prune_results=[_papplied(pruned=["a"])], apply_result=_clean_delete())
+    be.gc_last_timings = {"enumerate_s": runner.PASS_BUDGET_S + 1.0}
+    res = runner.run_pass(be, PATH, apply=True, prune_apply=True, now=NOW_I)
+    assert (res["prune"]["verdict"], res["prune"]["attempts"], res["anomalies"]) == ("time-budget", 0, [])
+    assert be.prune_calls == [] and "at" not in be.docs["state"]["prune"]["apply"]
+    be.gc_last_timings = {"enumerate_s": 1.0}  # the control: a listing that fits runs the prune, which gets the deadline
+    res = runner.run_pass(be, PATH, apply=True, prune_apply=True, now=NOW_I + runner.INTERVAL_S + 1)
+    assert (res["prune"]["verdict"], res["prune"]["pruned"]) == ("applied", ["a"])
+    assert time.monotonic() < be.prune_calls[-1][1]["deadline"] <= time.monotonic() + runner.PASS_BUDGET_S
+
+
+def test_a_prune_that_ran_out_of_time_keeps_what_it_did_and_moves_no_stamp(writer_on):
+    be = _PruneBe(prune_results=[_papplied("time-budget", pruned=["a"])], apply_result=_clean_delete())
+    res = runner.run_pass(be, PATH, apply=True, prune_apply=True, now=NOW_I)
+    assert (res["prune"]["verdict"], res["prune"]["attempts"], res["prune"]["pruned"]) == ("time-budget", 1, ["a"])
+    assert "at" not in be.docs["state"]["prune"]["apply"] and res["anomalies"] == []
+    assert res["post"]["severity"] == "deleted" and "pruned 1 archive run(s)" in res["post"]["body"]
+
+
+def test_a_delete_pass_that_stops_at_its_budget_is_applied_and_reports_what_it_left(writer_on):
+    seen = {}
+    left = {"b": "time-budget", "c": "time-budget"}
+    be = _PruneBe(prune_enums=[_penum()], apply_result=_applied("time-budget", plan=_plan(), deleted=["a"], skipped=left))
+    real = be.composite_gc_apply
+    be.composite_gc_apply = lambda path, ledger, now, **kw: (seen.update(kw), real(path, ledger, now, **kw))[1]
+    res = runner.run_pass(be, PATH, apply=True, now=NOW_I)
+    assert (res["verdict"], res["deleted"], res["anomalies"]) == ("applied", ["a"], ["kept 2 object(s): time-budget"])
+    assert time.monotonic() < seen["deadline"] <= time.monotonic() + runner.PASS_BUDGET_S
+
+
+def test_two_prune_tries_in_a_row_that_found_no_time_are_an_anomaly(writer_on):
+    be = _PruneBe(prune_results=[_papplied("time-budget", pruned=["a"]), _papplied("time-budget")],
+                  apply_result=_clean_delete())
+    passes = [runner.run_pass(be, PATH, apply=True, prune_apply=True, now=NOW_I + i * (runner.INTERVAL_S + 1))
+              for i in range(3)]
+    assert [p["prune"]["verdict"] for p in passes] == ["time-budget"] * 3
+    assert passes[0]["anomalies"] == passes[1]["anomalies"] == []  # the control: the try before the second one pruned a run
+    assert [a.split(":")[0] for a in passes[2]["anomalies"]] == ["prune had no time for a run in two passes in a row"]
 
 
 def test_a_planned_run_that_stays_and_an_archived_object_the_head_needs_are_anomalies(writer_on):

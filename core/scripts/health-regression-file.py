@@ -47,6 +47,7 @@ sys.path.insert(0, str(SCRIPT_DIR))
 CALIBRATION_SIGNAL = "idea:health-ledger-calibration-complete"
 INVESTIGATE_PREFIX = "investigate:health-regression-"
 TOP_CANDIDATES = 5
+OPEN = "candidate,pending,in-progress,blocked"  # the Investigate parks at birth
 
 CALIBRATION_DESCRIPTION = (
     "The health-ledger calibration AND-gate is now satisfied ({days} days / "
@@ -164,7 +165,7 @@ def file_goals(verdict, run=_run):
               "goal_ids": {}, "errors": []}
     if verdict.get("calibration_just_completed") is True:
         try:
-            if _exists(run, "pending,in-progress,completed", CALIBRATION_SIGNAL):
+            if _exists(run, OPEN + ",completed", CALIBRATION_SIGNAL):
                 result["calibration"] = "exists"
             else:
                 result["goal_ids"]["calibration"] = _add(run, calibration_goal(verdict))
@@ -177,7 +178,7 @@ def file_goals(verdict, run=_run):
         try:
             if not signal:
                 raise RuntimeError("tripped verdict carries no signal")
-            if _exists(run, "pending,in-progress", INVESTIGATE_PREFIX + str(signal)):
+            if _exists(run, OPEN, INVESTIGATE_PREFIX + str(signal)):
                 result["investigate"] = "exists"
             else:
                 result["goal_ids"]["investigate"] = _add(run, investigate_goal(verdict))

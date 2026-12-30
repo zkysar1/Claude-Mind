@@ -828,9 +828,9 @@ def _finding_ids_linked_by_goal_origin():
 
 
 def _count_actionable_findings_without_goal():
-    """Count findings (board, 7d) tagged 'actionable', NOT goal-linked, and
-    not authored by this agent — matching B6.8 Target 3's conversion filter so
-    the gate's count agrees with what the orchestrator would actually drain.
+    """Count findings (board, 7d) tagged 'actionable', NOT goal-linked, not
+    authored by this agent and not answered by it — B6.8 Target 3's own filter,
+    so the gate's count agrees with what the orchestrator would actually drain.
     The filter itself is _actionable_findings_without_goal. 0 on any error."""
     try:
         return len(_actionable_findings_without_goal())
@@ -847,10 +847,12 @@ def _actionable_findings_without_goal(either_vocabulary=False):
     (g-115-3057 completed-twin fix). board-read emits JSONL (one post per line)
     or a JSON array; tolerate both. Raises on a daemon error.
 
-    either_vocabulary=True is B6.7 Target 3's wider filter: a post also counts
-    when tagged 'insight_trigger' plus 'requires_action_by:<this agent>', and a
-    post this agent already replied to (a findings post of its own whose
-    reply_to is the post's id) does not count."""
+    A post this agent already replied to (a findings post of its own whose
+    reply_to is the post's id) does not count: both drains settle a finding and
+    reply to it, so the reply is what ends it.
+
+    either_vocabulary=True is B6.7 Target 2's wider filter: a post also counts
+    when tagged 'insight_trigger' plus 'requires_action_by:<this agent>'."""
     agent = os.environ.get("MIND_AGENT", "") or ""
     raw = _rt.rt_call("GET", "/v1/board/read",
                       query="channel=findings&since=7d&json=1")
@@ -874,11 +876,9 @@ def _actionable_findings_without_goal(either_vocabulary=False):
     # fully-handled finding whose only link is a COMPLETED goal) is not
     # counted drainable ().
     origin_covered = _finding_ids_linked_by_goal_origin()
-    replied = set()
-    if either_vocabulary:
-        replied = {str(p.get("reply_to")) for p in posts
-                   if isinstance(p, dict) and p.get("author") == agent
-                   and p.get("reply_to")}
+    replied = {str(p.get("reply_to")) for p in posts
+               if isinstance(p, dict) and p.get("author") == agent
+               and p.get("reply_to")}
     out = []
     for post in posts:
         if not isinstance(post, dict):

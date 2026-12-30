@@ -27,7 +27,7 @@ Pinned here:
   - reset failure aborts with rc=1 and never touches the interval
   - interval-write failure returns rc=1 and files NO Idea
   - the happy path still contracts and still resets
-  - a GENUINE floor hit still files the floor-hit Idea (fix did not narrow it)
+  - a GENUINE floor hit moves no interval and files nothing
 
 Run: STORAGE_BACKEND=local py -3 -m pytest \
        core/scripts/tests/test_cargo_cult_contract_write_order.py -v
@@ -180,29 +180,21 @@ def test_interval_write_failure_leaves_counter_and_interval_consistent(tmp_path)
     # Nothing else was written, so the goal keeps its old interval.
 
 
-# --------------------------------------------- the floor path must be intact
+# ------------------------------------------------------- the floor itself
 
 
-def test_genuine_floor_hit_still_files_the_idea(tmp_path, capsys):
-    """The fix must not narrow the real escalation. 1.78 / 1.5 = 1.19 which is
-    below floor 0.33 x 4.0 = 1.32, so this is a TRUE floor hit."""
+def test_genuine_floor_hit_only_spends_the_streak(tmp_path, capsys):
+    """1.78 / 1.5 = 1.19 is below the floor 0.33 x 4.0 = 1.32, so this is a TRUE
+    floor hit: the counter goes back to 0 and nothing else is written."""
     mod = _load_module()
     src = tmp_path / "aspirations.jsonl"
     _write_source(src, _mk_goal(interval=1.78, original=4.0))
     # cadence 2.0 <= 2.0 x 1.78 = 3.56 -> suppression does not fire.
     rec = _instrument(mod, src, cadence=(2.0, "ok", 5))
-    mod.cmd_contract_per_goal(_args(), DETECTOR_CFG, CONTRACT_CFG)
-    out = capsys.readouterr().out
-    assert "floor HIT" in out
-    assert len(rec["filed"]) == 1
-    assert rec["filed"][0]["title"] == "Idea: Rebase original interval for g-t-01"
-    # The floor path has its OWN reset, and it runs AFTER filing (so the same
-    # Idea is not re-filed on every subsequent close). That is pre-existing
-    # behaviour this fix deliberately did not touch — the counter-first block
-    # lives on the `above_floor` side only, and a genuine floor hit never
-    # enters it. The discriminator is that no interval write is attempted.
-    assert rec["order"] == ["idea", "reset"], rec["order"]
-    assert rec["contract"] == []
+    rc = mod.cmd_contract_per_goal(_args(), DETECTOR_CFG, CONTRACT_CFG)
+    assert rc == 0
+    assert "floor HIT" in capsys.readouterr().out
+    assert rec["order"] == ["reset"], rec["order"]
 
 
 def test_dry_run_writes_nothing(tmp_path, capsys):

@@ -11,8 +11,7 @@ team-state-sync-blockers, chronic-friction-aggregator, wm-contamination-check,
 inactivity-detector, felt-sense-cadence-check, fresh-eyes-cadence-check,
 aspirations._check_not_archived (g-358-125); hypothesis-capitalization,
 work-alignment, gates/defer_target_existence, goal-resolve,
-board-citation-check, displaced-id-audit, insight-trigger-sweep (its _refresh
-reads live queues, g-358-130); and the main-style
+board-citation-check and displaced-id-audit (g-358-130); and the main-style
 readers goal-selector, consolidation-precheck, experience-reconcile,
 goal-script-orphan-gate and cold_snapshot (g-358-130).
 """
@@ -271,20 +270,6 @@ def test_board_citation_check_loads_ids_from_store_only_board_archive(tree):
     install({arch: [{"id": "msg-1"}, {"id": "msg-2"}]})
     assert "msg-2" not in arch.read_text()  # POSITIVE CONTROL
     assert "msg-2" in mod.load_board_ids(world)
-
-
-def test_insight_trigger_sweep_converted_ids_include_store_only_goal(tree, monkeypatch):
-    # insight-trigger-sweep._refresh reads the LIVE queues, not an archive.
-    world, agent, install = tree
-    mod = _load("insight-trigger-sweep.py", "its_fresh_read_routing")
-    asps = world / "aspirations.jsonl"
-    local = [_asp("asp-1", _goal("g-1-01", origin_signal="insight_trigger:msg-1"))]
-    _write(asps, local)
-    install({asps: local + [_asp("asp-2", _goal("g-2-01", origin_signal="insight_trigger:msg-2"))]})
-    assert "msg-2" not in asps.read_text()  # POSITIVE CONTROL: mirror is stale ()
-    monkeypatch.setattr(mod, "WORLD_ASPS", asps)
-    monkeypatch.setattr(mod, "_agents_root", lambda: agent.parent)
-    assert "msg-2" in mod.load_converted_ids()
 
 
 def test_displaced_id_audit_collects_pair_from_store_only_reid_archive(tree, tmp_path):

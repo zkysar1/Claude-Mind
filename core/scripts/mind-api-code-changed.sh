@@ -16,6 +16,7 @@
 #                                            core/scripts/coordination_merge.py
 #                                            core/scripts/owncloud_sync.py
 #                                            core/scripts/owncloud_sweep_owner.py
+#                                            core/scripts/skill_ledger_carrier.py
 #                                            core/scripts/retrieve.py
 #                                            core/scripts/tree_idf.py
 #                                            core/scripts/trigger_firings.py
@@ -34,7 +35,6 @@
 #                                            core/scripts/outbound_data_class.py
 #                                            core/scripts/env.py
 #                                            core/scripts/goal_id_patterns.py
-#                                            core/scripts/intake_pressure.py
 #                                            core/scripts/context_reads.py
 #                                            core/scripts/lock_lease.py
 #                                            core/scripts/tree_lock.py
@@ -57,10 +57,13 @@
 #                                            core/scripts/booked_run.py
 #                                            core/scripts/reducer_selection_policy.py
 #                                            core/scripts/turn_open.py
-#                                            core/scripts/generation_phase_gate.py
-#                                            core/scripts/board.py
 #                                            core/scripts/body_manners.py
 #                                            core/scripts/standing_subject.py
+#                                            core/scripts/experience_relay.py
+#                                            core/scripts/body_capture_carrier.py
+#
+#      experience_relay.py + body_capture_carrier.py added 2026-12-27 (): the experience add endpoint imports the relay
+#      in its refusal branch, the pull cycle runs the relay's intake, and the relay pushes through the carrier.
 #
 #      standing_subject.py added 2026-12-24 (): body_manners imports it for the one question before a home's
 #      standing goal closes. The daemon never reaches that function; the test counts every import.
@@ -68,11 +71,6 @@
 #      body_manners.py added 2026-12-23 (). core/scripts/gates/intake_route.py, which the pathspec covers as a gate,
 #      imports it to ask whether this Mind has a body, so the daemon holds it in-process while its own path was not in the
 #      pathspec. Another instance of guard-7548's shape; test_daemon_import_surface.py was red on it in the scoped run.
-#
-#      generation_phase_gate.py + board.py added 2026-12-21 ( item 2). peer_surface.py, which is in the list,
-#      imports DEFAULT_ACTIONABLE_TYPES from the first at module top (since bfdd809238), and the first imports board inside
-#      a function (since 09e476dc1e), so the daemon can hold both while neither path was in the pathspec. The next
-#      instance of guard-7548@ayoai-mind's shape; test_daemon_import_surface.py was red on it from 2026-12-18.
 #
 #      turn_open.py added 2026-12-15 (bravo; the import landed with ). mind_api/src/endpoints/aspirations_write.py
 #      imports its open-merge-TURN recogniser at module top for claim()'s early admission, so the daemon holds it
@@ -160,16 +158,6 @@
 #      would have skipped the restart, and the daemon would have kept recording reads with the OLD
 #      scope rules. Caught by test_daemon_import_surface.py in the scoped run that landed the import.
 #      The ninth instance of guard-7548's shape.
-#
-#      intake_pressure.py added 2026-10-30 (, fixed inside the  release
-#      cut). mind_api/src/endpoints/aspirations_write.py imports gates.intake_route at module
-#      top and core/scripts/gates/intake_route.py imports intake_pressure at module top, so the
-#      daemon holds the module in-process through the gate evaluators while its own path was not
-#      in the pathspec. A commit touching ONLY intake_pressure.py diffed clean, post-commit
-#      skipped the restart, and the daemon kept serving the OLD parking thresholds and burn
-#      meter. test_daemon_import_surface.py was red on it at HEAD from the day the module landed
-#      (1e97754429, 2026-10-28) and the deployment-shaped A/B of the next cut read it as a new
-#      red against the previous tag. The eighth instance of guard-7548's shape.
 #
 #      goal_id_patterns.py added 2026-10-13 (, worker Body alpha). The
 #      shared goal-id pattern module: mind_api/src/endpoints/aspirations_write.py
@@ -375,6 +363,7 @@ DAEMON_PATHSPEC=(
     core/scripts/coordination_merge.py
     core/scripts/owncloud_sync.py
     core/scripts/owncloud_sweep_owner.py
+    core/scripts/skill_ledger_carrier.py
     core/scripts/retrieve.py
     core/scripts/tree_idf.py
     core/scripts/trigger_firings.py
@@ -395,7 +384,6 @@ DAEMON_PATHSPEC=(
     core/scripts/outbound_data_class.py
     core/scripts/env.py
     core/scripts/goal_id_patterns.py
-    core/scripts/intake_pressure.py
     core/scripts/context_reads.py
     core/scripts/lock_lease.py
     core/scripts/tree_lock.py
@@ -425,12 +413,12 @@ DAEMON_PATHSPEC=(
     core/scripts/reducer_selection_policy.py
     # claim() admits an early recurring claim whose merge TURN is open through it, imported at module top ()
     core/scripts/turn_open.py
-    # peer_surface.py imports the first at module top; the first imports board inside a function ()
-    core/scripts/generation_phase_gate.py
-    core/scripts/board.py
     # the intake gate asks it whether this Mind has a body ()
     core/scripts/body_manners.py
     core/scripts/standing_subject.py
+    # experience add relays a refused record, and the pull cycle takes relayed records in ()
+    core/scripts/experience_relay.py
+    core/scripts/body_capture_carrier.py
 )
 
 # --print-pathspec: emit the boundary, one entry per line, exit 0. For consumers

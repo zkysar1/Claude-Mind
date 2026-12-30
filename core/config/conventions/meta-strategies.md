@@ -34,6 +34,7 @@ The agent reads these to guide improvement procedures and writes to them during 
 | `meta-set.sh <file> <dotpath> <value>` | Set a field (bounds-validated, auto-logged) | Confirmation |
 | `meta-set.sh <file> <dotpath> <value> --repair --reason "<what it repairs>"` | Set a field to REPAIR a value that is already corrupt: logged with `repair: true`, registers no backpressure monitor | Confirmation |
 | `meta-set.sh <file> <dotpath> --remove --expect <json>` | Undo a list APPEND: remove the LAST element of the list, and only while it is still `<json>` | Confirmation |
+| `config-set.sh <config-file> <setting> <value> --reason ... --triggered-by ... [--session N]` | Tune one `core/config` setting: bounds-checked override in `config-overrides.yaml`, read back, logged to `config-changes.yaml`. `meta-set.sh` refuses a dotted path there | JSON: `set`, `unchanged`, `refused` or `failed` |
 | `meta-log-append.sh` | Append JSON from stdin to meta-log.jsonl | `{"status":"logged","path":…,"offset":…,"bytes":…}` |
 | `meta-log-window.sh [--last 20] [--json]` | The newest N dated records (by day, not file position), changes grouped by strategy_file and signals by event; undated and bad lines counted | Text or JSON |
 | `meta-impk.sh compute --window <k> --metric <name>` | Compute improvement velocity | JSON |

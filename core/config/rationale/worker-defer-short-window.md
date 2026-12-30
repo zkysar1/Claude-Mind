@@ -45,9 +45,10 @@ runs the writer's own `--dry-run` first and reads `holds_now` (the wait fails no
 not `selector_skip`). A wait that holds the goal is stored alone, with `deferred_until`
 set and no `defer_reason`: the failing wait hides the goal, and the first select-walk
 after it passes offers the goal, where the pair waited for the reducer sweep. A wait
-that already passes, a `selector_skip` wait, no predicate, or a dry run that cannot
-answer keeps the pair. `--window short` and `--window long` still force either shape,
-and `--window short` still needs the predicate.
+that already passes, a `selector_skip` wait, or a dry run that cannot answer keeps the
+pair. `--window short` and `--window long` still force either shape, and `--window short`
+needs a wait to store: `--predicate-file`, `--waits-on` or a moment in `--gate`. Words
+alone are refused in either shape (g-353-13854, `worker-defer-predicate.md`).
 
 One invariant sits under item 2 above. A not-due release holds the goal out of every
 walk for 12 h by itself (`reducer_selection_policy.goal_not_due_release_at`), and only

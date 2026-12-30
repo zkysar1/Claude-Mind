@@ -65,12 +65,17 @@ target has ALREADY gone terminal is moot — acting on it decides about
 finished work AND can clobber the completer's outcome_note (incident
 g-335-94: a stale zeta trigger for g-335-94, which completed ~1 min after
 the post, drove a moot select decision + overwrote bravo's outcome_note).
-Mirrors insight-trigger-sweep audit_stale (rb-1150) into the LLM
-select-path. For each affected goal-id, read its current status
-(Bash: aspirations-read.sh --source <world|agent> --id asp-<NNN>, then find
-the goal by id — the aspiration is the g-<NNN>-* prefix). Filter to
-NON-terminal affected goals; a goal whose status is completed/skipped/
-expired is terminal.
+`insight-trigger-scan.sh` reads each affected goal's status and acks the
+trigger as stale when all of them are completed, skipped or expired.
+
+## Why a finding is a note on the goal it affects, not a goal of its own [Phase 2.07 insight scan]
+
+Until 2026-12-26 an `invalidates` finding was answered with an `Investigate:`
+goal about the affected goal. That left two open goals where there had been one,
+and the affected goal's executor saw neither the finding nor the other goal. The
+finding now goes on the affected goal's `progress_note`, which the claim tells its
+executor to read first; the person about to do the work is the one who can tell
+whether its premise is gone, and a goal without a premise closes on the spot.
 
 ## Why a failed string precondition advances lastAchievedAt [Precondition Gate]
 

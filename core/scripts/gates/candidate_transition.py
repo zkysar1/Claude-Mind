@@ -381,12 +381,14 @@ PROMOTE_RULE = ("goal-intake-management.md §2: a promote names its promoter "
 #: import the groomer's script. test_candidate_transition_gate pins them equal.
 NECESSITY_CLASSES = {
     "owner": "the owner asked for it, or it delivers an outcome the owner named",
-    "blocker": "a live open goal cannot finish without it (cite that goal)",
-    "defect": "a measured defect that reaches users, money, security, safety or data",
+    "blocker": "a live goal that is HIGH or in progress cannot finish without it, and its "
+               "blocked_by says so (cite that goal)",
+    "defect": "a measured defect that hurts somebody outside the fleet, or costs money, security, "
+              "safety or data, within two weeks if nobody fixes it. A check we do not have yet is no "
+              "defect, and a flaw in the fleet's own tools is one only when it does that harm",
     "closing": "remaining work of an aspiration being closed (cite the aspiration)",
-    "detection": "restores or adds detection of a failure we cannot see today",
-    "supply": "worker Bodies parked for want of work in the last 6 h and a worker may take "
-              "this goal (cite the park post)",
+    "supply": "the queue is short of ready work right now (cite the goal's aspiration). While it is "
+              "full, only a parked worker's own pull takes one",
 }
 CITE_RE = _re.compile(r"(g-\d+-\d+(?:-[a-z0-9]+)*|asp-\d+"
                       r"|msg-\d{8}-\d{6}-[a-z][a-z0-9-]*-\d+|rb-\d+|guard-\d+)\Z")

@@ -196,7 +196,10 @@ Read agents/<agent>/self.md
   → compute days_since_self_updated = (today - last_updated).days
 
 # 2.3 Self of partner agent(s) — cross-agent alignment check
-Bash: team-state-read.sh --json | bash core/scripts/partner-snapshot.sh --detail --completions 20
+Bash: bash core/scripts/fresh-eyes-briefing-reads.sh --program   # Bash timeout 600000
+  # 2.3, 2.4 and 2.6b in order, a block each. FAILED = UNMEASURED, never empty:
+  # run its `not read` fallback alone. A block in a file: Read it whole.
+# block: team-state-read.sh --json | bash core/scripts/partner-snapshot.sh --detail --completions 20
   (rc 3: UNMEASURED, say so)
 FOR EACH partner_agent with a `▸ Partner (<name>)` line:
     Read <partner_agent>/self.md (if exists)
@@ -204,7 +207,7 @@ FOR EACH partner_agent with a `▸ Partner (<name>)` line:
       → compute days_since_partner_self_updated
 
 # 2.4 Cross-agent aspiration portfolio — the world queue
-Bash: program-portfolio.sh --json   # rc 2: portfolio UNMEASURED; say so in the briefing
+# block: program-portfolio.sh --json   # FAILED or rc 2: portfolio UNMEASURED; say so in the briefing
 Use its numbers as computed. Completion is `progress.completed_goals` /
 `progress.total_goals`, never a tally of `goals[]` (guard-3410): that array is an
 activity projection, elided in the compact summary, and a tally once read 0.000
@@ -237,17 +240,11 @@ Bash: pending-questions-read.sh --all-agents   # this agent's and every partner'
 # signal 2.6 never reads. Same omission rb-1279 caught for fresh-eyes-review
 # (self_evolution_signals_count=0 while a self-drift finding sat unread);
 # fresh-eyes-review closed it in Phase 2.3b — this is the program-scope sibling.
-# --unread-only (g-115-2490, parity with g-115-2486's fresh-eyes-review fix):
-# count only UNACTIONED drift signals. A signal ACTIONED via `board.py mark-read`
-# (consumed into concrete work, or retired with a resolution note) drops out so
-# it stops re-counting as net-divergent residue every review within the 60d
-# window. Orthogonal to the deliberate no-agent-scoping below (SCOPE note):
-# --unread-only filters by the REVIEWING agent's read-state, NOT by who the
-# signal is about — program-wide drift is still read program-wide, it just stops
-# counting once the reviewing agent has actioned (marked-read) it.
+# --unread-only (g-115-2490): only UNACTIONED drift signals count.
 # Channels and tags CORRECTED 2026-07-30 (g-001-268); WHY:
 # core/config/rationale/fresh-eyes-review-signal-history.md § fresh-eyes-program 2.6b
-Bash: bash core/scripts/fresh-eyes-program-prepass.sh --drift-posts   # the two reads below, filtered to the script's DRIFT_TAGS
+# block: the two reads below, filtered to the script's DRIFT_TAGS. FAILED:
+Bash: bash core/scripts/fresh-eyes-program-prepass.sh --drift-posts
 # A channel "not read", or no board_signals line: run these and filter by hand
 # to DRIFT_TAGS (grep -A1 '^DRIFT_TAGS' core/scripts/fresh-eyes-program-prepass.py):
 Bash: board-read.sh --channel coordination --since 60d --unread-only --json
@@ -357,22 +354,6 @@ Exit 3, or 2 again: report the reason, stop the fire.
 Classify the review outcome via the deterministic helper and act on it.
 No escalation to the user — the agent decides and proceeds autonomously.
 
-For fresh-eyes-program, an `act_now` decision applies the `world/program.md`
-edit inline and it finalizes IMMEDIATELY (status=final), then posts a
-`program-change` entry to the `decisions` board for POST-HOC partner review —
-the guard-380 "notify after, revert if wrong" model. Partners read the
-decisions-board post during `/prime` Phase 2 and revert via git if they
-disagree. NOTE: the cross-agent *pre-ack* flow documented in
-world/conventions/self-program-evolution.md Phase 6 (propose → partners
-ack/reject → finalize) is **DESIGNED BUT NOT IMPLEMENTED** (g-115-1619 verified
-2026-06-23: `program-change-propose.py` + `program-ack-sweep.py` were never
-built). Do NOT assume an `act_now` Program edit sits in `awaiting_acks` — it is
-live the moment `evolution-complete.sh` finalizes it. The LLM applies the Edit;
-`evolution-complete.sh` finalizes it AND posts the `program-change` entry to the
-decisions board itself. Do NOT post it by hand: a second post duplicates the
-entry partners review (guard-4140). Read the decisions board and confirm the
-entry is there instead. (Corrected 2026-12-19: this said the script does not post.)
-
 Extract signals from the Phase 3 briefing synthesis (scored 0..1 unless
 noted) and pass to the helper. Note `partner_alignment_score` is REQUIRED
 for fresh-eyes-program — derived from comparing per-agent Self emphases
@@ -396,19 +377,10 @@ Bash: echo "$SIGNALS_JSON" | bash core/scripts/self-assess-and-decide.sh --revie
 
 Branch on decision:
 
-- **`act_now`** — apply the Program edit inline via Edit on
-  `world/program.md`. The Phase 2 hooks
-  (`evolution-prepare.sh` → `evolution-record.sh`) capture as a
-  program-evolution stub; invoke `bash
-  core/scripts/evolution-complete.sh --latest-stub program --reasoning
-  "<≥80-char rationale citing fresh-eyes-program briefing signals + Phase
-  3 evidence>" --signal-source fresh-eyes-program` to finalize. For
-  material classification, `evolution-complete.py` finalizes the edit
-  immediately and posts a `program-change` entry to the `decisions` board
-  for post-hoc partner review (guard-380 model). The D2 cross-agent pre-ack
-  flow (`program-change-propose.py` → `awaiting_acks` → `program-ack-sweep.py`)
-  is **NOT IMPLEMENTED** (g-115-1619) — the edit is live on finalize, not
-  pending ack.
+- **`act_now`** (rare) — Read `core/config/fresh-eyes-act-now.md` § fresh-eyes-program
+  and follow it: the Program edit, then `evolution-complete.sh --latest-stub program`,
+  which finalizes it live (no partner pre-ack) and posts the `program-change` entry
+  itself (never hand-post, guard-4140).
 - **`act_later`** — file an Idea goal:
   `_et="$(bash core/scripts/escalation-target.sh)"; echo '<JSON>' | bash core/scripts/aspirations-add-goal.sh --source "${_et##* }" "${_et%% *}"`, JSON:
   `{"title":"Idea: Program refinement - <one-line>",
@@ -506,7 +478,7 @@ does NOT end with text output.
 - **Called by**: User (`/fresh-eyes-program`), `/aspirations-precheck`
   Phase 0.5e.5 (`/fresh-eyes-program --cadence`)
 - **Calls**: `fresh-eyes-cadence-check.sh --config-block fresh_eyes_program`,
-  `program-portfolio.sh`,
+  `fresh-eyes-briefing-reads.sh --program`, `program-portfolio.sh`,
   `wm-read.sh`, `wm-set.sh`, `team-state-read.sh`, `board-read.sh`, `world-cat.sh`,
   `self-assess-and-decide.sh`, `fresh-eyes-finish.sh`, `board-post.sh`, `journal-add.sh`,
   `/tree add`, `/tree edit`, `tree-read.sh`, `reasoning-bank-add.sh`,
@@ -524,27 +496,10 @@ does NOT end with text output.
 - **Does NOT modify**: `world/program.md` (unless Phase 5.5 returns act_now),
   `agents/<agent>/self.md`, `<partner>/self.md`, aspiration priorities,
   pending-questions. No email is sent.
-
-## Relationship to Existing Mechanisms
-
-| Mechanism | Scope | Trigger | User-facing? |
-|-----------|-------|---------|--------------|
-| `sq-012` | Per-agent single-outcome self-purpose check | Post-goal | Only for material changes |
-| `aspirations-strategic-scan` S3b | Portfolio category coverage | Autonomous cadence (5 goals / 4h) | No |
-| `aspirations-evolve` | Portfolio gap + dev-stage tuning | Autonomous cadence (15 goals / 12h) | No |
-| `/priority-review` | Portfolio ranking | User pull | Yes, but pull-only |
-| `/fresh-eyes-review` | **Per-agent Self + portfolio** | **25 goals cadence** | **No — local audit** |
-| `/fresh-eyes-program` | **World shared purpose + team alignment** | **100 goals cadence** | **No — local audit** |
-
-Fresh-eyes-program is the periodic self-audit at the world-purpose scope.
-It does NOT replace any of the above. sq-012 catches per-goal purpose
-drift, fresh-eyes-review catches per-agent Self drift every 25 goals,
-strategic-scan watches category concentration autonomously, evolution runs
-gap analysis, priority-review is the user's anytime portfolio pull.
-Fresh-eyes-program is the less-frequent "step back and examine the shared
-purpose" that the per-agent rituals never surface because their scope is
-Self, not Program. The user reviews all changes via git log and tracked
-signals.
+- **Relationship to sq-012, strategic-scan, evolve, `/priority-review` and
+  `/fresh-eyes-review`** (it replaces none of them):
+  `core/config/rationale/fresh-eyes-review-signal-history.md` § fresh-eyes-program:
+  Relationship to Existing Mechanisms.
 
 ## Return Protocol
 

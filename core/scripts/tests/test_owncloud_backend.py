@@ -2090,21 +2090,21 @@ def test_g115_2178_no_baseline_absent_still_downloads(cloud):
 
 def test_g115_2178_manifest_read_error_fails_closed(cloud, tmp_path, monkeypatch):
     """Route 2: the manifest read raises -> baseline_md5=None via the except ->
-    FAIL CLOSED ('no_clobber'). Monkeypatch owncloud_sync._load_manifest_strict
+    FAIL CLOSED ('no_clobber'). Monkeypatch owncloud_sync._read_manifest_whole
     to raise; the decision reaches it through _manifest_peek (g-378-13964), which
-    resolves the patched name at call time. The decision reads the strict loader
-    since g-115-13068; the _load_manifest patch stays as a tripwire (guard-6894).
+    resolves the patched name at call time. The decision reads strictly since
+    g-115-13068; the _load_manifest patch stays as a tripwire (guard-6894).
     The manifest FILE must exist, as it does whenever a real read can raise: an
     absent manifest is the strict loader's {}, the ABSENT baseline of the test
     above, and the peek answers it without calling the loader."""
     import owncloud_sync
 
-    def _boom():
+    def _boom(*_a, **_kw):
         raise RuntimeError("simulated manifest corruption")
 
     _write_sync_manifest(tmp_path, {})
     monkeypatch.setattr(owncloud_sync, "_MANIFEST_PEEK", None)
-    monkeypatch.setattr(owncloud_sync, "_load_manifest_strict", _boom)
+    monkeypatch.setattr(owncloud_sync, "_read_manifest_whole", _boom)
     monkeypatch.setattr(owncloud_sync, "_load_manifest", _boom)
     b = _backend(cloud)
     p, etag = _put_and_local(cloud, b, "world/store.jsonl",
@@ -2266,3 +2266,46 @@ def test_delete_drops_the_freshness_stamp(cloud):
 
     b.delete(p)
     assert str(p) not in b._cache_check
+
+
+# --- what the object cache answers is held against the store's HEAD () ---
+_PLAIN = b"a line of the file\n" * 50
+
+
+def _multipart(cloud, key):
+    s3 = cloud["s3"]
+    up = s3.create_multipart_upload(Bucket=BUCKET, Key=key)["UploadId"]
+    part = s3.upload_part(Bucket=BUCKET, Key=key, UploadId=up, PartNumber=1, Body=_PLAIN)["ETag"]
+    s3.complete_multipart_upload(Bucket=BUCKET, Key=key, UploadId=up,
+                                 MultipartUpload={"Parts": [{"ETag": part, "PartNumber": 1}]})
+
+
+@pytest.mark.parametrize("stored, cached, from_store", [
+    ("plain", _PLAIN, 0),
+    ("plain", b"", 1),
+    ("plain", _PLAIN[:400], 1),
+    ("gzipped", _PLAIN, 0),
+    ("gzipped", b"", 1),
+    ("gzipped", None, 1),  # None: the stored bytes, not decoded
+    ("multipart", _PLAIN, 0),  # its ETag is no md5, so there is nothing to hold the answer against
+], ids=["whole", "empty", "cut-short", "gzipped-whole", "gzipped-empty", "gzipped-raw", "multipart"])
+def test_the_object_cache_is_believed_only_when_the_md5_agrees(cloud, monkeypatch, stored, cached, from_store):
+    """A file that the cache was still writing came back empty under the right ETag, became the mirror
+    file and its baseline, and nothing ever fetched it again."""
+    from _owncloud_codec import put_kwargs
+    b = _backend(cloud)
+    p = cloud["root"] / "world" / "f.txt"
+    key, s3 = b._s3_key(p), cloud["s3"]
+    if stored == "multipart":
+        _multipart(cloud, key)
+    else:
+        s3.put_object(Bucket=BUCKET, Key=key, **(put_kwargs(_PLAIN) if stored == "gzipped" else {"Body": _PLAIN}))
+    real, gets = s3.get_object, []
+    if cached is None:
+        cached = real(Bucket=BUCKET, Key=key)["Body"].read()
+        assert cached != _PLAIN
+    monkeypatch.setattr(s3, "get_object", lambda **kw: gets.append(kw["Key"]) or real(**kw))
+    monkeypatch.setattr(b, "_cache_fetch", lambda _key, _etag: cached)
+
+    assert b.read_bytes(p, force_fresh=True) == _PLAIN
+    assert gets == [key] * from_store

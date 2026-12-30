@@ -635,10 +635,9 @@ gates:
       CLI-only-check orphaning: aspirations.py::validate_goal has checked
       intended_agent against the live vocabulary since g-282-02 while the
       daemon _validate_goal subset omitted it. Measured: 5 live goals carried
-      "agent"/"reducer"/"any", all filed by insight-trigger-sweep.py copying
+      "agent"/"reducer"/"any", all filed by a script (since removed) that copied
       the board tag requires_action_by:<x> verbatim (data normalized to
-      'either' the same day; the sweep now normalizes off-roster targets
-      itself before filing, so this gate is the backstop for hand filings).
+      'either' the same day).
       Fail-open on an unresolvable or empty roster (rb-1028) — a fresh
       install must not refuse its first agent's own name. ADD sites only,
       never _validate_goal: legacy off-vocab carriers can arrive via merge
@@ -731,7 +730,7 @@ gates:
     fp_cost: low
     fn_cost: medium
     fp_description: "Legit goal needs concrete signal added; agent supplies origin_signal or overrides (~10s)."
-    fn_description: "Make-work goal slips through; one wasted iteration on category-label goal (B2.5 saturation class)."
+    fn_description: "Make-work goal slips through; one wasted iteration on category-label goal."
     rb_evidence: ["rb-466"]
     tuning_notes: "Closed allowlist (ALLOWED_PREFIXES tuple). Tuning is via prefix-set expansion as new agent classes emerge — not keyword fuzziness."
     retirement_eligible: true
@@ -1547,7 +1546,7 @@ gates:
     fp_cost: low
     fn_cost: medium
     fp_description: "A wait meant to stay shut until its safety time is refused and costs one --override-blind-window line."
-    fn_description: "A probe with no --safety-after, a value the probe cannot read, or a wait written by a path other than this setter is not asked. The goal then stays hidden until its safety time, or for good when it has none."
+    fn_description: "A probe with no --safety-after, a value the probe cannot read, or a wait written by a path other than this setter is not asked. The goal then stays hidden until its safety time, or until the time limit its writer gave it when it has none (net_at, g-353-13847)."
     rb_evidence: ["guard-142"]
     tuning_notes: "Built under g-378-19020, after the 2026-12-17 census read 4 of 74 stored probe waits blind before their safety time."
     retirement_eligible: false
@@ -1568,6 +1567,24 @@ gates:
     fn_description: "A channel name the shell builds from a variable is not read, a wait written by a path other than this setter is not asked, and a board folder or store that cannot be read allows the wait. The goal then stays hidden until its safety time, or for good when it has none."
     rb_evidence: ["guard-142", "guard-5121"]
     tuning_notes: "Built under g-306-858. board-read.sh answers a channel with no file with rc 0, so a wait on it reads as a quiet channel for ever (g-378-18917 had such a wait after its pull request had merged). A channel exists when it has a live, archive or date-segment file here or in the store, so an existing but quiet channel passes. Fails open (guard-142). One gate-firings row per introduced wait that reads a channel: block, override, pass or fail_open."
+    retirement_eligible: false
+
+  - id: precondition-cannot-start
+    script: core/scripts/goal-precondition-set.py
+    embedded: true
+    instrumented: true
+    sites:
+      - { file: "core/scripts/goal-precondition-set.py", phase: "main(), step 4f, first of the refusals at store time; asked only about an introduced entry that is no pin and stands beside none" }
+    dominant_risk: FN
+    asymmetry_magnitude: medium
+    keyword_bias: strict
+    override_flag: null
+    fp_cost: low
+    fn_cost: medium
+    fp_description: "A check whose script exists on one other machine only is refused here until it says box_local true. A check whose script is newer than this machine's copy is refused until the machine has pulled."
+    fn_description: "A script that starts and then calls a missing one, and a wait written by a path other than this setter, are not seen. The goal then stands behind a check that never sees its event until the time limit its writer gave it."
+    rb_evidence: []
+    tuning_notes: "Built under g-353-13854. The verdict is the evaluator's launch_failed (the shell's rc 126 or 127), never a match on the text. Census of 2026-12-28 before it shipped (all goals but the archived ones): 625 stored waits, 287 with a command, 1 naming a script that neither the repository nor the world holds (g-363-426); before that g-391-433. One gate-firings row per refusal."
     retirement_eligible: false
 
   - id: defer-self-holder
@@ -1948,7 +1965,6 @@ pending_audit:
   - audit-schema-gate.py
   - encode-stable-facts-gate.py
   - findings-gate.py
-  - insight-trigger-gate.py
   - quiescence-gate.py
   - scripts-referenced-gate.py
   - self-drift-gate.py

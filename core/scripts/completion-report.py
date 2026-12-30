@@ -28,7 +28,9 @@
       agents/<agent>/temp/scratch/$MIND_SID/), in a new completion-gather-* folder
       per run. A step that exits non-zero, times out, is not reached inside BUDGET_S
       or prints non-JSON where its step reads JSON is `failed` with its rc and
-      stderr, never an empty value; the other steps still run.
+      stderr, never an empty value; the other steps still run. The printed index
+      is also written to <run folder>/index.json, which completion-contribution.sh
+      --gather reads (a failed write adds index_error and changes nothing else).
 
 Exit: window 0; close 0 when it ran (notify_rc says what happened); gather 0 when
 every step it ran is ok, 1 when any failed; 2 usage.
@@ -51,6 +53,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import body_manners  # noqa: E402  (body_present: is this a Mind with a body, )
 from _paths import PROJECT_ROOT, WORLD_DIR, agent_dir  # noqa: E402
 from _runtime_bash import bash_cmd  # noqa: E402
 
@@ -179,11 +182,14 @@ def close(agent: str, since: str, read_start: str, notes_file: str = "", allow_d
     if dry_run:
         nargs.append("--dry-run")
     sent = run("notify-user.sh", *nargs)
-    notice = _open_notice(run) if sent.returncode == 5 else ""
-    out.update(notify_rc=sent.returncode,
-               meaning=f"no transport configured: the fallback goal {notice} is still open, so file none"
-               if notice else MEANING.get(sent.returncode, "unknown exit code"),
-               fallback_needed=sent.returncode == 5 and not notice)
+    no_file = ""
+    if sent.returncode == 5:
+        if body_manners.body_present():  # a home: nobody there reads a goal as a notice ()
+            no_file = f"no transport configured, and in a home no goal stands in for it: file none; the report is {rel(md)}"
+        elif notice := _open_notice(run):
+            no_file = f"no transport configured: the fallback goal {notice} is still open, so file none"
+    out.update(notify_rc=sent.returncode, meaning=no_file or MEANING.get(sent.returncode, "unknown exit code"),
+               fallback_needed=sent.returncode == 5 and not no_file)
     if sent.returncode not in (0, 4):
         out["notify_tail"] = (sent.stderr or sent.stdout or "").strip()[-300:]
     return out
@@ -387,11 +393,16 @@ def gather(agent: str, since: str, out_dir=None, run=None, session: Path | None 
              f"no window goal ids ({why_no_p1}); the step's fail-open applies")
     do("14_grant_uses", "grant-use.sh", ["report", *s_args])
 
-    return {"since": since, "dir": _rel(run_dir), "budget_s": budget, "elapsed_s": round(clock() - start, 1),
-            "failed": [k for k, v in steps.items() if v["status"] == "failed"],
-            "skipped": [k for k, v in steps.items() if v["status"] == "skipped"],
-            "stderr": [k for k, v in steps.items() if v.get("err") or v.get("err_file")],
-            "steps": steps}
+    index = {"since": since, "dir": _rel(run_dir), "budget_s": budget, "elapsed_s": round(clock() - start, 1),
+             "failed": [k for k, v in steps.items() if v["status"] == "failed"],
+             "skipped": [k for k, v in steps.items() if v["status"] == "skipped"],
+             "stderr": [k for k, v in steps.items() if v.get("err") or v.get("err_file")],
+             "steps": steps}
+    try:  # completion-contribution.sh --gather reads it; a failed write changes nothing else
+        (run_dir / "index.json").write_text(json.dumps(index), encoding="utf-8")
+    except (OSError, TypeError, ValueError) as e:
+        index["index_error"] = f"index.json not written: {e}"
+    return index
 
 
 def main(argv=None) -> int:

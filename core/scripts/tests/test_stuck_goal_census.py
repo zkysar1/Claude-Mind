@@ -118,6 +118,43 @@ def test_an_old_untouched_pending_goal_starves_unless_a_stored_wait_holds_it():
     assert _cause(_goal(age_h=10)) == "MOVING"
 
 
+@pytest.mark.parametrize("fields, cause", [
+    ({"blocked_by": ["g-2"]}, "BLOCKED"),
+    ({"blocked_by": "g-2"}, "BLOCKED"),                       # the field can be a bare string
+    ({"blocked_by": ["g-done"]}, "STARVED"),                  # the goal it names is not open any more
+    ({"blocked_by": ["g-2"], "source": "agent"}, "BLOCKED"),  # an agent goal behind a world goal
+    ({"blocked_by": ["g-3"]}, "STARVED"),                     # g-3 is open in the agent queue only
+    ({"blocked_by": ["g-3"], "source": "agent"}, "BLOCKED"),
+    ({"blocked_by": []}, "STARVED"),
+    ({"deferred_until": _at(-1)}, "BLOCKED"),
+    ({"deferred_until": _at(1)}, "STARVED"),
+])
+def test_a_goal_that_waits_its_turn_is_not_starved(fields, cause):
+    open_ids = {("world", "g-2"), ("agent", "g-3")}
+    assert SGC.classify(_goal(age_h=100, **fields), NOW, None, open_ids)[0] == cause
+
+
+def test_a_goal_behind_one_in_progress_waits_and_the_one_in_progress_is_not_counted():
+    rows, busy = [_goal("g-1", age_h=100, blocked_by=["g-2"])], [_goal("g-2", status="in-progress")]
+    rep = SGC.census(rows, NOW, busy=busy)
+    assert (rep["goals"], rep["table"]["BLOCKED"]["HIGH"], rep["alarms"]) == (1, 1, [])
+    assert [a["kind"] for a in SGC.census(rows, NOW)["alarms"]] == ["STARVED"], "control: nobody holds g-2"
+
+
+def test_the_live_read_asks_for_goals_in_progress_and_leaves_them_out_of_the_table(monkeypatch, capsys):
+    t = _wall_now()
+    held = {"pending": [_goal("g-1", age_h=100, blocked_by=["g-2"], now=t)],
+            "in-progress": [_goal("g-2", status="in-progress", now=t)]}
+
+    def call(args, input_text=None, timeout=600):
+        return 0, json.dumps(held.get(args[2], [])) if "--goal-status" in args else "", ""
+    monkeypatch.setattr(SGC, "_call", call)
+    assert SGC.main(["--json"]) == 0
+    rep = json.loads(capsys.readouterr().out)
+    assert rep["read"]["in-progress"]["rows"] == 1 and rep["goals"] == 1
+    assert rep["table"]["BLOCKED"]["HIGH"] == 1 and rep["alarms"] == []
+
+
 def _kinds(goal, cause):
     return [k for k, _ in SGC.alarms(goal, cause, NOW)]
 
@@ -138,6 +175,29 @@ def test_high_starved_and_parked_alarms_with_their_controls():
     assert "PARKED" in _kinds(_goal(status="candidate", age_h=13), "PARKED")
     assert "PARKED" not in _kinds(_goal(status="candidate", age_h=11), "PARKED")
     assert "ORPHANED" in _kinds(_goal(pre=[PIN], rel=[_rel("role")]), "ORPHANED")
+
+
+HOLD = "production is on hold,\nits owner ends it"
+
+
+@pytest.mark.parametrize("marks, age_h, named", [
+    ({"no_limit": HOLD, "stored_at": _at(169)}, 900, True), ({"no_limit": HOLD, "stored_at": _at(167)}, 900, False),
+    ({"no_limit": HOLD}, 169, True), ({"no_limit": HOLD}, 167, False),
+    ({"no_limit": HOLD, "stored_at": _at(900), "confirmed_at": _at(169)}, 900, True),
+    ({"no_limit": HOLD, "stored_at": _at(900), "confirmed_at": _at(167)}, 900, False),
+    ({"no_limit": HOLD, "confirmed_at": _at(167)}, 900, False),
+    ({"stored_at": _at(900)}, 900, False), ({"no_limit": " ", "stored_at": _at(900)}, 900, False),
+    ({"no_limit": True, "stored_at": _at(900)}, 900, False),
+], ids=["stored-a-week-ago", "stored-this-week", "filed-a-week-ago", "filed-this-week", "confirmed-a-week-ago",
+        "confirmed-this-week", "filed-and-confirmed", "it-has-an-end", "no-reason", "no-words"])
+def test_a_wait_held_without_an_end_is_named_once_a_week(marks, age_h, named):
+    """: a guard may stay shut past any time limit, so somebody has to ask whether its reason still holds."""
+    goal = _goal(priority="MEDIUM", age_h=age_h, pre=[dict(WAIT, **marks)])
+    said = [line for kind, line in SGC.alarms(goal, "WAITING", NOW) if kind == "HELD"]
+    assert len(said) == named
+    if named:
+        assert said[0].startswith("g-1 MEDIUM: wait pc-w has no end and nobody confirmed it since 2026-12-09 ("), said
+        assert "(production is on hold, its owner ends it): title of g-1" in said[0]
 
 
 def test_summary_parser_reads_the_last_bracket_before_the_counts():

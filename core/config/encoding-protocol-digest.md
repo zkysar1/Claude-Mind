@@ -38,7 +38,7 @@ All weights AND thresholds live in `core/config/memory-pipeline.yaml`
 in the consuming skills. Single source of truth.
 
 Category-class multiplier (`memory-pipeline.yaml::category_class_multiplier`)
-is applied AFTER precision bonus, BEFORE threshold compare. Lookup:
+is applied BEFORE precision bonus and threshold compare. Lookup:
 `goal.category → _tree.yaml node.domain_class`. Unknown category → 1.00.
 
 Score components (0-1 each, scaled to threshold):
@@ -66,8 +66,11 @@ APPEND to `agents/<agent>/session/overflow-queue.yaml` through
 
 ```
 1. PRECISION extract — scan execution/session content for VERBATIM values.
-   Build manifest items: {type, label, value, unit, context}. Types:
-   threshold, formula, constant, reference, measurement, config_value.
+   Build manifest items: {type, label, value, unit, context, kind, source}.
+   Types: threshold, formula, constant, reference, measurement, config_value.
+   `kind` is how the value is known (claim-kinds.md: measured, reported,
+   derived, ...); a value from a perception, a page of the past or a summary
+   is [reported] with its `source` locator, never [measured].
    Schema + heuristics: core/config/conventions/precision-encoding.md.
 
 2. PRECISION compose — keep the manifest as JSON (step 5 renders it).

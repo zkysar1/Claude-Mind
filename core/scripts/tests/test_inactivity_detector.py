@@ -5,7 +5,7 @@ Covers LifingPolls plan item 3 (2026-05-08).
 Lanes:
   1. Latest completion within threshold → no-op
   2. Latest completion past threshold → Investigate filed
-  3. Existing inactivity Investigate (pending) → dedup, no double-file
+  3. Existing inactivity Investigate (open, parked too) → dedup, no double-file
   4. Empty world → no-op (no completions to compare)
 """
 from __future__ import annotations
@@ -17,6 +17,8 @@ import sys
 import tempfile
 from datetime import datetime, timedelta
 from pathlib import Path
+
+import pytest
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 CORE_SCRIPTS = SCRIPT_DIR.parent
@@ -30,7 +32,8 @@ from _daemon_fixture import DaemonFixture  # noqa: E402
 def _make_world_with_target_asp(tmp: Path,
                                   *,
                                   latest_completion: datetime | None = None,
-                                  target_already_has_invest: bool = False
+                                  target_already_has_invest: bool = False,
+                                  invest_status: str = "pending"
                                   ) -> tuple[Path, Path]:
     world = tmp / "world"
     world.mkdir()
@@ -40,7 +43,7 @@ def _make_world_with_target_asp(tmp: Path,
             "id": "g-001-99",
             "title": "Investigate: Inactivity — no goal completions in 8.0h",
             "description": "earlier inactivity probe",
-            "status": "pending",
+            "status": invest_status,
             "priority": "MEDIUM",
             "blocked_by": [],
             "verification": {"outcomes": ["x"], "checks": [], "preconditions": []},
@@ -165,12 +168,15 @@ def test_silence_files_investigate():
             assert len(new) == 1, [g.get("title") for g in invest]
 
 
-def test_dedup_existing_pending_invest():
-    """Existing pending inactivity Investigate prevents re-fire."""
+@pytest.mark.parametrize("status", ["pending", "candidate", "blocked"])
+def test_dedup_existing_open_invest(status):
+    """An open inactivity Investigate prevents re-fire, on any tier: it parks at
+    birth, and its title holds the hours, so the door's title match misses it."""
     with tempfile.TemporaryDirectory() as tmpd:
         old = datetime.now() - timedelta(hours=10)
         world, agent_dir = _make_world_with_target_asp(
-            Path(tmpd), latest_completion=old, target_already_has_invest=True)
+            Path(tmpd), latest_completion=old, target_already_has_invest=True,
+            invest_status=status)
         rc, out, err = _run(world, agent_dir, silence_hours=6.0)
         assert rc == 0, err
         assert "dedup hit" in out, out
@@ -192,5 +198,4 @@ def test_no_completions_anywhere_no_op():
 
 
 if __name__ == "__main__":
-    import pytest
     sys.exit(pytest.main([__file__, "-v"]))

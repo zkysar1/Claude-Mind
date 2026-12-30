@@ -102,16 +102,16 @@ ALLOWED_PREFIXES = (
     "maintain:",
     "drift_detected:",
     # cycle-detector lane — automated detection-driven filers ().
-    # These were filed in production (alert sweep, routing audit, insight
-    # sweep) but passed the gate only via Layer-D title auto-derive or
-    # --override-all, leaving their stored origin_signal unrecognized by
+    # These were filed in production (alert sweep, routing audit, a board
+    # sweep since removed) but passed the gate only via Layer-D title auto-derive
+    # or --override-all, leaving their stored origin_signal unrecognized by
     # _goal_source.infer() (goal_source=null). Registering them here lets
     # is_valid() accept them as first-class signals. Keep locked with the
     # cycle-detector branch in _goal_source.infer().
     "alert-email:",             # inbox alert sweep auto-Unblocks
     "routing-mismatch:",        # post-decompose routing audit (specific-agent)
     "routing-either-resolve:",  # post-decompose routing audit (either-case)
-    "insight_trigger:",         # insight-trigger-sweep Apply/Investigate goals
+    "insight_trigger:",         # a goal filed on a findings post that names no goal
     # Same cycle-detector lane, second reconciliation (). Found by
     # diffing EVERY origin_signal literal prescribed across
     # .claude/skills/*/SKILL.md + core/config/**/*.md against this tuple:
@@ -122,7 +122,7 @@ ALLOWED_PREFIXES = (
     # reader matches on. Keep locked with the cycle-detector branch in
     # _goal_source.infer(); check-origin-signal-drift.py re-runs the diff.
     "skill-discovery-audit:",   # aspirations-evolve Step 9.5.5 forged-skill audit
-    "blocker_pattern:",         # aspirations-all-blocked MW#5 T1 Unblock synthesis
+    "blocker_pattern:",         # no writer since 2026-12-26; stored records carry it
     # : the aspirations-complete-review "replacement" lane. A
     # successor to completed work is SELF-GENERATED; it used to be stamped
     # `user_directive` (measured 2026-09-02: three of three on one
@@ -204,12 +204,10 @@ ALLOWED_PREFIXES = (
     # The domain script now stamps `detector:<its-name>:{since}`, so core stays
     # domain-free and its window discriminator survives the write.
     "detector:",                # infer -> cycle-detector (automated detectors, detector:<name>[:<key>])
-    # The residual-work gate's Layer-D successor (gates/residual_work.py
-    # build_successor_goal stamps residual:<parent-goal-id>). It appended
-    # directly and was never in this tuple, so it skipped routing and landed
-    # with goal_source null; now routed like any filing (2026-10-28). Locked
-    # with the cycle-detector branch in _goal_source.infer().
-    "residual:",                # infer -> cycle-detector (residual-work gate successor)
+    # What a finished goal left open: residual:<parent-goal-id>, the label the
+    # closure-evidence gate's remedy prints. Locked with the cycle-detector
+    # branch in _goal_source.infer().
+    "residual:",                # infer -> cycle-detector (a finished goal's leftover)
     "investigation:",           # infer -> agent-self (sibling of investigate:)
     "apply:",                   # infer -> agent-self (Apply decomposition goals)
     "brief:",                   # infer -> agent-self (analyst briefs)

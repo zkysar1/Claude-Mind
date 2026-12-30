@@ -41,6 +41,8 @@ import json
 import os
 import re
 import sys
+import threading
+import time
 from pathlib import Path
 
 SCRIPT_DIR = Path(__file__).resolve().parent
@@ -737,7 +739,8 @@ def _push_carrier(carrier: Path) -> bool:
 
 def _mirror_state_to_carrier(sid: str, agent: str, new_state: str,
                              project_root: Path | None = None,
-                             progress: tuple | None = None) -> bool:
+                             progress: tuple | None = None,
+                             deadline: float | None = None) -> bool:
     """Mirror body_state into the SYNCABLE per-Body heartbeat carrier ().
 
     `progress` is an optional (timestamp, kind) written into the same atomic
@@ -788,7 +791,7 @@ def _mirror_state_to_carrier(sid: str, agent: str, new_state: str,
         if progress is not None:
             doc["last_progress_at"], doc["last_progress_kind"] = progress
         _write_atomic(carrier, json.dumps(doc) + "\n")
-        return _push_carrier(carrier)
+        return _deliver_within(deadline, lambda: _push_carrier(carrier))
     except (OSError, ValueError, TypeError):
         # json.JSONDecodeError subclasses ValueError; FileNotFoundError
         # subclasses OSError. Narrow on purpose -- a NameError or AttributeError
@@ -797,7 +800,8 @@ def _mirror_state_to_carrier(sid: str, agent: str, new_state: str,
 
 
 def set_state(sid: str, agent: str, new_state: str,
-              project_root: Path | None = None) -> Path:
+              project_root: Path | None = None,
+              deadline: float | None = None) -> Path:
     """Mutate body_state in place (preserving every other field). Returns path."""
     if new_state not in VALID_STATES:
         raise ValueError(
@@ -812,7 +816,8 @@ def set_state(sid: str, agent: str, new_state: str,
     # leave a correct manifest with a stale mirror (benign -- the reader treats
     # a state it cannot trust as unknown), never a carrier claiming a close the
     # manifest never recorded.
-    _mirror_state_to_carrier(sid, agent, new_state, project_root)
+    _mirror_state_to_carrier(sid, agent, new_state, project_root,
+                             deadline=deadline)
     return manifest_path
 
 
@@ -1633,7 +1638,32 @@ def rejoin_waiter_line(sid: str, agent: str, project_root: Path | None = None):
             '--agent "$MIND_AGENT"')
 
 
-def _stage_and_push(session_dir: Path, state_dir: Path, data: dict) -> bool:
+# A genuine close runs inside the Stop hook, which the harness cancels at 60 s
+# (.claude/settings.json). One storage call may take 3 x (10 + 30) s when the store
+# is unreachable (owncloud_backend.py), and a close makes several. After this many
+# seconds the close stops waiting for delivery and marks the Body closed anyway: the
+# staged files are on local disk under world/, where the sync sweep delivers them
+# ().
+_CLOSE_DELIVERY_SECONDS = 25
+
+
+def _deliver_within(deadline: float | None, push) -> bool:
+    """Run one delivery call, waiting no later than `deadline` (time.monotonic).
+
+    False when it did not finish in time; the call dies with the process. No
+    deadline means a plain call, which is every caller but the genuine close.
+    """
+    if deadline is None:
+        return push()
+    outcome: list = []
+    worker = threading.Thread(target=lambda: outcome.append(push()), daemon=True)
+    worker.start()
+    worker.join(max(0.0, deadline - time.monotonic()))
+    return bool(outcome) and outcome[0]
+
+
+def _stage_and_push(session_dir: Path, state_dir: Path, data: dict,
+                    deadline: float | None = None) -> bool:
     """Stage this Body's forked WM (+ baseline + hash) for the reducer AND
     explicitly push each staged file to the storage backend.
 
@@ -1721,7 +1751,8 @@ def _stage_and_push(session_dir: Path, state_dir: Path, data: dict) -> bool:
             print(f"body-manifest: staging write failed for {target}: {exc}",
                   file=sys.stderr)
             ok = False
-    return push_staged_files(staged_dir, unit_key) and ok
+    return _deliver_within(
+        deadline, lambda: push_staged_files(staged_dir, unit_key)) and ok
 
 
 def unit_already_consumed(world_staged: Path, unit_key: str,
@@ -1973,14 +2004,16 @@ def close_body_on_genuine(sid: str, agent: str,
     # and the close would report as a benign no-op. `not-active` still means what
     # it says (a Body already closed or merged must never be re-queued); it simply
     # no longer means "not the string active".
-    pushed = _mark_pending_merge(sid, agent, data, session_dir, state_dir,
-                                 project_root)
+    pushed = _mark_pending_merge(
+        sid, agent, data, session_dir, state_dir, project_root,
+        deadline=time.monotonic() + _CLOSE_DELIVERY_SECONDS)
     _unlink_quiet(sentinel)
     return "marked" if pushed else "marked-push-failed"
 
 
 def _mark_pending_merge(sid: str, agent: str, data: dict, session_dir: Path,
-                        state_dir: Path, project_root: Path | None) -> bool:
+                        state_dir: Path, project_root: Path | None,
+                        deadline: float | None = None) -> bool:
     """The ordinary close of a forked worker Body: stage if remote, then mark.
 
     Shared by close_body_on_genuine and close_body_late (g-115-9607) so a late
@@ -1996,8 +2029,8 @@ def _mark_pending_merge(sid: str, agent: str, data: dict, session_dir: Path,
     """
     pushed = True
     if data.get("remote_body"):
-        pushed = _stage_and_push(session_dir, state_dir, data)
-    set_state(sid, agent, "closed-pending-merge", project_root)
+        pushed = _stage_and_push(session_dir, state_dir, data, deadline=deadline)
+    set_state(sid, agent, "closed-pending-merge", project_root, deadline=deadline)
     return pushed
 
 

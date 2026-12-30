@@ -158,8 +158,8 @@ def _terminal_dt(goal: dict):
 
 # A live goal that names another goal right before a note field needs that record kept,
 # because an evicted record is kept nowhere queryable (WHERE THE RECORDS GO above). The
-# worst case is the residual carrier (gates/residual_work.py successor_description),
-# whose whole spec is its clause plus "Read <id>'s outcome_note for full context".
+# worst case is the goal filed for what another left open (closure_evidence.remedy_lines),
+# whose spec is one clause plus "Read <id> progress_note and outcome_note".
 # Measured 2026-11-27: 19 of 25 open carriers pointed at an evicted parent (one was
 # claimed and released 9 times; one Body spent 3 h searching archives for a note no
 # store held), and open goals named 125 gone records right before a note field. Every

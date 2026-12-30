@@ -16,6 +16,7 @@ That table is the canonical reader-facing reference; keep the two locked.
 from __future__ import annotations
 
 import _owner_approval
+import _owner_prompt
 
 VALID_GOAL_SOURCES = frozenset({
     "user", "agent-self", "recurring-cycle",
@@ -79,8 +80,8 @@ def infer(origin_signal):
                        # detector:<name>[:<discriminator>] (rb_undiagnosed_cluster.py
                        # and a domain reconcile script); locked with ALLOWED_PREFIXES
                        "detector:",
-                       # the residual-work gate's auto-filed successor
-                       # (residual:<parent-goal-id>); locked with ALLOWED_PREFIXES
+                       # what a finished goal left open (residual:<parent-goal-id>);
+                       # locked with ALLOWED_PREFIXES
                        "residual:")):
         return "cycle-detector"
     if sig == "idle_fallback" or sig.startswith((
@@ -118,7 +119,11 @@ def apply_default(goal):
 # user_directive. The add path stamps what IT saw at filing, BEFORE intake routing, and
 # routing parks a `none` filing as a candidate (gates/intake_route.py):
 #   interactive   the filing session's binding mode is assistant or reader, and that
-#                 binding is the filing agent's (_session_binding.binding_mode)
+#                 binding is the filing agent's (_session_binding.binding_mode). It says a
+#                 person was there, not that they asked: `quotes_owner` says whether the goal
+#                 quotes what the owner typed in that session (_owner_prompt.quotes_any), and
+#                 routing reads that (2026-12-26: 278 of 278 such labels in 72 h were taken
+#                 as the owner's ask; 7 of 34 read by hand pointed to one)
 #   user_context  a world filing with no agent behind it, the owner's own context
 #                 (gates.origin_signal.world_user_context, the predicate routing reads)
 #   cited         no such session, but owner_cites names a record that proves the ask
@@ -126,6 +131,10 @@ def apply_default(goal):
 #                 a live booking for its own aspiration, a directive the drain claimed)
 #   question      a pending_question: goal, which is an agent asking the owner
 #   none          nothing above backs the owner label
+# One more kind is written by inherit_owner_ask, on a goal of any head:
+#   inherited     it holds a piece of what the owner asked for: it was filed as a part or a
+#                 leftover of a goal they asked for (gates/intake_route.py, which commits it),
+#                 or such a goal closed and left its rest with it (gates/residual_work.hand_over)
 # The stamp's `reason` says which route decided and, for `none`, why each one failed.
 # The stamp is the add path's alone: a caller-supplied owner_ask_provenance is dropped,
 # update-goal refuses to write it, and after filing an owner head enters origin_signal
@@ -135,15 +144,19 @@ def apply_default(goal):
 # cite proving the owner's own message in the writing session (_owner_approval.write_refusal);
 # add-goal drops a caller's value and a whole-aspiration rewrite keeps the stored one.
 INTERACTIVE_MODES = ("assistant", "reader")
+INHERITED = "inherited"
 
 
-def owner_ask_provenance(goal, session_mode, cite_check=None, user_context=False):
+def owner_ask_provenance(goal, session_mode, cite_check=None, user_context=False,
+                         session_dir=None):
     """The provenance stamp for an owner-labelled goal, or None for any other goal.
 
     `user_context` is the owner's own context exactly as intake routing reads it, and
     `cite_check(goal)` answers whether owner_cites proves the ask (_owner_cite.check, a
     (proves, why) pair; a bare bool reads as one with no why); the check runs only when
-    neither an interactive session nor that context decided. The stamp's `reason` says
+    neither an interactive session nor that context decided. `session_dir` is the filing
+    session's directory when it is bound to the filing agent, where an interactive session's
+    owner prompts are logged. The stamp's `reason` says
     which route decided and, for `none`, why each route failed."""
     sig = str(goal.get("origin_signal") or "").strip()
     if infer(sig) != "user":
@@ -164,7 +177,38 @@ def owner_ask_provenance(goal, session_mode, cite_check=None, user_context=False
             reason = (f"nothing backs the owner label: no interactive session (mode "
                       f"{mode or 'not seen'}), not the owner's own context, "
                       f"{why or 'owner_cites does not prove the ask'}")
-    return {"kind": kind, "session_mode": mode, "reason": _bounded(reason)}
+    stamp = {"kind": kind, "session_mode": mode, "reason": _bounded(reason)}
+    if kind == "interactive":
+        stamp["quotes_owner"] = _owner_prompt.quotes_any(session_dir, goal)
+    return stamp
+
+
+def owner_label_unproven(prov) -> bool:
+    """True when a stamp says nothing showed that the owner asked: kind none, or an interactive
+    session's goal that quotes nothing the owner typed there. A goal with no stamp, and an
+    interactive stamp from before 2026-12-26, which never looked, are not unproven."""
+    return isinstance(prov, dict) and (prov.get("kind") == "none"
+                                       or prov.get("quotes_owner") is False)
+
+
+def owner_asked(goal) -> bool:
+    """The owner asked for this goal, or for a piece of work it holds: an inherited mark, or an owner
+    head that no stamp calls unproven. A goal filed before the stamps has none and counts. A
+    pending_question: is an agent asking."""
+    prov = goal.get("owner_ask_provenance")
+    if isinstance(prov, dict) and prov.get("kind") == INHERITED:
+        return True
+    head = str(goal.get("origin_signal") or "").strip()
+    return (infer(head) == "user" and not head.startswith("pending_question:")
+            and not owner_label_unproven(prov))
+
+
+def inherit_owner_ask(goal, parent, how):
+    """Mark `goal` when `parent`, whose work it holds, is something the owner asked for. A marked
+    goal passes the mark on in its turn, so it follows the rest of the ask from goal to goal."""
+    if owner_asked(parent) and not owner_asked(goal):
+        goal["owner_ask_provenance"] = {
+            "kind": INHERITED, "reason": _bounded(f"{how} {parent.get('id')}, which the owner asked for")}
 
 
 #: a stamp's reason is read by people, and it quotes the filer's own cite text
@@ -188,13 +232,14 @@ def _cite_result(goal, cite_check):
     return bool(res), ""
 
 
-def apply_owner_provenance(goal, session_mode, cite_check=None, user_context=False):
+def apply_owner_provenance(goal, session_mode, cite_check=None, user_context=False,
+                           session_dir=None):
     """Mutate `goal`: stamp owner_ask_provenance on an owner-labelled goal and drop
     any value the caller supplied, so the stamp is never self-asserted. An owner_approval
     the caller supplied goes too: an approval is set on a goal that exists (update-goal)."""
     goal.pop("owner_ask_provenance", None)
     goal.pop(_owner_approval.FIELD, None)
-    prov = owner_ask_provenance(goal, session_mode, cite_check, user_context)
+    prov = owner_ask_provenance(goal, session_mode, cite_check, user_context, session_dir)
     if prov is not None:
         goal["owner_ask_provenance"] = prov
 

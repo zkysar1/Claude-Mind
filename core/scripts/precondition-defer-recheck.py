@@ -161,7 +161,8 @@ PROJECT_ROOT = CORE_ROOT.parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 from _dt import parse_naive_iso  # noqa: E402  (shared tzinfo-stripping naive-ISO parse, )
-from gates.net_backoff import SAFETY_AFTER_FLAG  # noqa: E402  (: the framework's net flag, SSOT)
+from gates.net_backoff import (  # noqa: E402  (, : a wait's clocks and its time limit, SSOT)
+    SAFETY_AFTER_FLAG, clock_moments, event_only)
 from _deferred_until import has_future_deferred_until  # noqa: E402  ( SSOT shared with goal-selector.py and defer-recheck.py)
 from gates import stored_waits as _wait_hygiene  # noqa: E402  (: UNMET_AT_STORE mark, SSOT)
 import _rt  # canonical Python -> daemon client (post-cutover; see _rt.py)
@@ -292,23 +293,6 @@ def _uncovered_gate_refs(reason, struct_pcs, self_id):
 # a clock command with no OR arm are the awaited condition itself and never count.
 _CLOCK_READ_RE = re.compile(r"\$\(\s*date\b")
 _OR_ARM_RE = re.compile(r"\|\||&&\s*exit\s+0\b")
-# The spellings stored waits use: ISO (with or without Z), compact stamps, epoch seconds.
-_CLOCK_TIME_RE = re.compile(
-    r"(?<![\w-])(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2})?Z?|20\d{6}T\d{6}"
-    r"|20\d{10}(?:\d{2})?|1[6-9]\d{8})(?![\w-])")
-
-
-def _clock_time(text):
-    """The naive time a clock literal names, or None when it does not parse."""
-    if "-" in text:
-        return parse_naive_iso(text)
-    if "T" not in text and len(text) == 10:
-        return dt.datetime.fromtimestamp(int(text))
-    fmt = {15: "%Y%m%dT%H%M%S", 14: "%Y%m%d%H%M%S", 12: "%Y%m%d%H%M"}.get(len(text))
-    try:
-        return dt.datetime.strptime(text, fmt) if fmt else None
-    except ValueError:
-        return None
 
 
 def _opened_net_ids(struct_pcs, now):
@@ -319,8 +303,7 @@ def _opened_net_ids(struct_pcs, now):
         command = str(pc.get("command") or pc.get("cmd") or "")
         nets = [parse_naive_iso(m.group(1)) for m in SAFETY_AFTER_FLAG.finditer(command)]
         if _CLOCK_READ_RE.search(command) and _OR_ARM_RE.search(command):
-            times = [t for t in map(_clock_time, _CLOCK_TIME_RE.findall(command)) if t]
-            nets.append(max(times) if times else now)
+            nets.append(max(clock_moments(command), default=now))
         if any(t is not None and t <= now for t in nets):
             opened.append(str(pc.get("id") or "<no id>"))
     return opened
@@ -516,7 +499,9 @@ def _evaluate_goals(pc_lists, workers):
     def _one(struct_pcs):
         if not struct_pcs:
             return []
-        return evaluate_all(struct_pcs, mode="all", include_skippable=True)
+        # Without the time limits: a clear needs the event. A goal that comes back on time
+        # alone keeps its defer, which ends by its own rule ().
+        return evaluate_all([event_only(p) for p in struct_pcs], mode="all", include_skippable=True)
 
     if workers <= 1 or len(pc_lists) <= 1:
         return [_one(pcs) for pcs in pc_lists]

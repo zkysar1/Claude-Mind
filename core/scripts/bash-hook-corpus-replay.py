@@ -44,7 +44,6 @@ PROJECT_ROOT = SCRIPT_DIR.parent.parent
 sys.path.insert(0, str(SCRIPT_DIR))
 
 BASH_HOOK = SCRIPT_DIR / "bash-path-resolution-hook.py"
-DEFAULT_CORPUS = Path("/root/.claude/projects/-opt-ayoai-mind")
 
 
 def _load_hook_functions():
@@ -74,6 +73,7 @@ import faulthandler  # noqa: E402
 
 faulthandler.cancel_dump_traceback_later()
 
+from _claude_records import project_dirs  # noqa: E402
 from _path_roots import (  # noqa: E402
     compute_allowed_roots,
     is_system_temp,
@@ -182,8 +182,9 @@ def real_hook_verdict(cmd, agent):
 def main():
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--corpus", default=str(DEFAULT_CORPUS),
-                    help="directory of *.jsonl transcripts")
+    ap.add_argument("--corpus", default=None,
+                    help="directory of *.jsonl transcripts (default: this project's, "
+                         "in every Claude Code settings folder)")
     ap.add_argument("--agent", default=os.environ.get("MIND_AGENT") or "zeta")
     ap.add_argument("--limit-transcripts", type=int, default=0,
                     help="DEBUG ONLY. A subset is what produced the 0.000%% "
@@ -191,12 +192,12 @@ def main():
     ap.add_argument("--json", action="store_true")
     args = ap.parse_args()
 
-    corpus = Path(args.corpus)
-    paths = sorted(corpus.glob("*.jsonl"))
+    corpus = [Path(args.corpus)] if args.corpus else project_dirs(PROJECT_ROOT)
+    paths = sorted(p for d in corpus for p in d.glob("*.jsonl"))
     if args.limit_transcripts:
         paths = paths[: args.limit_transcripts]
     if not paths:
-        print(f"[replay] no transcripts under {corpus}", file=sys.stderr)
+        print(f"[replay] no transcripts under {', '.join(map(str, corpus))}", file=sys.stderr)
         return 2
 
     conf_present, allowed_roots = build_root_context(args.agent)

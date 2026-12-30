@@ -213,8 +213,8 @@ Resolution steps:
 3. Never assume `meta/` is a child or sibling of the world directory
 
 Bash scripts (`meta-set.sh`, `retrieve.sh`, etc.) resolve paths automatically via
-`_paths.sh` — no manual resolution needed when calling scripts. A Read of `world/...` or
-`meta/...` is resolved for you by `read-path-resolve-hook.py`; Write and Edit are not.
+`_paths.sh` — no manual resolution needed when calling scripts. A Read, Grep, Glob or LS of
+`world/...` or `meta/...` is resolved for you by `read-path-resolve-hook.py`; Write and Edit are not.
 
 Full rule: `.claude/rules/path-resolution.md`
 
@@ -323,6 +323,19 @@ The first path segment under the governed root:
 
 If that segment doesn't exist on disk at write time, the hook denies the
 write and lists the standard alternatives.
+
+### Which root decides, and a note one folder too high (2026-12-26, g-378-17365)
+
+The governed roots can lie inside one another: `.mind-data/` keeps world and
+meta in the checkout, and a conf can name any other folder of it. The hook
+judges a path by the INNERMOST root that holds it. Until 2026-12-26 it asked
+PROJECT_ROOT first and approved, so in the default layout neither this gate nor
+the deleted-path note ever ran for a world or meta path.
+
+A `Write` to `WORLD_PATH/tree/...` is refused too, and the message names the
+right path: the tree's index and its readers look only in
+`WORLD_PATH/knowledge/tree/`, so a note one folder higher is never read. An
+`Edit` of a file that is already there is let through.
 
 ### When this fires
 

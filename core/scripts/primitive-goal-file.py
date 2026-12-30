@@ -17,17 +17,21 @@ prefix. This builds that record and files it with aspirations-add-goal.sh.
                plus "Fix applied:" and "Lesson encoded:". --commit then runs
                iteration-commit.sh for it, the digest's same-turn commit.
 
-Titles are cut to 50 characters of text, as the templates said. The
-origin_signal is <kind>:<trigger>-<tag of the title>, so two goals from one
-trigger never collide in the duplication gate (aspirations-add-goal.sh --help
-asks for that tag), or the bare "user_directive" with --user (respond Step 7).
+A title is the text, cut at the 80 characters the goal-title standard allows, in the
+middle of a word if need be: a whole word dropped at the end, or the names dropped by
+gates/goal_title.compose_title, would give two findings about two files one title, and
+the duplication gate refuses the second. A label the text already carries is not
+written twice. The origin_signal is <kind>:<trigger>-<tag>, the tag a 24-character slug
+of the start of the text (aspirations-add-goal.sh --help asks for one), so two goals from
+one trigger can share it. With --user it is the bare "user_directive" (respond Step 7).
 
 Dedup (investigate and idea; a completed Maintain is dedup-exempt by design):
 --dedup-title and --dedup-description run aspirations-query.sh --title-contains
 and --description-contains over the live store. Any match files nothing and
 returns the matches for the model to judge.
 
-Prints {"kind", "filed", "goal_id", "title", "origin_signal", "dedup", "commit"}.
+Prints {"kind", "filed", "goal_id", "status", "title", "origin_signal", "dedup",
+"commit"}; what the writer says goes to stderr whole, above all why it parked or refused the goal.
 Exit 0 filed, 3 matches found (not filed), 2 a failed call or bad arguments.
 The model keeps whether to file, the text, the aspiration and category, the
 verdict on matches, and the shared-surface collision check before an inline fix.
@@ -46,7 +50,7 @@ from pathlib import Path
 SCRIPT_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPT_DIR))
 
-TITLE_TEXT_MAX = 50
+TITLE_MAX = 80  # core/config/goal-titles.yaml max_chars; a test holds the two together
 TAG_MAX = 24
 SHAPES = {
     "investigate": ("Investigate", "Observed during {trigger}", "Context",
@@ -79,14 +83,14 @@ def tag(text):
 def build_goal(kind, text, *, trigger=None, context="", category=None, user=False,
                fix="", lesson="", now=None):
     prefix, lead, ctx_label, outcome = SHAPES[kind]
-    text = " ".join(str(text).split())
+    text = re.sub(rf"^(?:{prefix}:\s*)+", "", " ".join(str(text).split()), flags=re.IGNORECASE)
     if not text:
         raise ValueError("--text is empty")
     if not user and not trigger:
         raise ValueError("--trigger names the goal or aspiration that prompted this (or pass --user)")
     if kind == "maintain" and user:
         raise ValueError("a Maintain goal cites its trigger; --user is for investigate and idea")
-    title = f"{prefix}: {text[:TITLE_TEXT_MAX].rstrip()}"
+    title = f"{prefix}: {text}"[:TITLE_MAX].rstrip()
     goal = {"title": title, "status": "pending", "priority": "MEDIUM", "skill": None,
             "participants": ["agent"]}
     if kind == "maintain":
@@ -133,7 +137,7 @@ def file_primitive(kind, asp, text, *, source=None, run=None, title_tokens=None,
                    description_tokens=None, commit=False, commit_message=None, **fields):
     run = run or _run
     goal = build_goal(kind, text, **fields)
-    res = {"kind": kind, "filed": False, "goal_id": None, "asp_id": asp, "title": goal["title"],
+    res = {"kind": kind, "filed": False, "goal_id": None, "status": None, "asp_id": asp, "title": goal["title"],
            "origin_signal": goal["origin_signal"], "dedup": None, "commit": None}
     if kind != "maintain" and (title_tokens or description_tokens):
         res["dedup"] = dedup(run, title_tokens, description_tokens)
@@ -141,6 +145,7 @@ def file_primitive(kind, asp, text, *, source=None, run=None, title_tokens=None,
             return res
     args = (["--source", source] if source else []) + [asp]
     rc, out, err = run("aspirations-add-goal.sh", *args, stdin=json.dumps(goal))
+    sys.stderr.write(err or "")  # the writer's own words, whole: among them why it parked or refused the goal
     if rc != 0:
         raise RuntimeError("aspirations-add-goal failed, rc=%s: %s" % (rc, (err or out or "").strip()[:200]))
     try:
@@ -148,7 +153,8 @@ def file_primitive(kind, asp, text, *, source=None, run=None, title_tokens=None,
     except ValueError:
         rec = {}
     res["filed"] = True
-    res["goal_id"] = (rec.get("id") or rec.get("goal_id")) if isinstance(rec, dict) else None
+    if isinstance(rec, dict):
+        res["goal_id"], res["status"] = rec.get("id") or rec.get("goal_id"), rec.get("status")
     if commit and kind == "maintain" and res["goal_id"]:
         cargs = ["--goal-id", res["goal_id"], "--title", goal["title"], "--outcome", "deep",
                  "--repo", ".", "--session-sid", os.environ.get("MIND_SID", "")]

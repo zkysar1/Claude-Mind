@@ -32,6 +32,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 import pytest
+import yaml
 
 SCRIPT_DIR = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(SCRIPT_DIR))
@@ -464,10 +465,10 @@ def test_cadence_edit_close_does_not_silence_unfired_goal(monkeypatch):
     """The goal's verification outcome, end to end through main().
 
     A starved recurring goal (anchor 300h back, declared 6h) gets its Unblock
-    filed. The closer "resolves" it by EDITING the cadence to 72h and
+    filed. The closer "resolves" it by EDITING the cadence to 40h and
     completing the Unblock — the goal has NOT fired, so its anchor never moved.
     The detector must still report it while its age exceeds the CORRECTED
-    threshold (300h > 3*72h=216h) and file a fresh episode instead of
+    threshold (300h > 7*40h=280h) and file a fresh episode instead of
     inheriting the closed one's key; and stay quiet once the age is under the
     corrected threshold. On pre-fix bytes the completed blocker's any-status
     key matches and the second run files nothing: the stall goes invisible.
@@ -494,7 +495,7 @@ def test_cadence_edit_close_does_not_silence_unfired_goal(monkeypatch):
 
     _install_live(monkeypatch, _getter)
 
-    # Run 1: file the Unblock for the starved goal (300h vs an 18h bar).
+    # Run 1: file the Unblock for the starved goal (300h vs a 42h bar).
     assert _run_main(monkeypatch, ["--apply", "--output", "json"]) == 0
     assert len(filer.payloads) == 1
     sig = filer.payloads[0]["origin_signal"]
@@ -504,11 +505,11 @@ def test_cadence_edit_close_does_not_silence_unfired_goal(monkeypatch):
 
     # The closer "resolves" it by editing the cadence — the goal has NOT
     # fired, so the anchor stays put.
-    goal["interval_hours"] = 72
+    goal["interval_hours"] = 40
     goal["origin_signal"] = sig
 
-    # The detector must still see it: 300h is over the corrected 216h bar.
-    starved, stats = rsc.scan(3.0, breaks={})
+    # The detector must still see it: 300h is over the corrected 280h bar.
+    starved, stats = rsc.scan(rsc.DEFAULT_MULTIPLIER, breaks={})
     assert [r["goal_id"] for r in starved] == ["g-999-01"]
     assert stats["examined"] == 1
 
@@ -521,10 +522,43 @@ def test_cadence_edit_close_does_not_silence_unfired_goal(monkeypatch):
     # Run 3: the goal finally runs (anchor advances under the corrected bar) —
     # the detector goes quiet and files nothing more.
     goal["lastAchievedAt"] = _ago(5)
-    starved, _ = rsc.scan(3.0, breaks={})
+    starved, _ = rsc.scan(rsc.DEFAULT_MULTIPLIER, breaks={})
     assert starved == []
     assert _run_main(monkeypatch, ["--apply", "--output", "json"]) == 0
     assert len(filer.payloads) == 2
+
+
+# ── The default limit ─────────────────────────────────────────────────────
+
+def test_the_default_limit_leaves_the_selectors_own_rescue_its_turn():
+    """The selector offers a late goal first once it is 1 + exempt_ratio cadences old. The alarm comes one
+    cadence later: before that it files goals about goals that are about to run by themselves."""
+    recurring = yaml.safe_load((SCRIPT_DIR.parent / "config" / "aspirations.yaml").read_text(
+        encoding="utf-8"))["recurring"]
+    assert recurring["drain_lane_enabled"] is True
+    assert rsc.DEFAULT_MULTIPLIER == 2 + recurring["substantive_demotion_overdue_exempt_ratio"]
+
+
+def test_the_sweep_without_an_argument_uses_the_default_limit(monkeypatch, capsys):
+    _install(monkeypatch, [_goal(id="g-999-01", lastAchievedAt=_ago(6 * 6.9)),
+                           _goal(id="g-999-02", lastAchievedAt=_ago(6 * 7.1))])
+    monkeypatch.setattr(rsc, "_parked_store_path", lambda: None)
+    monkeypatch.setattr(rsc, "_load_break_actuals", lambda stats=None, by_agent=None: {})
+    assert _run_main(monkeypatch, ["--output", "json"]) == 0
+    assert [r["goal_id"] for r in json.loads(capsys.readouterr().out)["starved"]] == ["g-999-02"]
+
+
+@pytest.mark.parametrize("pace_h,quiet_day,told_day", [
+    (24.0, 6.9, 7.1),     # on time as a rule: seven declared intervals
+    (48.0, 6.9, 7.1),     # a little late as a rule: three times its pace comes before that
+    (144.0, 17.9, 18.1),  # late by habit: three times its own pace, not seven times (42 days)
+])
+def test_a_daily_goal_is_told_at_three_times_its_real_pace_but_not_before_day_seven(
+        monkeypatch, pace_h, quiet_day, told_day):
+    for day, told in ((quiet_day, False), (told_day, True)):
+        _install(monkeypatch, [_goal(interval_hours=24, lastAchievedAt=_ago(24 * day))])
+        starved, _ = rsc.scan(rsc.DEFAULT_MULTIPLIER, breaks={"g-999-01": [pace_h] * 3})
+        assert bool(starved) is told, day
 
 
 # ── Candidate-tier skip () ────────────────────────────────────

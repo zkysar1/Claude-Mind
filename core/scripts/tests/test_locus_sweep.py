@@ -14,7 +14,7 @@ pinned here rather than asserted in prose:
   break the classifier and the control MUST go red. A positive control nobody
   has ever seen fail is indistinguishable from one that cannot.
 
-Pattern: importlib + sys.path, same as test_defer_drift_check.py — the script
+Pattern: importlib + sys.path, same as test_reason_less_blocked_check.py — the script
 name has hyphens and cannot be a plain `import`.
 """
 

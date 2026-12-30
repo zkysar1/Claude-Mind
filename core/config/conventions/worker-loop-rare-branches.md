@@ -238,14 +238,15 @@ At entry: your latest select-walk rows; the `--decline` rows below come from the
   parking Body drives the section-4 starvation fail-safe from its OWN select
   census. `promoted` non-empty -> do NOT park: run claim-top again (Phase 1). The
   fail-safe just promoted candidates your walk can see (parks otherwise waited
-  hours for an 8-hourly sweep while candidates sat). anything else (healthy,
-  thin_pipeline, worker_census_error, intake_pressure) -> continue below.
+  hours for an 8-hourly sweep while candidates sat). It takes ONE goal per call, all a
+  Body can work on, however deep the fleet's queue is. anything else (healthy,
+  thin_pipeline, worker_census_error) -> continue below.
   THE SUPPLY PULL (g-353-13772, owner 2026-12-18): when no ready candidate names a
   need (HIGH, waited on, closing tail), it promotes ONE anyway, citing this Body's
   own park post (`NECESSITY supply cites <msg-id>`): the post the park recorded
-  beside the census (below), at most 6 h old, spent on that one pull. Never while
-  intake is pressured. `supply_pull` names the post, or why nothing was pulled, so
-  a first park pulls at its re-poll, once its post exists.
+  beside the census (below), at most 6 h old, spent on that one pull. `supply_pull`
+  names the post, or why nothing was pulled, so a first park pulls at its re-poll,
+  once its post exists.
     Bash: bash core/scripts/worker-park.sh supply-gap --reason "<the walk's census line>" \
             --decline <goal-id>=<why> ...
   It first asks body-manifest.py park-expired: parked past the cap → the GENUINE close (it

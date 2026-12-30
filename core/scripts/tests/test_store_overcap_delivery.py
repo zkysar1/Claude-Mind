@@ -45,6 +45,8 @@ Tests:
   15. The body passes the real goal validator.
   16. The event serialises through the real emitter.
   17. State round-trips and tolerates garbage; title elision; refusal note.
+  19. In a home (a Mind with a body) nothing is shared: no goal, and an old one
+      closes once the store is back under its cap.
 """
 from __future__ import annotations
 
@@ -666,3 +668,34 @@ def test_a_refused_store_carries_the_detectors_note_into_the_goal(monkeypatch, t
     assert note, "the detector must attach its note to a refused store"
     desc = _body(c.world.adds()[0])["description"]
     assert "Refused by the sweep's recovery-layer gate" in desc and note in desc
+
+
+# -- 19. a home ----------------------------------------------------------------
+
+def _home(tmp_path):
+    """A workspace with the vessel's body verb beside it: body_manners.body_present is True there."""
+    (tmp_path / "bin").mkdir()
+    (tmp_path / "bin" / "body.sh").write_text("#!/bin/sh\n", encoding="utf-8")
+    root = tmp_path / "workspace"
+    root.mkdir()
+    return root
+
+
+def test_in_a_home_an_over_cap_store_files_no_goal(monkeypatch, tmp_path):
+    """One machine holds every store of a home, so nothing is shared, whatever the classifier says: the goal it
+    filed was HIGH, for a log no resident can trim (g-391-421)."""
+    c = _Chain(monkeypatch, _home(tmp_path))
+    c.probe.unfiled, c.probe.held = [SHARED], [SHARED_2]     # carried over from a release that filed there
+    events = c.surface({SHARED: 9.37, SHARED_2: 1.4})
+    assert [e.event for e in events] == ["store_overcap"]    # the log still says it
+    assert events[0].payload["goal"] is None and "no goal filed" in events[0].summary
+    assert c.world.calls == [] and (c.probe.unfiled, c.probe.held) == ([], [])
+
+
+def test_in_a_home_an_old_goal_closes_once_the_store_is_trimmed(monkeypatch, tmp_path):
+    c = _Chain(monkeypatch, _home(tmp_path))
+    old = c.world.seed()
+    assert c.poll({SHARED: 9.37}) == []
+    assert old["status"] == "pending", "its closing note says the store is back under its cap"
+    events = c.poll({SHARED: 1.0})
+    assert [e.event for e in events] == ["store_overcap_cleared"] and old["status"] == "skipped"

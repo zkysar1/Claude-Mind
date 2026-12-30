@@ -80,14 +80,23 @@ def _bash(script: str, env: dict, timeout: int = 60) -> subprocess.CompletedProc
 # --- the walk, against a fake /proc tree ---------------------------------------
 
 def _fake_proc(root: Path, procs: dict) -> Path:
-    """Write a /proc-shaped tree: pid -> (comm, ppid, argv)."""
+    """Write a /proc-shaped tree: pid -> (comm, ppid, argv[, {"pwd": ..., "cwd": ...}])."""
     root.mkdir(parents=True, exist_ok=True)
-    for pid, (comm, ppid, argv) in procs.items():
+    for pid, (comm, ppid, argv, *where) in procs.items():
         d = root / str(pid)
         d.mkdir()
         (d / "stat").write_text(
             f"{pid} ({comm}) S {ppid} {pid} {pid} 0 -1 4194304 100 0 0 0\n", encoding="utf-8")
         (d / "cmdline").write_bytes(b"".join(a.encode() + b"\0" for a in argv))
+        for name, folder in (where[0] if where else {}).items():
+            if name == "pwd":
+                (d / "environ").write_bytes(f"HOME=/root\0PWD={folder}\0OLDPWD=/\0".encode())
+            else:
+                Path(folder).mkdir(parents=True, exist_ok=True)
+                try:
+                    (d / "cwd").symlink_to(folder, target_is_directory=True)
+                except OSError:
+                    pytest.skip("this host makes no symlink without a special right")
     return root
 
 
@@ -102,11 +111,11 @@ def _walk(tmp_path: Path, start: int, procs: dict, **env) -> subprocess.Complete
     return _bash(script, _env(tmp_path, **env), timeout=30)
 
 
-def _chain(argv, comm="python3"):
+def _chain(argv, comm="python3", **where):
     """A wrapper (300) under the process whose argv is under test (200), under a shell, under init."""
     return {
         300: ("bash", 200, ["bash", "-c", "wrapper"]),
-        200: (comm, 100, list(argv)),
+        200: (comm, 100, list(argv), where),
         100: ("bash", 1, ["bash"]),
         1: ("init", 0, ["/sbin/init"]),
     }
@@ -199,6 +208,73 @@ def test_walk_still_ignores_a_test_named_file_that_is_not_the_test_caller(tmp_pa
     """
     r = _walk(tmp_path, 300, _chain(argv, comm="bash"))
     assert "RC=1" in r.stdout, r.stdout + r.stderr
+
+
+INSIDE = [["bash", "test_x.sh"], ["/bin/bash", "./test_x.sh"], ["python3", "test_z.py"], ["bash", "sub/test_x.sh"]]
+INSIDE_IDS = ["bare-name", "dot-slash", "python", "folder-below"]
+
+
+@pytest.mark.parametrize("argv", INSIDE, ids=INSIDE_IDS)
+def test_walk_names_a_test_started_from_inside_its_tests_folder(tmp_path, argv):
+    """: `bash test_x.sh` and `./test_x.sh` name no tests folder, so the folder the
+    script was started from decides. Its starter exported that as PWD; the script may have left it."""
+    r = _walk(tmp_path, 300, _chain(argv, comm="bash", pwd="/clone/core/scripts/tests"))
+    assert "RC=0" in r.stdout and "ancestor pid 200" in r.stdout, r.stdout + r.stderr
+
+
+@pytest.mark.parametrize("argv", INSIDE, ids=INSIDE_IDS)
+def test_walk_asks_the_working_folder_when_the_starter_exported_no_pwd(tmp_path, argv):
+    r = _walk(tmp_path, 300, _chain(argv, comm="bash", cwd=tmp_path / "clone/core/scripts/tests"))
+    assert "RC=0" in r.stdout and "ancestor pid 200" in r.stdout, r.stdout + r.stderr
+
+
+@pytest.mark.parametrize("argv, folder", [
+    (["bash", "test_x.sh"], "clone/core/scripts"),                       # test_* started outside a tests folder
+    (["bash", "test_x.sh"], "clone/mytests/tests-old"),                  # tests only as a part of a name
+    (["bash", "../aspirations-update-goal.sh", "g-1", "test_x.sh"], "clone/core/scripts/tests"),
+    (["bash", "helper.sh"], "clone/core/scripts/tests"),
+    (["bash", "/clone/core/scripts/test_x.sh"], "clone/core/scripts/tests"),   # a full path says where it is
+    (["bash", "-c", "bash test_x.sh"], "clone/core/scripts/tests"),
+    (["git", "add", "test_x.sh"], "clone/core/scripts/tests"),
+], ids=["outside", "part-of-a-name", "given-to-a-tool", "helper", "full-path-elsewhere", "shell-line", "other-program"])
+def test_walk_still_ignores_an_ordinary_call_made_inside_a_tests_folder(tmp_path, argv, folder):
+    """The negative control: standing in a tests folder makes no call a test."""
+    where = tmp_path / folder
+    r = _walk(tmp_path, 300, _chain(argv, comm="bash", pwd=where.as_posix(), cwd=where))
+    assert "RC=1" in r.stdout, r.stdout + r.stderr
+
+
+@needs_proc
+@pytest.mark.parametrize("leave", ["", "cd /\n"], ids=["stays", "leaves-its-folder"])
+@pytest.mark.parametrize("call", ['"{bash}" test_probe.sh', "./test_probe.sh"], ids=["bash-name", "dot-slash"])
+def test_a_real_script_started_from_inside_its_tests_folder_is_named(tmp_path, call, leave):
+    """The same against the real /proc. The walk meets the script before it meets this pytest."""
+    folder = tmp_path / "clone" / "core" / "scripts" / "tests"
+    folder.mkdir(parents=True)
+    probe = folder / "test_probe.sh"
+    probe.write_text(
+        "#!/usr/bin/env bash\nset -u\n" + leave +
+        f'source "{UNDER_PYTEST_SH.as_posix()}"\n'
+        'under_pytest\necho "RC=$? HOW=${_up_how}"\n', encoding="utf-8")
+    probe.chmod(0o755)
+    r = _bash(f'cd "{folder.as_posix()}" && ' + call.format(bash=BASH) + "\n:", _env(tmp_path), timeout=30)
+    assert "RC=0" in r.stdout and "test script ancestor" in r.stdout, r.stdout + r.stderr
+
+
+@needs_proc
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows keeps a folder that a process stands in")
+def test_a_deleted_working_folder_prints_nothing(tmp_path):
+    """Review of PR 802: pwd said "error retrieving current directory" on the caller's stderr."""
+    gone = tmp_path / "gone"
+    gone.mkdir()
+    p = subprocess.Popen(["sleep", "30"], cwd=gone)
+    try:
+        gone.rmdir()
+        r = _bash(f'. "{UNDER_PYTEST_SH.as_posix()}"; _up_started_in /proc/{p.pid}; printf "[%s]" "$_up_cwd"', _env(tmp_path))
+    finally:
+        p.kill()
+        p.wait()
+    assert (r.stdout, r.stderr) == ("[]", "")
 
 
 def test_a_comm_with_spaces_and_parens_does_not_derail_the_walk(tmp_path):

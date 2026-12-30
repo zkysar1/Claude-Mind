@@ -144,10 +144,10 @@ qualifies, but "I think we should do Z" is a directive (Step 5), not a hypothesi
 ### Sub-step 7.5c: Experience Archival
 
 If any artifacts were **created** (not just strengthened), archive the interaction in one call.
-The script makes the id, writes the .md (its front matter carries `type` and `category`, which the
-claim holder needs to register a relayed note: `experience.md`, "Registering a Relayed Record"),
-indexes it via `experience-add.sh` and reads the row back. Exit 0 landed; 4 `no_claim`: do no more,
-the .md travels; 3 not landed: say so.
+The script makes the id, writes the .md (front matter carries `type` and `category`, so a row can be
+rebuilt from the file alone: `experience.md`, "Registering a Relayed Record"), indexes it via
+`experience-add.sh` and reads the row back. Exit 0 landed; 4 `no_claim`: relayed to the claim
+holder, do no more (stdout "detail" says if it was not); 3 not landed: say so.
 
 ```bash
 bash core/scripts/experience-record.sh --type user_interaction --slug "{brief topic}" \

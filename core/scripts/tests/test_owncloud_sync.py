@@ -363,6 +363,21 @@ def test_sweep_prunes_temp_scratch_but_not_a_deeper_dir_named_temp(tmp_path, mon
         assert (str(agents / rel) in puts) is synced, rel
 
 
+def test_a_file_directly_under_the_agents_root_is_never_mirrored(tmp_path, monkeypatch):
+    # It is in no agent's dir, so no box holds a claim for it: git carries
+    # agents/.gitignore, and every sweep's push of it was refused ().
+    monkeypatch.setenv("RUNTIME_DIR", str(tmp_path / "rt"))
+    agents = tmp_path / "agents"
+    (agents / "alpha").mkdir(parents=True)
+    (agents / ".gitignore").write_bytes(b"/*/journal/\n")
+    (agents / "alpha" / "self.md").write_bytes(b"x")
+    assert _aml(".gitignore") is True
+    be = FakeBackend([(agents, "agents")])
+    _mod.sweep(be, only_root="agents", dry_run=False, use_manifest=False, full=True)
+    assert str(agents / ".gitignore") not in be.puts
+    assert str(agents / "alpha" / "self.md") in be.puts
+
+
 def test_non_session_agent_file_unaffected():
     # An agent file NOT under session/ (e.g. self.md, aspirations.jsonl) syncs
     # normally — the session policy must not leak into the rest of the agent dir.

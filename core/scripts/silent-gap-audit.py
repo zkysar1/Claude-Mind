@@ -25,7 +25,7 @@ the detectors — they are the two suppression gates:
       an open goal whose text contains the gap's target token, so the next
       cadence's dedup suppresses it.
 
-DETECTIVE BY DEFAULT (like defer-drift-check.py): emits NEW-gap specs as JSON;
+DETECTIVE BY DEFAULT: emits NEW-gap specs as JSON;
 the low-frequency caller (aspirations-strategic-scan) surfaces them for
 judgment-filing. `--apply` files them directly (origin_signal
 "silent-gap-audit:<detector>:<target>") for future automation. The audit's

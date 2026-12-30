@@ -15,6 +15,9 @@ Functions:
 
 from datetime import datetime, timedelta
 
+from _deferred_until import has_future_deferred_until  # the selector's rule: only a future date holds the goal
+from gates.net_backoff import words_wait_ends_at  # the selector's end of a hold in words ()
+
 # Default defer TTL when a deferred goal carries no explicit deferred_until
 # (mirrors capability-gate / quiescence-gate defer_reason_timeout_hours=120).
 DEFAULT_DEFER_TIMEOUT_H = 120
@@ -78,14 +81,18 @@ def _goal_wake_time(goal, now):
     # row 7's invisible half. :69 and :127 are a terminal skip and a `blocked`
     # test respectively, both safe untouched.
     if goal.get("defer_reason") and status in ("pending", "candidate"):
-        du = _parse_iso(goal.get("deferred_until"))
-        if du is not None:
-            candidates.append(du)
+        if has_future_deferred_until(goal, now):
+            candidates.append(_parse_iso(goal.get("deferred_until")))
         else:
             set_at = _parse_iso(goal.get("defer_reason_set_at"))
             if set_at is not None:
                 timeout_h = goal.get("defer_reason_timeout") or DEFAULT_DEFER_TIMEOUT_H
                 w = _add_hours(set_at, timeout_h)
+                if w is not None:
+                    candidates.append(w)
+                # A hold in words ends by its own rule, mostly before the timeout.
+                w = words_wait_ends_at(goal.get("defer_reason"), goal.get("defer_reason_set_at"),
+                                       goal.get("release_negatives"))
                 if w is not None:
                     candidates.append(w)
 

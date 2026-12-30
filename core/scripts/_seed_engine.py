@@ -754,8 +754,9 @@ _ORPHAN_SCAN_SKIP_TOP = {
     "agents",               # per-deployment state (created by /start)
     "world",                # per-deployment domain state (external path in source)
     "meta",                 # per-deployment strategy state (external path in source)
-    ".github",              # DESTINATION-OWNED CI configuration. The source has no
-                            # .github/ at all and the manifest has zero .github
+    ".github",              # DESTINATION-OWNED CI configuration. The source's own
+                            # .github/ (its pull request tests) stays there: the
+                            # manifest has zero .github
                             # entries in include OR exclude_always, so a transplant
                             # can never PLANT this tree -- it could only ever DELETE
                             # it. Measured 2026-09-03 (): the seed
@@ -846,6 +847,13 @@ _OPERATIONAL_DIRS = {
     "mind_api/state",
 }
 
+# The runtime's own folder (). The framework ships ONE file in it and .gitignore
+# keeps git off the rest: saved sessions and transcripts, and the skills and rules a mind
+# or its host put there. No plant can bring any of that back, so a sweep that takes it
+# loses the only copy. The shipped file stays the framework's: a plant updates it.
+_RUNTIME_DIR = ".zakcode"
+_RUNTIME_DIR_SHIPPED = ".zakcode/settings.json"
+
 
 def _is_preserved_at_dest(rel: str, extra_tops=frozenset()) -> bool:
     if rel.split("/", 1)[0] in extra_tops:
@@ -867,6 +875,8 @@ def _is_preserved_at_dest(rel: str, extra_tops=frozenset()) -> bool:
     if first.startswith(".seed-backup-"):
         return True
     if first in _ORPHAN_SCAN_SKIP_TOP:
+        return True
+    if first == _RUNTIME_DIR and rel != _RUNTIME_DIR_SHIPPED:
         return True
     # Gitignored operational directories (prefix match)
     for op_dir in _OPERATIONAL_DIRS:
@@ -1186,7 +1196,8 @@ def do_remove_orphans(dest_root: Path, manifest: dict, source_root: Path,
     Semantics: destination = mirror of (manifest ∩ source). Files that exist at
     destination but no longer at source (or are now excluded by manifest) are
     deleted. Preserved paths (.git, .env.local, .claude/settings.local.json,
-    .seed-backup-*, agents/, world/, meta/, .mind-data/, plus any in-repo
+    .seed-backup-*, agents/, world/, meta/, .mind-data/, all of .zakcode/ but its
+    shipped settings.json, plus any in-repo
     world/meta store root resolved from agents/*/local-paths.conf — see
     _in_repo_store_tops) are never touched. Additionally,
     destination-owned forged/domain skill dirs (`.claude/skills/<name>/` for
@@ -1425,7 +1436,7 @@ def do_remove_orphans(dest_root: Path, manifest: dict, source_root: Path,
                 continue
             first = rel.split("/", 1)[0]
             if (first in _ORPHAN_SCAN_SKIP_TOP or first.startswith(".seed-backup-")
-                    or first in store_tops):
+                    or first == _RUNTIME_DIR or first in store_tops):
                 continue
             try:
                 if not any(path.iterdir()):

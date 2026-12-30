@@ -181,7 +181,7 @@ verify/spark; see core/config/rationale/signal-mutation.md). A deep
 non-recurring close therefore RESETS routine_streak_global (the drift
 this fix eliminated) via bash, not via a fragile LLM patch.
 
-Note added at move time: the same two paths are described in the digest section "Signal mutation is FULLY bash-owned on BOTH paths", which stays; this block repeated it with the Block A/C flip detail.
+Note added at move time: the same two paths are described in the paragraph "Signal mutation is FULLY bash-owned on BOTH paths", which then stayed in the digest and is now in this file, under "Iteration state and its writers" (repointed by item 572); this block repeated it with the Block A/C flip detail.
 
 ## Phase 5.3 — why the release is source-agnostic
 
@@ -279,7 +279,7 @@ loop_state from a stale snapshot held since the start of the iteration — bash
 gates have run since. NEVER overlay a bash-owned field (the table above) — that
 re-introduces the clobber class g-115-1561 fixed.
 
-Note added by item 536: the "learning-gate circuit-breaker pair" named in the paragraph above was already stale at this move. `.claude/skills/aspirations-learning-gate/SKILL.md` says the pair is bash-owned (`goal-failure-counter.sh`, loop Phase 5.3/5.5) and must not be overlaid, and the table above gives it that single writer; the digest's LLM-owned list held only the all-blocked pair. The section "Signal mutation is FULLY bash-owned on BOTH paths" that the Phase 4.1 note above says stays in the digest is now here.
+Note added by item 536: the "learning-gate circuit-breaker pair" named in the paragraph above was already stale at this move. `.claude/skills/aspirations-learning-gate/SKILL.md` says the pair is bash-owned (`goal-failure-counter.sh`, loop Phase 5.3/5.5) and must not be overlaid, and the table above gives it that single writer; the digest's LLM-owned list held only the all-blocked pair, and that list went on 2026-12-26: `blocked-backoff-sleep.sh` advances `consecutive_blocked_sleeps`, and `idle_fallback_created` counted goals that said there was nothing to do, which no step files any more. The section "Signal mutation is FULLY bash-owned on BOTH paths", which the Phase 4.1 note above says then stayed in the digest, is now here.
 
 ## Phase 8.0.5/8.0.6/8.1
 

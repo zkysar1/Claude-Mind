@@ -19,8 +19,9 @@ refusal there can say WHERE the file belongs instead of letting the invention
 harden into a second copy.
 
 RULE: a staged ADDITION whose first path component is not already a top-level
-entry of HEAD is refused. Modifications, deletions and renames inside existing
-top-level entries never trip it. The initial commit (no HEAD) is exempt.
+entry of HEAD, or of MERGE_HEAD while a merge is being concluded, is refused.
+Modifications, deletions and renames inside existing top-level entries never trip
+it. The initial commit (no HEAD) is exempt.
 
 OVERRIDE: `REPO_ROOT_ENTRY_OVERRIDE="<why>" git commit ...` — for the genuine
 framework extension. Logged as an `override` gate firing so the exception is
@@ -48,9 +49,9 @@ def _git(root: Path, *args: str) -> tuple[int, str]:
         return 127, f"{type(e).__name__}: {e}"
 
 
-def head_top_level(root: Path) -> set[str] | None:
-    """Top-level entry names at HEAD, or None when there is no HEAD (initial commit)."""
-    rc, out = _git(root, "ls-tree", "--name-only", "HEAD")
+def top_level(root: Path, rev: str) -> set[str] | None:
+    """Top-level entry names at rev, or None when there is no such commit."""
+    rc, out = _git(root, "ls-tree", "--name-only", rev)
     if rc != 0:
         return None
     return {line.strip() for line in out.splitlines() if line.strip()}
@@ -65,9 +66,13 @@ def staged_additions(root: Path) -> list[str]:
 
 def new_top_level(root: Path) -> dict[str, list[str]]:
     """{new top-level component: [staged paths under it]} — empty when clean."""
-    existing = head_top_level(root)
+    existing = top_level(root, "HEAD")
     if existing is None:
         return {}
+    # A merge with a conflict is concluded by a commit, and its staged additions hold
+    # everything the other side gained. What that side has already is not invented here:
+    # a merge of main into an older branch was refused for main's own .github/ (2026-12-26).
+    existing |= top_level(root, "MERGE_HEAD") or set()
     offenders: dict[str, list[str]] = {}
     for path in staged_additions(root):
         top = path.split("/", 1)[0]

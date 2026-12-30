@@ -283,9 +283,9 @@ IF productive:
     Write agents/<agent>/experience/{experience_id}.md (full trace)
     # WORKER BODY (g-306-418): this step is yours for a goal THIS Body holds
     # (claimed_by_sid == MIND_SID; the script exits 3 otherwise, an unreadable
-    # claim included). Hypothesis resolution stays reducer-only. A cross-box
-    # worker gets {"error":"no_claim"}: relay the payload to the coordination
-    # board, never retry. Still write the Phase 3.6 exp_capture WM entry too.
+    # claim included). Hypothesis resolution stays reducer-only. A cross-box worker
+    # gets {"error":"no_claim"}: the add has relayed the record to the holder (reply
+    # says RELAYED), do no more. Still write the exp_capture entry.
     # Why: core/config/rationale/aspirations-execute.md (Phase 4.25).
     echo '<experience-json>' | bash core/scripts/experience-add.sh --set-wm-ref
     # Include: goal_id "{goal.id}" (CANONICAL join key — the recurring-close 4.25

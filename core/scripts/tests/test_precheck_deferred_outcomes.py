@@ -34,7 +34,7 @@ spec = importlib.util.spec_from_file_location("precheck_eval", SCRIPT_DIR / "pre
 pe = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(pe)
 
-from gates import residual_work  # noqa: E402
+from gates import closure_evidence  # noqa: E402
 
 CONFIG = {}
 
@@ -145,22 +145,22 @@ def test_malformed_rows_do_not_crash_the_scan(queues):
 
 # ---- property 3: live is the closing side's definition -----------------------------------------------
 
-@pytest.mark.parametrize("status", sorted(residual_work.ACTIVE_STATUSES))
-def test_only_a_goal_that_can_run_is_listed(queues, status):
+@pytest.mark.parametrize("status", sorted(closure_evidence.CARRIER_STATUSES))
+def test_every_open_goal_is_listed(queues, status):
     world, _agent = queues
     _put(world, [_asp("asp-9", [_goal("g-9-01", 5, status=status)])])
     assert [c["goal_id"] for c in _run()["carriers"]] == ["g-9-01"]
 
 
-@pytest.mark.parametrize("status", ["completed", "skipped", "expired", "superseded", "decomposed", "blocked"])
-def test_a_goal_that_cannot_run_is_not_listed(queues, status):
+@pytest.mark.parametrize("status", ["completed", "skipped", "expired", "superseded", "decomposed"])
+def test_a_finished_goal_is_not_listed(queues, status):
     world, _agent = queues
     _put(world, [_asp("asp-9", [_goal("g-9-01", 5, status=status)])])
     assert _run()["carriers"] == []
 
 
 def test_the_live_set_is_imported_not_restated():
-    assert pe.ACTIVE_STATUSES is residual_work.ACTIVE_STATUSES
+    assert pe.CARRIER_STATUSES is closure_evidence.CARRIER_STATUSES
 
 
 # ---- property 4: silence carries its denominator; a blind lane is never "none" -----------------------

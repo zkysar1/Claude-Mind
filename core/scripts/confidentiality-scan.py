@@ -346,6 +346,8 @@ def derive(source_root, world_dir=None) -> Derivation:
 # ---------------------------------------------------------------- shape rules
 EXAMPLE_EMAIL_DOMAINS = frozenset({"example.com", "example.org", "example.net", "example.edu", "test.com", "t.com"})
 RESERVED_EMAIL_TLDS = frozenset({"invalid", "example", "test", "localhost", "local"})
+# Systemd unit file suffixes are not email TLDs (: tick@a.timer, x@y.timer in test fixtures)
+RESERVED_UNIT_SUFFIXES = frozenset({"timer", "service", "socket", "target", "path", "mount", "swap"})
 EXACT_ALLOWED_ADDRESSES = frozenset({_j("noreply", "@", "anthropic.com")})
 EXAMPLE_PRIVATE_NETS = frozenset({"10.0.0", "10.0.1", "192.168.0", "192.168.1", "172.16.0"})
 # The numbered placeholder an owner redaction writes in place of a fleet address (
@@ -393,6 +395,8 @@ def _chk_email(m, text) -> bool:
         return False
     labels = domain.split(".")
     if "example" in labels or labels[-1] in RESERVED_EMAIL_TLDS:
+        return False
+    if labels[-1] in RESERVED_UNIT_SUFFIXES:            # a systemd unit name, not an address (tick@a.timer)
         return False
     if domain in EXAMPLE_EMAIL_DOMAINS or domain.endswith(".users.noreply.github.com"):
         return False

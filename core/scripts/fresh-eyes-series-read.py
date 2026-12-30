@@ -85,6 +85,7 @@ DATE_RE = re.compile(r"(\d{4}-\d{2}-\d{2})")
 HEADING_LEVEL_RE = re.compile(r"^(#{1,3}) ")
 PROGRAM_PASS_RE = re.compile(r"^# Program-review pass ")
 PROGRAM_PASS_NUM_RE = re.compile(r"^# Program-review pass (\d+) ")
+HEADING_PASS_RE = re.compile(r"\bpass (\d+)\b", re.IGNORECASE)
 COUNTER_RE = re.compile(r"\bcounter\s+(\d+)", re.IGNORECASE)
 DR_RE = re.compile(r"\b(?:DR\s?|Decision Rule\s+|Rule\s+)(\d+)\b")
 FENCE_RE = re.compile(r"^\s*(```|~~~)")
@@ -200,15 +201,19 @@ def select_passes(sections: list, n: int, newest_first_in_file: bool,
     """The last n by heading date, newest first, keeping any pass tied with the nth.
     Ties order by source path (later part first), then file position (as the
     ritual's files are written: program parts newest-first, tree oldest-first).
-    With `pass_titles` (the program ritual), level-1 Program-review pass notes
-    tie-break by their pass number then date, since two notes can carry the same
-    date (passes 121-echo and 121-zeta) or sit in different parts."""
+    With `pass_titles` (the program ritual), passes on one date order by pass
+    number (a level-1 note's title, or `pass N` in a `### ` heading; none sorts
+    last), since two can carry the same date (passes 121-echo and 121-zeta) or
+    sit in different parts."""
     def key(s):
         num = s.get("pass_number")
-        if pass_titles and num is not None:
-            return (s["date"], num, s["source"], 0)
-        return (s["date"], s["source"], (-s["position"] if newest_first_in_file
-                                         else s["position"]), 0)
+        if num is None and pass_titles:
+            m = HEADING_PASS_RE.search(s["heading"])
+            num = int(m.group(1)) if m else None
+        # One tuple shape for every section: a `### ` pass and a level-1 note can
+        # share a date, and two shapes compared an int with a str (TypeError).
+        return (s["date"], -1 if num is None else num, s["source"],
+                -s["position"] if newest_first_in_file else s["position"])
     ordered = sorted(sections, key=key, reverse=True)
     if len(ordered) <= n:
         return ordered

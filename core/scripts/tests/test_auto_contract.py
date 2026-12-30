@@ -7,9 +7,8 @@ capped at floor_ratio × original_interval_hours (default 0.33×).
 
 Lanes:
   1. Above floor: contract divides interval, resets consecutive_deep
-  2. At/below floor: files an Idea proposing rebase, resets counter
+  2. Below floor: the interval stays, the counter resets, nothing is filed
   3. Original interval recorded on first contract
-  4. Dedup: existing Rebase Idea suppresses re-fire
 """
 from __future__ import annotations
 
@@ -23,10 +22,6 @@ from pathlib import Path
 SCRIPT_DIR = Path(__file__).resolve().parent
 CORE_SCRIPTS = SCRIPT_DIR.parent
 DETECTOR = CORE_SCRIPTS / "cargo-cult-detector.py"
-
-if str(SCRIPT_DIR) not in sys.path:
-    sys.path.insert(0, str(SCRIPT_DIR))
-from _daemon_fixture import DaemonFixture  # noqa: E402
 
 
 def _make_world(tmp: Path, *, interval_hours: float = 4.0,
@@ -140,59 +135,20 @@ def test_repeated_contract_uses_recorded_original():
         assert g["original_interval_hours"] == 4.0
 
 
-def test_at_floor_files_rebase_idea():
-    """4h with already-contracted to 1.5h → next contract would be 1.0h, below floor 1.32h → Idea."""
+def test_below_floor_keeps_the_interval_and_files_nothing():
+    """1.5h / 1.5 = 1.0h is below the 1.32h floor (0.33 x 4.0): the interval
+    stays, the spent streak is reset and the queue holds no new goal."""
     with tempfile.TemporaryDirectory() as tmpd:
-        # interval already at 1.5, original 4.0 → proposed 1.5/1.5=1.0, floor=1.32
-        # 1.0 < 1.32 → floor hit
         world = _make_world(Path(tmpd), interval_hours=1.5,
                             consecutive_deep=3,
                             original_interval_hours=4.0)
-        with DaemonFixture(world) as df:
-            rc, out, err = _run_contract(world, "g-100-01")
-            assert rc == 0, err
-            assert "floor HIT" in out or "Rebase original" in out, out
-            g, asp = _read_goal(world, "g-100-01")
-            # interval unchanged
-            assert g["interval_hours"] == 1.5
-            # consecutive_deep reset after Idea filed
-            assert g["consecutive_deep"] == 0
-            # Idea filed on the aspiration
-            idea_titles = [g.get("title", "") for g in asp["goals"]]
-            assert any("Rebase original interval" in t for t in idea_titles), idea_titles
-
-
-def test_dedup_existing_rebase_idea_suppresses():
-    """If a Rebase Idea already exists, second floor-hit doesn't double-file."""
-    with tempfile.TemporaryDirectory() as tmpd:
-        # Pre-existing Rebase Idea (status pending)
-        existing_idea = {
-            "id": "g-100-99",
-            "title": "Idea: Rebase original interval for g-100-01",
-            "description": "pre-existing",
-            "status": "pending",
-            "priority": "MEDIUM",
-            "blocked_by": [],
-            "verification": {"outcomes": ["x"], "checks": [], "preconditions": []},
-            "origin_signal": "investigate:contract-floor:g-100-01",
-            "participants": ["agent"],
-        }
-        world = _make_world(Path(tmpd), interval_hours=1.5,
-                            consecutive_deep=3,
-                            original_interval_hours=4.0,
-                            extra_goals=[existing_idea])
         rc, out, err = _run_contract(world, "g-100-01")
         assert rc == 0, err
-        assert "dedup hit" in out, out
-        # Counter still reset
+        assert "floor HIT" in out and "interval stays 1.5h" in out, out
         g, asp = _read_goal(world, "g-100-01")
+        assert g["interval_hours"] == 1.5
         assert g["consecutive_deep"] == 0
-        # Only one Rebase idea
-        rebase_count = sum(
-            1 for g in asp["goals"]
-            if "Rebase original interval" in g.get("title", "")
-        )
-        assert rebase_count == 1
+        assert [x["id"] for x in asp["goals"]] == ["g-100-01"]
 
 
 def test_dry_run_no_writes():

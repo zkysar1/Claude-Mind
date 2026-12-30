@@ -77,9 +77,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _dt import parse_naive_iso  # shared tzinfo-stripping naive-ISO parse ()
 from goal_id_patterns import GOAL_ID_ANCHORED, GOAL_ID_IN_TEXT  #  relay
 
-# Mirrors insight-trigger-sweep.TERMINAL_GOAL_STATES, itself synced to the SSOT
-# aspirations.TERMINAL_GOAL_STATUSES (). A goal in any of these is done
-# with; only non-terminal goals can be stranded.
+# Mirrors the SSOT aspirations.TERMINAL_GOAL_STATUSES (). A goal in any
+# of these is done with; only non-terminal goals can be stranded.
 TERMINAL_GOAL_STATES = {"completed", "skipped", "expired", "decomposed", "superseded"}
 
 # First bracketed token in a subject line: `Re: [Omni] DoDEA is a no-bid` -> Omni.

@@ -1,7 +1,8 @@
 """insight-trigger-scan: /aspirations-select's insight-trigger scan, by script.
 
 Pins the tag parsing (severity, defaulting to informs; affects; action type),
-the addressing filter (no requires_action_by, or another agent, is skipped),
+the addressing filter (a requires_action_by that names this agent is all a
+finding needs; none, or another agent, is skipped), the 72 h window,
 the reply check against this agent's own replies on the same read, the stale
 guard (all affected goals terminal -> stale; an unknown status keeps the trigger
 actionable), goal-status resolution from aspirations-query rows (superseded
@@ -39,7 +40,7 @@ def test_filtering_and_parsing():
         _f("m4", ["insight_trigger", "affects:g-1-4", "requires_action_by:alpha"]),
         _f("m5", ["insight_trigger", "severity:informs", "requires_action_by:alpha"]),
         _f("r5", ["ack"], author="alpha", typ="status", reply_to="m5"),
-        _f("m6", ["finding_without_trigger", "requires_action_by:alpha"]),
+        _f("m6", ["a-topic"]),
     ]
     out = its.scan(posts, "alpha", lambda g: "pending", targets=_same)
     ids = [a["id"] for a in out["actionable"]]
@@ -48,6 +49,31 @@ def test_filtering_and_parsing():
     assert out["actionable"][0]["action_type"] == "investigate"
     assert out["actionable"][1]["severity"] == "informs"
     assert out["skipped_other_agent"] == 2 and out["skipped_replied"] == 1
+
+
+def test_a_finding_that_names_this_agent_needs_no_second_tag():
+    """A monitor posted its alarm with requires_action_by and action_type only, and a
+    peer named two agents in one finding. The scan skipped the first and served only
+    the last name of the second, so each reached nobody it was meant for."""
+    alarm = _f("m1", ["requires_action_by:alpha", "action_type:investigate"])
+    pair = _f("m2", ["requires_action_by:alpha", "requires_action_by:bravo"], author="omni")
+    for me, want in (("alpha", ["m1", "m2"]), ("bravo", ["m2"]), ("charlie", [])):
+        out = its.scan([alarm, pair], me, lambda g: "pending", targets=_same)
+        assert [a["id"] for a in out["actionable"]] == want, me
+
+
+def test_the_window_is_the_one_of_the_coordination_scan(monkeypatch, capsys):
+    """Reading 24 h, an agent that was stopped for longer than a day never saw what
+    had been addressed to it."""
+    asked = []
+    monkeypatch.setattr(its, "_run", lambda s, *a, stdin=None: asked.append((s, a))
+                        or SimpleNamespace(returncode=0, stdout="", stderr=""))
+    monkeypatch.setenv("MIND_AGENT", "alpha")
+    assert its.main([]) == 0
+    capsys.readouterr()
+    [(script, args)] = asked
+    assert script == "board-read.sh"
+    assert args[args.index("--since") + 1] == "72h"
 
 
 def test_stale_guard():
@@ -91,7 +117,8 @@ def test_cli_ack_and_unreadable(monkeypatch, tmp_path, capsys):
     out = json.loads(capsys.readouterr().out)
     assert out["acked"] == ["m1"]
     script, args, stdin = posted[0]
-    assert script == "board-post.sh" and args == ("--reply-to", "m1")
+    # board-post.sh refuses a post without a channel, so until 2026-12-26 no stale finding was ever acked
+    assert script == "board-post.sh" and args == ("--channel", "findings", "--reply-to", "m1")
     assert stdin.startswith("Stale insight trigger — affected goal(s) g-1-1 already terminal")
     monkeypatch.setattr(its, "_run", lambda *a, **k: SimpleNamespace(returncode=1, stdout="", stderr="down"))
     assert its.main([]) == 2

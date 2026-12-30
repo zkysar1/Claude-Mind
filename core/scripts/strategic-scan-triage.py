@@ -74,7 +74,7 @@ def high_goal(signal):
                         "and determine corrective action." % (signal.get("description", ""),
                                                              signal.get("evidence", ""))),
         "status": "pending",
-        "priority": "HIGH",
+        "priority": "MEDIUM",  # the signal's severity orders the scan; HIGH is the filer's word
         "participants": ["agent"],
         "origin_signal": "investigate:strategic-scan-%s" % signal.get("type", "signal"),
     }

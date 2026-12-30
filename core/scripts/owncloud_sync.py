@@ -439,6 +439,11 @@ def _is_machine_local(basename: str, prefix: str, *, full_path=None, root_path=N
             rel_parts = Path(full_path).relative_to(root_path).parts
         except ValueError:
             rel_parts = ()
+        # A file directly under the agents root is in no agent's dir, so no box
+        # holds a claim for it: git carries it (agents/.gitignore), and pushing
+        # it was refused on every sweep ().
+        if len(rel_parts) == 1:
+            return True
         # rel_parts like ('alpha', 'session', 'agent-state'). 'sessions' (plural)
         # never reaches here — it is walk-pruned via _EXCLUDE_DIRS.
         if len(rel_parts) >= 2 and rel_parts[1] == "session":
@@ -964,8 +969,15 @@ def _apply_journal(m: dict, text: str, strict: bool, base) -> None:
 
 
 def _read_manifest_files(strict: bool) -> dict:
-    """The base plus the journal, read without the lock. Raises what the reads
-    and json.loads raise (FileNotFoundError never: an absent file is empty).
+    """The base plus the journal, read whole from the files (_read_manifest_whole)."""
+    return _read_manifest_whole(strict)[0]
+
+
+def _read_manifest_whole(strict: bool):
+    """(manifest, journal bytes it holds): the base plus the journal, read
+    without the lock. The bytes end at the journal's last line end, where
+    _apply_journal stops too. Raises what the reads and json.loads raise
+    (FileNotFoundError never: an absent file is empty).
 
     The base's identity is taken before both reads and compared after them: a
     base replaced in between means the read starts again, and otherwise only the
@@ -976,9 +988,9 @@ def _read_manifest_files(strict: bool) -> dict:
     for _ in range(4):
         before = _file_ident(p)
         try:
-            jtext = j.read_text(encoding="utf-8")
+            raw = j.read_bytes()
         except FileNotFoundError:
-            jtext = ""
+            raw = b""
         try:
             text = p.read_text(encoding="utf-8")
         except FileNotFoundError:
@@ -988,8 +1000,8 @@ def _read_manifest_files(strict: bool) -> dict:
         m = {} if text is None else json.loads(text)
         if not isinstance(m, dict):
             raise ValueError(f"top level is {type(m).__name__}, not an object")
-        _apply_journal(m, jtext, strict, _base_tag(before))
-        return m
+        _apply_journal(m, raw.decode("utf-8"), strict, _base_tag(before))
+        return m, raw[:raw.rfind(b"\n") + 1]
     raise OSError(f"manifest {p} was replaced during four reads in a row")
 
 
@@ -1070,17 +1082,14 @@ def _append_manifest_changes(changes: dict) -> None:
         return
     j = _journal_path()
     j.parent.mkdir(parents=True, exist_ok=True)
-    before = _peek_ident()  # the files as this append finds them ()
-    b = _base_tag(before[1])
+    b = _base_tag(_file_ident(_manifest_path()))
     data = "".join(json.dumps({"k": k, "v": v, "b": b}) + "\n"
                    for k, v in changes.items()).encode("utf-8")
-    clean = True  # the lines appended are the only change this journal sees
     with open(j, "a+b") as f:
         size = f.seek(0, os.SEEK_END)
         if size:
             f.seek(size - 1)
             if f.read(1) != b"\n":  # an append cut short by a crash: drop that line
-                clean = False
                 start = max(0, size - 65536)
                 f.seek(start)
                 cut = f.read().rfind(b"\n")
@@ -1092,9 +1101,6 @@ def _append_manifest_changes(changes: dict) -> None:
         f.flush()
         os.fsync(f.fileno())
         size = f.tell()
-        landed = os.fstat(f.fileno())
-    if clean:
-        _peek_follow_append(before, b, data, landed)
     if size >= _JOURNAL_FOLD_BYTES:
         _fold_manifest_journal()
 
@@ -1109,7 +1115,7 @@ def _fold_manifest_journal() -> None:
     if time.time() - _FOLD_FAILED_AT < _FOLD_RETRY_AFTER_S:
         return
     try:
-        m = _load_manifest_strict()
+        m = _read_manifest_files(strict=True)  # the files, never the memo: this rewrites the base
         _write_runtime_file(_manifest_path(), json.dumps(m))
         _write_runtime_file(_journal_path(), "")
     except (OSError, ValueError) as e:
@@ -1196,73 +1202,84 @@ def _load_manifest_strict() -> dict:
     _load_manifest returns {}: a save built on a falsely-empty read would drop
     every baseline on the box, and a decision built on one treats every file as
     having no baseline (g-115-13068). The journal is read too, and a bad line
-    in it raises ValueError like a bad base."""
-    return _read_manifest_files(strict=True)
+    in it raises ValueError like a bad base.
+
+    The dict is the caller's own; its entries are the memo's (_manifest_memo)
+    and read-only: a changed entry is a new dict put under its key."""
+    return dict(_manifest_memo()[1])
 
 
-# : the backend read path asks "is this key's baseline already the
-# entry I would stamp?" once per file read, and a cold process reads thousands
-# of files (a selector's tree walk: 2,428 nodes). Answering with
-# _load_manifest_strict() re-parsed the whole file each time (1.9 s for 184,281
-# entries at load 64) and the stamp that followed re-saved it, so one walk took
-# 45 minutes. The parse is memoized on the files' identities instead. Every
-# write replaces the base or appends to the journal, so any writer changes an
-# identity and the next peek re-reads. The cached dict is read-only.
-_MANIFEST_PEEK = None  # (identity, parsed manifest)
+# , : one parse of the manifest per process, shared by every
+# reader of it. At 348,000 entries (68 MB) a whole read costs 0.6 s of CPU, and
+# each pass, commit, edit-hook push and tail pull made its own: a fifth of all the
+# CPU the daemons of 24 boxes used (measured 2026-12-28). Every write replaces the
+# base or appends to the journal, so any writer, in any process, moves an identity
+# and the next reader follows it. Nothing here writes: a fold rebuilds the base
+# from the files (_fold_manifest_journal), so a memo can never reach the disk whole.
+_MANIFEST_PEEK = None  # (identity, parsed manifest, journal bytes in it), never changed in place
+_MANIFEST_PEEK_LOCK = threading.Lock()  # one thread parses while the others wait; nothing else is taken under it
 
 
 def _peek_ident():
-    """What the peek memo is keyed on: (manifest path, base identity, journal identity)."""
+    """What the memo is keyed on: (manifest path, base identity, journal identity)."""
     return (str(_manifest_path()), _file_ident(_manifest_path()), _file_ident(_journal_path()))
 
 
-def _peek_follow_append(before, b, data, landed) -> None:
-    """Carry the peek memo across this process's own journal append ().
+def _manifest_memo():
+    """The manifest as a strict read sees it now, as a _MANIFEST_PEEK value.
+    Raises what _read_manifest_whole raises, and then leaves the memo as it was.
 
-    An append moves the journal's identity, so every stamp retired the memo and the next peek parsed
-    the whole manifest again: 0.15 to 0.2 s at 166,000 entries, inside a world goal write's lock hold
-    whenever its refresh follows a peer's write. The memo is kept exact instead, and only when the
-    append provably changed nothing else: the memo was built over `before` (the files as the append
-    found them), the journal is the same file and grew by exactly `data` (`landed` is its fstat after
-    the fsync), and the lines apply under the reader's own rule (_apply_journal, strict). Any other
-    case leaves the memo as it is, for the next peek to refuse by identity and re-read."""
+    The identities are taken BEFORE the read: a save between the two leaves newer
+    content under an older identity, which the next reader follows or reads again;
+    the reverse order could keep older content under a newer identity and serve it
+    as current."""
     global _MANIFEST_PEEK
     cached = _MANIFEST_PEEK
-    if cached is None or cached[0] != before:
-        return
-    old = before[2]  # the journal's identity before the append, None when it did not exist
-    if landed.st_size != (old[2] if old else 0) + len(data):
-        return  # another writer appended too
-    if old is not None and landed.st_ino != old[1]:
-        return  # not the file the memo was built over
+    if cached is None or cached[0] != _peek_ident():
+        with _MANIFEST_PEEK_LOCK:
+            ident = _peek_ident()
+            cached = _MANIFEST_PEEK
+            if cached is None or cached[0] != ident:
+                cached = _follow_journal(cached, ident) or (ident, *_read_manifest_whole(strict=True))
+                _MANIFEST_PEEK = cached
+    return cached
+
+
+def _follow_journal(cached, ident):
+    """`cached` carried to the files' identity `ident` by the journal lines
+    appended since, this process's own (g-378-13964) or another's; None when only
+    a whole read can answer.
+
+    Exact by the two facts it checks: the base is the file `cached` was built
+    over, still so after the journal is read (a fold replaces the base before it
+    empties the journal), and the journal still begins with every byte already
+    applied. So `cached` plus the lines after those bytes is what a whole read
+    returns. A line the strict reader refuses answers None too: the whole read
+    raises, and names the line."""
+    if cached is None or cached[0][:2] != ident[:2] or ident[2] is None:
+        return None
+    seen = cached[2]
     try:
-        m = dict(cached[1])  # a copy, so a concurrent peek never sees a half-applied journal
-        _apply_journal(m, data.decode("utf-8"), True, b)
-    except (ValueError, UnicodeDecodeError):
-        _MANIFEST_PEEK = None  # a line the strict reader refuses: the next peek says so
-        return
-    _MANIFEST_PEEK = ((before[0], before[1], (landed.st_dev, landed.st_ino, landed.st_size,
-                                              landed.st_mtime_ns)), m)
+        raw = _journal_path().read_bytes()
+        if not raw.startswith(seen) or _file_ident(_manifest_path()) != ident[1]:
+            return None
+        raw = raw[:raw.rfind(b"\n") + 1]
+        m = dict(cached[1])  # a copy: another thread may be reading the one it has
+        _apply_journal(m, raw[len(seen):].decode("utf-8"), True, _base_tag(ident[1]))
+    except (OSError, ValueError):  # UnicodeDecodeError is a ValueError
+        return None
+    return (ident, m, raw)
 
 
 def _manifest_peek(rel):
     """The manifest entry for `rel` (None when absent), read-only: a copy of a
-    dict entry, so a caller cannot edit the cache. Raises what
-    _load_manifest_strict raises, and FileNotFoundError when the manifest is
-    absent, so the caller can tell "unknown" from "no entry".
-
-    The stat comes BEFORE the read: a save between the two leaves a newer parse
-    under an older identity, which the next peek re-reads; the reverse order
-    could keep an older parse under a newer identity and serve it as current."""
-    global _MANIFEST_PEEK
-    ident = _peek_ident()
+    dict entry, so a caller cannot edit the memo. Raises what _manifest_memo
+    raises, and FileNotFoundError when the manifest is absent, so the caller can
+    tell "unknown" from "no entry"."""
+    ident, m, _ = _manifest_memo()
     if ident[1] is None and ident[2] is None:
         raise FileNotFoundError(f"no sync manifest at {ident[0]}")
-    cached = _MANIFEST_PEEK
-    if cached is None or cached[0] != ident:
-        cached = (ident, _load_manifest_strict())
-        _MANIFEST_PEEK = cached
-    entry = cached[1].get(rel)
+    entry = m.get(rel)
     return dict(entry) if isinstance(entry, dict) else entry
 
 
@@ -2803,8 +2820,8 @@ _CONFLICT_PERSISTENT_PRINT_CAP = 10
 # runs at wall-clock cadence, so it is the one producer that does not need the
 # loop to be alive. Cross a HIGHER threshold than the print (a wedge is normal
 # for a few sweeps; 10 sweeps ~= 20 min is not) and post ONE board finding per
-# episode, which the existing insight-trigger-gate converts into an Investigate
-# goal on the next agent pass.
+# episode, which insight-trigger-scan puts in front of the named agent on its
+# next pass.
 _CONFLICT_ALERT_THRESHOLD = 10
 
 # Reserved key for the per-episode alert markers, stored INSIDE the streaks
@@ -2900,15 +2917,9 @@ def _post_conflict_alert(rel_path: str, streak: int) -> bool:
             "(g-115-8027); the streak resets when the file reconciles."
             % (rel_path, streak, streak * 2)
         )
-        # --author is LOAD-BEARING, and getting it wrong makes this whole
-        # mechanism a no-op. insight-trigger-gate._collect_triggers:260 skips
-        # any finding whose author == the reading agent ("self-triggers don't
-        # apply"). board-post.sh defaults the author to $MIND_AGENT, so a post
-        # written here would be authored by the SAME agent this alert must be
-        # routed to — the gate would skip it, no Investigate goal would ever be
-        # filed, and the alert would reach nobody while still looking delivered.
-        # Attributing the post to the sync daemon is both accurate (the daemon
-        # is a different actor from the agent) and what makes the routing work.
+        # --author names the sync: board-post.sh defaults the author to
+        # $MIND_AGENT, the very agent this alert is addressed to, so without it
+        # the alert reads as a note the agent wrote to itself.
         proc = subprocess.run(
             bash_cmd(Path(__file__).resolve().parent / "board-post.sh",
                      "--channel", "findings",
@@ -4864,9 +4875,10 @@ def pull_agent_stores(be, agent: str, *, dry_run: bool = False) -> dict:
 #      overwritten, only counted (local_change_skipped);
 #   4. machine-local names and excluded dirs never pull (the same policy as
 #      pull_agent_stores, via _is_machine_local / _is_excluded_dir).
-# SHIPPED OFF BY DEFAULT: OWNCLOUD_SCHEDULED_AGENT_PULL must be truthy (the
-# sibling switch goal turns it on). --dry-run reports would-pull and each skip
-# counter without writing.
+# ON since , which untracked the agent ledgers from git and made the
+# store their delivery; OWNCLOUD_SCHEDULED_AGENT_PULL=0 (or off/false/no) turns
+# it off. The sweep thread calls pull_agents_not_held. --dry-run reports
+# would-pull and each skip counter without writing.
 # LIMIT: once git stops carrying a file, deleting it leaves no git trace, so a
 # delete made after the  untracking needs a deletion row to stay deleted.
 
@@ -4874,11 +4886,10 @@ _SCHEDULED_AGENT_PULL_ENV = "OWNCLOUD_SCHEDULED_AGENT_PULL"
 
 
 def _scheduled_agent_pull_enabled() -> bool:
-    """The off-by-default switch. Truthy OWNCLOUD_SCHEDULED_AGENT_PULL turns the
-    scheduled pull on; unset or empty keeps it off (the sibling switch goal
-    flips it). Read at call time so a test (or the switch goal) needs no
-    process restart."""
-    return bool(os.environ.get(_SCHEDULED_AGENT_PULL_ENV, "").strip())
+    """ON unless OWNCLOUD_SCHEDULED_AGENT_PULL is 0, off, false or no. Read at
+    call time so a test (or an operator) needs no process restart."""
+    return os.environ.get(_SCHEDULED_AGENT_PULL_ENV, "").strip().lower() \
+        not in ("0", "off", "false", "no")
 
 
 def _git_blob_shas(agents_root: Path, agent: str):
@@ -4915,8 +4926,9 @@ def _git_blob_shas(agents_root: Path, agent: str):
     return out
 
 
-def _is_git_version(agents_root: Path, local_path: Path, want_sha: str | None) -> bool:
-    """True when the local bytes hash to the blob git holds for this path.
+def _is_git_version(agents_root: Path, local_path: Path, want_sha: str | set | None) -> bool:
+    """True when the local bytes hash to a blob in `want_sha` (one sha or a set):
+    the blob git holds for this path, or every version it ever held there.
 
     Two hashes, because .gitattributes is `* text=auto` (LF-normalized blobs) and
     a working copy on an autocrlf=true box is CRLF: `hash-object` WITH filters
@@ -4924,7 +4936,8 @@ def _is_git_version(agents_root: Path, local_path: Path, want_sha: str | None) -
     matching the blob sha makes the copy a git version, so it is replaceable
     (rule 2) rather than local authorship. False when git cannot be read or the
     path has no blob — rule 3's floor, never an overwrite."""
-    if want_sha is None:
+    wanted = {want_sha} if isinstance(want_sha, str) else set(want_sha or ())
+    if not wanted:
         return False
     env = {k: v for k, v in os.environ.items()
            if k not in ("GIT_DIR", "GIT_INDEX_FILE", "GIT_WORK_TREE")}
@@ -4935,7 +4948,7 @@ def _is_git_version(agents_root: Path, local_path: Path, want_sha: str | None) -
                 capture_output=True, env=env, timeout=60)
         except (OSError, subprocess.SubprocessError):
             return False
-        if cp.returncode == 0 and cp.stdout.decode().strip() == want_sha:
+        if cp.returncode == 0 and cp.stdout.decode().strip() in wanted:
             return True
     return False
 
@@ -4958,26 +4971,45 @@ def _git_history_blobs(agents_root: Path, agent: str):
             return {} if b"not a git repository" in probe.stderr else None
         if probe.stdout.split() != [b"true", b"false"]:
             return None
+        # -c and --full-history: a ledger merged on one box can hold bytes that
+        # appear only in a merge commit, or on a side branch the default walk
+        # prunes (: 302 such versions for one agent).
         cp = git("log", "--no-renames", "--relative", "--raw", "--no-abbrev", "-z",
-                 "--format=", "HEAD", "--", agent)
+                 "--format=", "-c", "--full-history", "HEAD", "--", agent)
+        top = git("rev-parse", "--show-prefix")
     except (OSError, subprocess.SubprocessError):
         return None
-    if cp.returncode != 0:
+    if cp.returncode != 0 or top.returncode != 0:
         return None
     prefix = agent + "/"
+    repo_prefix = top.stdout.strip()
     out = {}
     fields = cp.stdout.split(b"\0")
-    # --raw -z with --no-renames: ":<mode> <mode> <old> <new> <status>\0<path>\0".
-    for meta, path in zip(fields[0::2], fields[1::2]):
+    # --raw -z with --no-renames: ":<mode> <mode> <old> <new> <status>\0<path>\0";
+    # a merge's combined entry has one colon, mode and old sha per parent.
+    i = 0
+    while i + 1 < len(fields):
+        meta = fields[i].lstrip(b"\n")
+        if not meta.startswith(b":"):
+            i += 1
+            continue
+        path = fields[i + 1]
+        i += 2
+        parents = len(meta) - len(meta.lstrip(b":"))
         parts = meta.split()
+        if len(parts) != 2 * parents + 3:
+            continue
+        if parents > 1 and path.startswith(repo_prefix):
+            path = path[len(repo_prefix):]  # a combined diff ignores --relative
         rel = path.decode("utf-8", "surrogateescape")
-        if len(parts) == 5 and rel.startswith(prefix):
+        if rel.startswith(prefix):
             out.setdefault(rel[len(prefix):], set()).update(
-                (parts[2].decode("ascii"), parts[3].decode("ascii")))
+                p.decode("ascii") for p in parts[parents + 1:2 * parents + 2])
     return out
 
 
-def _git_deleted_on_purpose(agents_root: Path, agent: str, head, history):
+def _git_deleted_on_purpose(agents_root: Path, agent: str, head, history,
+                            moved: dict | None = None):
     """Paths under agents/<agent>/ that git removed on purpose, which a timer must
     not bring back; None when that cannot be told, which withholds every absent
     file. `head` is _git_blob_shas, `history` is _git_history_blobs.
@@ -4985,7 +5017,9 @@ def _git_deleted_on_purpose(agents_root: Path, agent: str, head, history):
     A path that only moved to the store channel is not a delete. The g-399-08
     switch adds agents/.gitignore rules and runs `git rm --cached`, so such a
     path sat in the tree just before a commit that changed agents/.gitignore, and
-    git ignores it now. Everything else missing from HEAD was deleted."""
+    git ignores it now. Everything else missing from HEAD was deleted. When
+    `moved` is given it receives {rel: blob-sha} for each moved path: the version
+    git held just before it stopped carrying it."""
     if history is None:
         return None
     if not history:
@@ -4999,35 +5033,55 @@ def _git_deleted_on_purpose(agents_root: Path, agent: str, head, history):
            if k not in ("GIT_DIR", "GIT_INDEX_FILE", "GIT_WORK_TREE")}
     prefix = agent + "/"
 
-    def git(*args, **kw):
+    def git(*args):
         return subprocess.run(["git", "-C", str(agents_root), *args],
-                              capture_output=True, env=env, timeout=120, **kw)
-
-    def rels(raw):
-        return {p[len(prefix):]
-                for p in raw.decode("utf-8", "surrogateescape").split("\0")
-                if p.startswith(prefix)}
+                              capture_output=True, env=env, timeout=120)
 
     try:
         switches = git("log", "--format=%H", "HEAD", "--", ".gitignore")
         if switches.returncode != 0:
             return None
-        carried_before = set()
+        carried_before = {}  # rel -> blob just before the newest switch
         for commit in switches.stdout.decode("ascii").split():
-            ls = git("ls-tree", "-r", "-z", "--name-only", commit + "^", "--", agent)
-            if ls.returncode == 0:  # the first commit has no parent
-                carried_before |= rels(ls.stdout)
-        moved = gone & carried_before
-        if moved:
-            ig = git("check-ignore", "--no-index", "-z", "--stdin",
-                     input="".join(prefix + r + "\0" for r in sorted(moved))
-                     .encode("utf-8", "surrogateescape"))
-            if ig.returncode not in (0, 1):
+            ls = git("ls-tree", "-r", "-z", commit + "^", "--", agent)
+            if ls.returncode != 0:  # the first commit has no parent
+                continue
+            for entry in ls.stdout.decode("utf-8", "surrogateescape").split("\0"):
+                meta, _sep, path = entry.partition("\t")
+                if path.startswith(prefix):
+                    carried_before.setdefault(path[len(prefix):], meta.split()[2])
+        candidates = gone & set(carried_before)
+        if candidates:
+            ignored = _git_ignored(agents_root, agent, candidates)
+            if ignored is None:
                 return None
-            gone -= rels(ig.stdout)
+            gone -= ignored
+            if moved is not None:
+                moved.update((r, carried_before[r]) for r in ignored)
     except (OSError, subprocess.SubprocessError):
         return None
     return gone
+
+
+def _git_ignored(agents_root: Path, agent: str, rels):
+    """The subset of `rels` (under agents/<agent>/) that git ignore rules match,
+    tracked or not; None when git cannot say."""
+    env = {k: v for k, v in os.environ.items()
+           if k not in ("GIT_DIR", "GIT_INDEX_FILE", "GIT_WORK_TREE")}
+    prefix = agent + "/"
+    try:
+        cp = subprocess.run(
+            ["git", "-C", str(agents_root), "check-ignore", "--no-index", "-z", "--stdin"],
+            input="".join(prefix + r + "\0" for r in sorted(rels))
+            .encode("utf-8", "surrogateescape"),
+            capture_output=True, env=env, timeout=120)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if cp.returncode not in (0, 1):
+        return None
+    return {p[len(prefix):]
+            for p in cp.stdout.decode("utf-8", "surrogateescape").split("\0")
+            if p.startswith(prefix)}
 
 
 def _store_is_older_git_version(data: bytes, head_sha: str, held: set) -> bool:
@@ -5040,7 +5094,8 @@ def _store_is_older_git_version(data: bytes, head_sha: str, held: set) -> bool:
     return head_sha not in shas and bool(shas & held)
 
 
-def pull_agent_scheduled(be, agent: str, *, dry_run: bool = False) -> dict:
+def pull_agent_scheduled(be, agent: str, *, dry_run: bool = False,
+                         store_channel_only: bool = False) -> dict:
     """Timer-driven, no-clobber, deletion-aware pull of agents/<agent>/** ().
 
     The scheduled sibling of pull_agent_stores. Same listing scope (skip
@@ -5064,9 +5119,15 @@ def pull_agent_scheduled(be, agent: str, *, dry_run: bool = False) -> dict:
                is the sibling goal's job.
       rule 4 — machine-local names and excluded dirs never pull.
 
-    SHIPPED OFF BY DEFAULT: returns stats["skipped"] unless
-    OWNCLOUD_SCHEDULED_AGENT_PULL is truthy. dry_run reports would-pull and every
-    skip counter without writing.
+    A path the g-399-08 switch moved from git to the store has no blob at HEAD:
+    every version git ever held there makes a local copy replaceable, whatever
+    the baseline says, because git no longer delivers it. store_channel_only (the
+    timer's mode) pulls only paths git neither tracks nor would add (ignored), so
+    a pass never dirties a tracked file (git_channel_skip).
+
+    ON by default: returns stats["skipped"] when OWNCLOUD_SCHEDULED_AGENT_PULL is
+    0/off/false/no. dry_run reports would-pull and every skip counter without
+    writing.
 
     Fail-open on the record: an unreadable record counts and behaves as empty. Git
     that cannot be read withholds instead (rule 3's floor for a present file, no
@@ -5078,7 +5139,7 @@ def pull_agent_scheduled(be, agent: str, *, dry_run: bool = False) -> dict:
              "local_change_skipped": 0, "local_ahead_skipped": 0,
              "git_replaced": 0, "deletion_skip": 0,
              "git_deletion_skip": 0, "store_behind_git_skip": 0,
-             "history_unknown_skip": 0,
+             "history_unknown_skip": 0, "git_channel_skip": 0,
              "multipart_deferred": 0, "errors": 0, "skipped_machine_local": 0,
              "skipped_other_pull": 0, "pulled_files": [], "would_pull_files": [],
              "pulled_files_truncated": 0, "would_pull_files_truncated": 0,
@@ -5089,9 +5150,8 @@ def pull_agent_scheduled(be, agent: str, *, dry_run: bool = False) -> dict:
         stats["error"] = stats["refused"]
         return stats
     if not _scheduled_agent_pull_enabled():
-        stats["skipped"] = (
-            "scheduled agent-store pull is OFF by default; set "
-            "OWNCLOUD_SCHEDULED_AGENT_PULL=1 (the sibling switch goal turns it on)")
+        stats["skipped"] = ("scheduled agent-store pull is switched off by "
+                            "OWNCLOUD_SCHEDULED_AGENT_PULL")
         return stats
     agents_roots = _roots(be, "agents")
     if not agents_roots:
@@ -5129,7 +5189,16 @@ def pull_agent_scheduled(be, agent: str, *, dry_run: bool = False) -> dict:
     # and 2), each built ONCE per agent.
     blob_shas = _git_blob_shas(agents_root, agent)
     history = _git_history_blobs(agents_root, agent)
-    gone = _git_deleted_on_purpose(agents_root, agent, blob_shas, history)
+    moved: dict = {}
+    gone = _git_deleted_on_purpose(agents_root, agent, blob_shas, history, moved)
+    channel = None  # store_channel_only: the listed paths git leaves to the store
+    if store_channel_only:
+        ignored = (_git_ignored(agents_root, agent, [r for r, _e, _s in objs])
+                   if blob_shas is not None else None)
+        if ignored is None:
+            stats["error"] = "git cannot say which paths the store delivers; nothing pulled"
+            return stats
+        channel = ignored - set(blob_shas)
     for rel, etag, _size in objs:
         stats["listed"] += 1
         parts = rel.split("/")
@@ -5141,6 +5210,9 @@ def pull_agent_scheduled(be, agent: str, *, dry_run: bool = False) -> dict:
                 or _is_machine_local(parts[-1], "agents", full_path=full,
                                      root_path=agents_root)):
             stats["skipped_machine_local"] += 1
+            continue
+        if channel is not None and rel not in channel:
+            stats["git_channel_skip"] += 1
             continue
         stats["scanned"] += 1
         # Rule 1: a path the deletion record marks deleted is never pulled.
@@ -5163,9 +5235,15 @@ def pull_agent_scheduled(be, agent: str, *, dry_run: bool = False) -> dict:
                 continue
             in_sync = _etag_matches(etag, local_md5)
             if not in_sync:
-                # Rule 2: bytes equal to the blob git holds -> replaceable.
+                # Rule 2: bytes equal to the blob git holds -> replaceable. A
+                # moved path has no HEAD blob: every version git held there
+                # counts, and no baseline keeps it (git no longer delivers it).
                 want = blob_shas.get(rel) if blob_shas else None
-                if _is_git_version(agents_root, io_path, want):
+                versions, baseline = want, base_md5
+                if want is None and rel in moved:
+                    want = moved[rel]
+                    versions, baseline = history.get(rel, set()) | {want}, local_md5
+                if _is_git_version(agents_root, io_path, versions):
                     if history is None:
                         _note_sched(stats, "history_unknown_skip", full)
                         continue
@@ -5182,7 +5260,7 @@ def pull_agent_scheduled(be, agent: str, *, dry_run: bool = False) -> dict:
                         continue
                     before, would = stats["pulled"], stats["would_pull"]
                     new_md5 = _pull_one(be, full, dry_run=dry_run, stats=stats,
-                                        baseline_md5=base_md5)
+                                        baseline_md5=baseline)
                     if stats["pulled"] > before:
                         # real pull only; _pull_one names a would-pull itself
                         _name_sched(stats, full, agent_dir, dry_run)
@@ -5249,6 +5327,103 @@ def pull_agent_scheduled(be, agent: str, *, dry_run: bool = False) -> dict:
                 len(rels) - _AGENT_STORE_FILE_LIST_CAP)
     if not dry_run:
         _commit_manifest(new_manifest, manifest)
+    return stats
+
+
+def pull_agents_not_held(be, *, budget_s: float | None = None, start: int = 0,
+                         dry_run: bool = False) -> dict:
+    """The sweep thread's delivery pass (): pull the store-channel files
+    of every agent dir this machine holds no runner claim for.
+
+    Only an authoritative claim read ("live-claims") pulls: an agent whose holder
+    is unknown could be held here, and a pull must never touch the holder's
+    files. Stops after budget_s between agents; "next" is where the following
+    pass resumes."""
+    stats = {"agents": [], "pulled": 0, "would_pull": 0, "git_replaced": 0,
+             "local_change_skipped": 0, "store_behind_git_skip": 0, "errors": 0,
+             "pass_s": 0.0, "next": start}
+    if not _scheduled_agent_pull_enabled():
+        stats["skipped"] = "switched off by OWNCLOUD_SCHEDULED_AGENT_PULL"
+        return stats
+    owned, provenance = _owned_agents_with_provenance(be)
+    if provenance != "live-claims":
+        stats["skipped"] = f"claim read gave {provenance}; nothing pulled"
+        return stats
+    roots = _roots(be, "agents")
+    if not roots:
+        stats["skipped"] = "no agents root on backend"
+        return stats
+    names = sorted(p.name for p in roots[0][0].iterdir()
+                   if (p / "self.md").is_file() and p.name not in owned)
+    t0 = time.time()
+    for k in range(len(names)):
+        if budget_s is not None and k and time.time() - t0 >= budget_s:
+            break
+        name = names[(start + k) % len(names)]
+        one = pull_agent_scheduled(be, name, dry_run=dry_run, store_channel_only=True)
+        stats["agents"].append(name)
+        stats["next"] = (start + k + 1) % len(names)
+        for key in ("pulled", "would_pull", "git_replaced", "local_change_skipped",
+                    "store_behind_git_skip", "errors"):
+            stats[key] += one.get(key, 0)
+        if one.get("error"):
+            stats.setdefault("agent_errors", {})[name] = one["error"]
+    stats["pass_s"] = time.time() - t0
+    return stats
+
+
+def fold_skill_ledgers_held(be) -> dict:
+    """The collection half of the delivery pass (, wired by ):
+    fold the skill-ledger shards that sessions on other machines wrote under
+    world/ into the ledger of each agent this machine holds. Only the holder may
+    write that ledger, so only an authoritative claim read folds anything."""
+    stats = {"agents": [], "added": 0}
+    owned, provenance = _owned_agents_with_provenance(be)
+    if provenance != "live-claims":
+        stats["skipped"] = f"claim read gave {provenance}; nothing folded"
+        return stats
+    agents, world = _roots(be, "agents"), _roots(be, "world")
+    if not agents or not world:
+        stats["skipped"] = "no agents or world root on backend"
+        return stats
+    import skill_ledger_carrier
+    for name in sorted(owned or ()):
+        agent_dir = agents[0][0] / name
+        if not (agent_dir / "self.md").is_file():
+            continue
+        one = skill_ledger_carrier.fold(name, world_dir=world[0][0],
+                                        agent_dir=agent_dir, backend=be)
+        stats["agents"].append(name)
+        stats["added"] += one.get("added", 0)
+    return stats
+
+
+def intake_experience_relay_held(be) -> dict:
+    """The other collection step (): register, for each agent this machine
+    holds, the experience records that machines without its claim relayed under
+    world/ (experience_relay.py). Only the holder may write the index, so only an
+    authoritative claim read registers anything."""
+    stats = {"added": [], "errors": []}
+    owned, provenance = _owned_agents_with_provenance(be)
+    if provenance != "live-claims":
+        stats["skipped"] = f"claim read gave {provenance}; nothing registered"
+        return stats
+    agents, world = _roots(be, "agents"), _roots(be, "world")
+    if not agents or not world:
+        stats["skipped"] = "no agents or world root on backend"
+        return stats
+    import experience_relay
+    for name in sorted(owned or ()):
+        agent_dir = agents[0][0] / name
+        if not (agent_dir / "self.md").is_file():
+            continue
+        try:
+            one = experience_relay.intake(name, agent_dir, world[0][0], backend=be)
+        except Exception as e:  # noqa: BLE001 - one agent's store trouble, not all
+            stats["errors"].append(f"{name}: {type(e).__name__}: {str(e)[:160]}")
+            continue
+        stats["added"] += one["added"]
+        stats["errors"] += one["errors"]
     return stats
 
 
@@ -5758,10 +5933,9 @@ def main() -> int:
                    help="timer-driven no-clobber pull of agents/<NAME>/** "
                         "(g-399-06): deletion-record-aware (never resurrects a "
                         "recorded delete), git-blob-equality replaceable, "
-                        "count-only on local changes. SHIPPED OFF by default: "
-                        "requires OWNCLOUD_SCHEDULED_AGENT_PULL to be truthy "
-                        "(the sibling switch goal turns it on) and --pull-agent "
-                        "NAME. Honors --dry-run.")
+                        "count-only on local changes. ON by default since "
+                        "g-399-08 (OWNCLOUD_SCHEDULED_AGENT_PULL=0 turns it "
+                        "off). Requires --pull-agent NAME. Honors --dry-run.")
     ap.add_argument("--pull-agent", metavar="NAME",
                     help="the agent whose agents/<NAME>/** --pull-agent-scheduled "
                          "pulls (g-399-06). Required with that flag.")

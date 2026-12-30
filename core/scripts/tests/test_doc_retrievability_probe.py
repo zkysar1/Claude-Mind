@@ -21,7 +21,7 @@ discriminating power, and the must-HIT cases are also the guard-1901
 counter-check — narrowing the predicate must not cost the suffix tolerance the
 predicate exists for.
 
-Pattern: same importlib + sys.path shape as test_defer_drift_check.py (the
+Pattern: same importlib + sys.path shape as test_reason_less_blocked_check.py (the
 script name has hyphens, so it cannot be a plain `import`).
 """
 

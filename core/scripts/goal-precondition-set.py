@@ -31,7 +31,14 @@ WHAT IT DOES, in order; each step refuses rather than guesses:
      stalled-goal-ratchet.py can age the hold and a re-key cannot restart it (g-115-15099).
      A goal already holding an unstamped wait gets no `held_since`, since that hold is
      older by an unknown amount. An entry that differs from the stored one only by a stamp
-     it does not restate (stored_at, held_since) is the stored wait and keeps both stamps.
+     it does not restate (stored_at, held_since) is the stored wait and keeps both stamps; a new
+     time limit renews the stored_at it has.
+     A wait on an event is stamped `net_at` too, one step of the gates/net_backoff.py ladder
+     after now or after the latest moment its command names: from then predicate.evaluate
+     opens it and says that its event was NOT seen (g-353-13847). An entry may name its own
+     `net_at`, under the backoff rule of any other clock, or, for a guard that has to stay
+     shut, `no_limit: "<why, and who ends it>"`. Storing the same wait again starts a new limit
+     when the old one has passed, is missing, or was crossed by the goal's current claim.
   4a. Refuses a store that leaves the goal with more LIVE entries (not yet spent) than the
      cap, core/config/aspirations.yaml stored_waits.max_per_goal, AND more than it held: a
      goal already over the cap can still be edited and cleaned, and nothing is evicted to
@@ -69,6 +76,11 @@ WHAT IT DOES, in order; each step refuses rather than guesses:
      awaited post nor the clock can open the wait until the safety time (g-378-19020). The
      refusal names the blind span and the --since that covers it. Override:
      --override-blind-window "<why>". An unchanged entry is never refused.
+  4f. Asked first: refuses an entry whose check cannot START here (PredicateResult.launch_failed:
+     the shell's rc 126 or 127). It reads as "not met yet" and can never see its event: g-391-433
+     stood behind a world script called by its name in core/scripts. Not asked of a check that belongs
+     to one box, i.e. a pin (gates/net_backoff.py is_pin; box_local true is one) or an entry beside
+     one. An unchanged entry is never refused.
   5. Re-reads just before the write and refuses if verification moved. The daemon's
      field-sha256 compare covers text fields only, so this re-read is the guard here;
      a writer landing in the gap between it and the write is not caught.
@@ -167,15 +179,26 @@ def entry_problem(entry) -> "str | None":
     return None
 
 
+def machine_bound_defaults(entry: dict) -> dict:
+    """A file_check or host_is wait waits on THIS box's files or hostname, so it gets box_local
+    true unless the caller says otherwise (g-378-20014). gates/stored_waits.py keeps a box_local
+    wait out of the release retire; without the default a release of the claim that stored the
+    wait retired the guard and another box could claim a goal it cannot serve. An explicit value
+    from the caller always wins (box_local false stores the wait as retire-able on release)."""
+    if _predicate.normalize_check(entry).get("type") in ("file_check", "host_is"):
+        return {**entry, "box_local": entry.get("box_local", True)}
+    return entry
+
+
 def review_wait_defaults(entry: dict, goal_id: str, row: dict, now: str) -> dict:
     """A review_verdict entry with the goal it waits on and the instant it waits from
-    (g-378-19061). The instant is the claim the storing Body holds, so a verdict written
-    after it opens the wait even if the Body has not read it, and one that was there when
-    the Body claimed does not. With no claim, now."""
+    (g-378-19061): when its review was asked for, else the claim the storing Body holds
+    (gates/stored_waits.py review_since). So a verdict written after it opens the wait even if
+    the Body has not read it, and one that was there before does not. With neither, now."""
     out = dict(entry)
     out.setdefault("goal_id", goal_id)
     if not out.get("since"):
-        out["since"] = row.get("claimed_at") or now
+        out["since"] = _wait_hygiene.review_since(row, goal_id, out["goal_id"]) or now
     return out
 
 
@@ -205,14 +228,29 @@ def stamp_hold_start(row: dict, verification: dict, entry: dict, now: str) -> di
 def same_wait(stored: dict, given: dict) -> bool:
     """Is `given` the stored wait, apart from the marks it does not restate?
 
-    Three marks are the writer's, never content: `stored_at` (g-353-13715) and
-    `unmet_at_store` (g-378-18900), which a caller never supplies, and `held_since`
-    (g-115-15099), which a caller may."""
-    key = _sgr.WAIT_STAMP_FIELD
-    unmet_key = _wait_hygiene.UNMET_AT_STORE
-    return (_without_stamp({k: v for k, v in stored.items() if k not in (key, unmet_key)})
-            == _without_stamp({k: v for k, v in given.items() if k not in (key, unmet_key)})
-            and given.get(key) in (None, stored.get(key)))
+    Six marks are the writer's, never content: `stored_at` (g-353-13715), `unmet_at_store`
+    (g-378-18900), `confirmed_at` and `carried_at` (g-353-13847), which a caller never supplies, and
+    `held_since` (g-115-15099) and `net_at` (g-353-13847), which a caller may."""
+    may = (_sgr.WAIT_STAMP_FIELD, _net_backoff.NET_AT)
+    drop = (*may, _wait_hygiene.UNMET_AT_STORE)
+    return (_without_stamp({k: v for k, v in stored.items() if k not in drop})
+            == _without_stamp({k: v for k, v in given.items() if k not in drop})
+            and all(given.get(k) in (None, stored.get(k)) for k in may))
+
+
+def with_time_limit(entry: dict, row: dict, now: str, crossed_limit: "str | None") -> dict:
+    """The wait with the `net_at` it has to carry from `now` on (net_backoff.time_limit, ).
+
+    `crossed_limit` is the stored limit of a wait that the goal's current claim has crossed: a Body
+    looked and stores the wait again, which is a new wait, so that limit gives way to a new one."""
+    def limit(wait):
+        return _net_backoff.time_limit(wait, row.get("release_negatives") or [], datetime.fromisoformat(now),
+                                       recurring=bool(row.get("recurring")))
+
+    bare, net_at = _net_backoff.event_only(entry), limit(entry)
+    if net_at == crossed_limit:
+        net_at = limit(bare) or net_at
+    return {**bare, _net_backoff.NET_AT: net_at} if net_at else bare
 
 
 def merge_entry(verification: dict, entry: dict) -> "tuple[dict, str]":
@@ -263,9 +301,11 @@ def verify_post(pre: dict, post, entry: dict) -> "list[str]":
 def _without_stamp(entry: dict) -> dict:
     """The entry as a caller gave it: the writer's own marks, never the caller's.
 
-    stored_at (g-353-13715) and unmet_at_store (g-378-18900) are both writer marks."""
+    stored_at (g-353-13715), unmet_at_store (g-378-18900), and net_at, confirmed_at and carried_at
+    (g-353-13847)."""
     return {k: v for k, v in entry.items()
-            if k not in (_wait_hygiene.STAMP, _wait_hygiene.UNMET_AT_STORE)}
+            if k not in (_wait_hygiene.STAMP, _wait_hygiene.UNMET_AT_STORE, _net_backoff.NET_AT,
+                         _net_backoff.CONFIRMED_AT, _wait_hygiene.CARRIED_AT)}
 
 
 def plan_store(verification: dict, entry: dict, now: str, claimed_at=None) -> "tuple[dict, str]":
@@ -276,7 +316,8 @@ def plan_store(verification: dict, entry: dict, now: str, claimed_at=None) -> "t
     stripped for the content comparison (`given`) but never from what is stored. Actions:
     added; replaced (same id, different content); unchanged (stored as given: nothing is
     written, and an entry with no stamp, one stored before the stamp existed or filed with the
-    goal, stays exactly as it is); refreshed (stored as given but stamped before the goal's
+    goal, gets none; main() still writes a time limit it lacks and that a guard is confirmed);
+    refreshed (stored as given but stamped before the goal's
     CURRENT claim: that claim crossed it, so the next release would retire it unless it is
     box_local, and storing the same gate again means the Body wants it back).
     """
@@ -593,8 +634,16 @@ def channel_file_verdict(entry: dict) -> "tuple[str, str | None]":
 
 
 def _evaluate(entry: dict) -> dict:
-    r = _predicate.evaluate(entry, command_cache=False)
-    return {"passed": bool(r.passed), "evaluable": bool(r.evaluable), "reason": r.reason}
+    r = _predicate.evaluate(_net_backoff.event_only(entry), command_cache=False)
+    return {"passed": bool(r.passed), "evaluable": bool(r.evaluable), "reason": r.reason,
+            "launch_failed": bool(r.launch_failed)}
+
+
+def belongs_to_one_box(entry: dict, verification: dict) -> bool:
+    """Is this check, or a wait beside it, bound to one box or agent? What fails here may run there."""
+    waits = verification.get("preconditions")
+    return any(isinstance(w, dict) and _net_backoff.is_pin(w)
+               for w in [entry, *(waits if isinstance(waits, list) else [])])
 
 
 def _store_cap():
@@ -699,6 +748,10 @@ def main(argv=None) -> int:
     if _predicate.normalize_check(entry).get("type") == "review_verdict":
         entry = review_wait_defaults(entry, a.goal_id, _gfa.read_goal(a.goal_id, a.source),
                                      datetime.now().isoformat(timespec="seconds"))
+    # : a file_check / host_is wait is this box's verdict; box_local true by default
+    # so the release retire in gates/stored_waits.py never retires it. Before evaluation, so the
+    # held lookup and the stored payload both carry the default.
+    entry = machine_bound_defaults(entry)
 
     # : refuse a command the shell cannot PARSE, before any evaluation.
     # The dry run answered ok:true for such an entry because predicate.evaluate() ran
@@ -734,6 +787,7 @@ def main(argv=None) -> int:
     waits = base.get("preconditions")
     held = next((w for w in (waits if isinstance(waits, list) else [])
                  if isinstance(w, dict) and w.get("id") == entry["id"]), None)
+    given_limit = entry.get(_net_backoff.NET_AT)
     stale_mark = False
     if held is not None and same_wait(held, entry):
         entry = held
@@ -742,6 +796,9 @@ def main(argv=None) -> int:
             # mark would keep giving the goal the short recheck floor though the wait is
             # no longer a gate. Drop it, as a first store of a passing wait never sets it.
             entry = {k: v for k, v in held.items() if k != _wait_hygiene.UNMET_AT_STORE}
+            stale_mark = True
+        if _net_backoff.guard_reason(held):  # its reason still holds: stuck-goal-census.py asks once a week
+            entry = {**entry, _net_backoff.CONFIRMED_AT: now}
             stale_mark = True
     else:
         entry = stamp_hold_start(row, base, entry, now)
@@ -753,14 +810,35 @@ def main(argv=None) -> int:
             # must keep the full floor.
             entry = dict(entry)
             entry[_wait_hygiene.UNMET_AT_STORE] = True
+    crossed_limit = held.get(_net_backoff.NET_AT) if _wait_hygiene.is_crossed(held, claimed_at) else None
+    entry = with_time_limit(entry, row, now, crossed_limit)
+    limit = entry.get(_net_backoff.NET_AT)
+    stale_mark = stale_mark or (held is not None and limit != held.get(_net_backoff.NET_AT))
     new, action = plan_store(base, entry, now, claimed_at)
+    introduced = action != "unchanged"  # a mark-only refresh is not: the refusals below pass it by
+    stored = _wait_hygiene.stamp(entry, now)
     if stale_mark and action == "unchanged":
         # plan_store compares without the writer's marks, so a mark-only change reads
-        # as unchanged and would never be written. Store it as a refresh.
-        new, _ = merge_entry(base, _wait_hygiene.stamp(entry, now))
+        # as unchanged and would never be written. Store it as a refresh. A wait with no
+        # stamp gets none by that: the end of a later claim would retire it ().
+        if _wait_hygiene.STAMP not in held:
+            stored = entry
+        new, _ = merge_entry(base, stored)
         action = "refreshed"
-    stored = _wait_hygiene.stamp(entry, now)
-    if action != "unchanged" and a.force_defer is None:
+    if introduced and ev.get("launch_failed") and not belongs_to_one_box(entry, base):
+        try:
+            import _gate_log
+            _gate_log.log("precondition-cannot-start", "block", caller="goal-precondition-set",
+                          payload=entry, extra={"goal_id": a.goal_id})
+        except Exception:
+            pass
+        _die(RC_USAGE, f"{a.goal_id}: the check of wait {entry['id']} cannot start here, so it would never see "
+                       f"what it waits for. NOTHING WAS WRITTEN. The shell said: {ev['reason']}. The usual cause: "
+                       "a script of the world is called as 'bash world/scripts/<name>', one of the framework as "
+                       "'bash core/scripts/<name>'. A script that is new may not be on this machine yet: pull "
+                       "first. A check that can run on one other machine only takes \"box_local\": true.",
+             evaluation=ev)
+    if introduced and a.force_defer is None:
         why = own_pr_wait_refusal(a.goal_id, a.source, entry)
         if why:
             try:  # : this refusal never reaches the daemon, so Layer 0e cannot log it
@@ -788,7 +866,7 @@ def main(argv=None) -> int:
     if action != "unchanged":
         verdict = _net_backoff.evaluate_net_backoff(
             entry, row.get("release_negatives"),
-            recurring=bool(row.get("recurring")), goal_id=a.goal_id)
+            recurring=bool(row.get("recurring")), goal_id=a.goal_id, held=held)
         if verdict["refuse"]:
             decision = "override" if a.override_net_backoff is not None else "block"
             try:  # the same gate-firings row a board-tag refusal leaves ()
@@ -819,7 +897,7 @@ def main(argv=None) -> int:
                                      "net backoff. NOTHING WAS WRITTEN.",
                      required_hours=verdict["required_hours"],
                      minimum_net=verdict["minimum_net"])
-    if action != "unchanged":  # before 4c, which would report a missing channel's tags as uncarried
+    if introduced:  # before 4c, which would report a missing channel's tags as uncarried
         decision, detail = channel_file_verdict(entry)
         if decision == "block" and a.override_missing_channel is not None:
             decision = "override"
@@ -838,7 +916,7 @@ def main(argv=None) -> int:
         if decision == "block":
             print(detail, file=sys.stderr)
             _die(RC_USAGE, f"{a.goal_id}: the wait reads a board channel that has no file. NOTHING WAS WRITTEN.")
-    if action != "unchanged":
+    if introduced:
         decision, detail = board_tag_verdict(entry)
         if decision == "block" and a.override_undefined_tag is not None:
             decision = "override"
@@ -857,7 +935,7 @@ def main(argv=None) -> int:
         if decision == "block":
             print(detail, file=sys.stderr)
             _die(RC_USAGE, f"{a.goal_id}: the wait keys on a board tag nothing defines. NOTHING WAS WRITTEN.")
-    if action != "unchanged":
+    if introduced:
         span = probe_blind_span(entry, datetime.now())
         if span:
             decision = "override" if a.override_blind_window is not None else "block"
@@ -881,6 +959,11 @@ def main(argv=None) -> int:
     holds = not ev["passed"] and not has_selector_skip
     out = {"ok": True, "goal": a.goal_id, "entry_id": entry["id"], "action": action,
            "holds_now": holds, "evaluation": ev, "written": False}
+    if limit:
+        out[_net_backoff.NET_AT] = limit
+        if limit not in (given_limit, (held or {}).get(_net_backoff.NET_AT)) \
+                and entry.get("type") != _net_backoff.GOAL_WAIT:  # that one holds while the goal is open
+            print("NOTE: " + _net_backoff.limit_note([entry["id"] + " at " + limit]), file=sys.stderr)
     if has_selector_skip:
         print(f"WARNING: {entry['id']} has selector_skip true, so the selector drops it before "
               f"evaluation (include_skippable=False) and it does not withhold {a.goal_id}; "
@@ -915,7 +998,8 @@ def main(argv=None) -> int:
         _die(RC_VERIFY_FAILED, "the read-back does not match: " + "; ".join(problems)
              + ". Restore with the pre_verification object below.", pre_verification=pre)
     out["written"] = True
-    out["stored_at"] = now
+    if _wait_hygiene.STAMP in stored:
+        out["stored_at"] = now
     out["preconditions_ids"] = [p.get("id") for p in post.get("preconditions") or [] if isinstance(p, dict)]
     out["confirm_read"] = "agreed"
     print(json.dumps(out, indent=2, ensure_ascii=False))

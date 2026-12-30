@@ -560,7 +560,10 @@ def _apply_directive(record: dict, source: str, asp_id: str, *,
             f"environment may have been stopped; it was queued, not applied, until "
             f"this drain ran."
         ),
-        "priority": "MEDIUM",
+        # HIGH (): a member's assigned directive is the owner-class ask for
+        # that world. Filed MEDIUM it ranked fourth behind overdue upkeep on a world
+        # that had been stopped for days (run 3 of , 7.38 against 8.91).
+        "priority": "HIGH",
         "participants": ["agent"],
         # The member IS the user: a queued directive is user-originated work,
         # and the daemon's origin-signal gate (add-goal Phase C) refuses every
@@ -571,6 +574,15 @@ def _apply_directive(record: dict, source: str, asp_id: str, *,
         # ). "Assigned directive:" is not a Layer-D auto-derive title
         # prefix, so the signal has to be explicit here.
         "origin_signal": "user_directive",
+        # : priority alone does not lift the directive over overdue recurring
+        # upkeep (HIGH scored 5.65 against 7.85 at the urgency clamp), so the drain also
+        # stamps the event-keyed pull signal the selector already reads (apply_pull_boost,
+        # +4.0, ages out after pull_boost.max_age_hours).
+        "pull_signal": {
+            "set_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S"),
+            "by": "mind-inbound-drain",
+            "reason": "member directive queued while the world was stopped",
+        },
     }
     if record_path is not None:
         # The add path files an owner-labelled goal as the member's ask only when

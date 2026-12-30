@@ -14,7 +14,7 @@ test_candidate_transition_gate.py; here we pin that every promotion goes
 THROUGH that path.
 
 g-353-13767 (owner 2026-12-18): a promote names its reason. Only a candidate
-_promote_reasons names a need for (HIGH, waited on by an open goal, the closing
+_promote_reasons names a need for (HIGH, waited on by a needed-now goal, the closing
 tail of its aspiration) is promoted, and its write carries the lane and the
 reason on the progress_note companion. The autouse `reasons` fixture gives
 every candidate a reason so the ordering and cap tests read as before; the
@@ -562,9 +562,10 @@ def holding_lane(monkeypatch):
     return state
 
 
-def _waiter(gid, on):
-    """An open goal that waits on `on`."""
-    return _g(gid, "pending", blocked_by=[on])
+def _waiter(gid, on, status="pending", priority="HIGH"):
+    """An open goal that waits on `on`. HIGH by default: a wait names a need only
+    when the waiter is HIGH or in progress (groom.needed_now)."""
+    return _g(gid, status, priority=priority, blocked_by=[on])
 
 
 @pytest.mark.parametrize("priority", ["HIGH", "high"])
@@ -586,6 +587,19 @@ def test_seam_a_waited_on_candidate_cites_its_waiters(holding_lane):
     assert reasons == {("world", "g-901-70"):
                        "NECESSITY blocker cites g-901-81,g-901-82,g-901-83,g-901-84,g-901-85"}
     assert holding_lane.reads == ["world"]
+
+
+def test_seam_only_a_waiter_that_is_needed_now_names_a_need(holding_lane):
+    """An idle fleet promotes what a HIGH or in-progress goal waits on. A MEDIUM goal
+    that waits, itself not started, is no reason to commit another one."""
+    holding_lane.asps["world"] = [_asp([
+        _g("g-901-70", "candidate"), _waiter("g-901-80", "g-901-70", priority="MEDIUM"),
+        _g("g-901-71", "candidate"),
+        _waiter("g-901-81", "g-901-71", status="in-progress", priority="MEDIUM")])]
+    reasons, err = REAL_PROMOTE_REASONS([_rec("g-901-70", "2026-09-01T00:00:00"),
+                                         _rec("g-901-71", "2026-09-01T00:00:00")])
+    assert err is None
+    assert reasons == {("world", "g-901-71"): "NECESSITY blocker cites g-901-81"}
 
 
 def test_seam_a_closing_tail_candidate_cites_its_aspiration(holding_lane):

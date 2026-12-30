@@ -24,10 +24,8 @@ archive. That archive is live and fence-only, so it is inside the blast radius.
 N = RETENTION_DAYS = 10. Every record-reader except the daemon read endpoint
 passes include_archive=False, so after the flip it sees only the live file plus
 segments, and N must cover its window. Census at HEAD (2026-09-27):
-  - insight-trigger-gate: 24h
   - session-digest: 24h
   - gates/goal_duplication: 48h
-  - insight-trigger-sweep: 24h, audit 168h
   - notification_outreach: 168h default
   - wm-contamination-check: 7d
   - goal-selector directive admission: the whole live half, filtered by

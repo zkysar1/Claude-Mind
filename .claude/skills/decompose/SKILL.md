@@ -79,40 +79,42 @@ IF route == "noop_live_children":
 
 ## Step 2: Primitiveness Test
 
-A goal is **primitive** (does NOT need decomposition) if ALL five criteria are met:
+A goal is **primitive** (does NOT need decomposition) if ALL four criteria are met:
 
 1. **Single actor**: Only one agent (Claude) or one user action needed
 2. **Single session**: Can be completed in one session/invocation
 3. **Clear completion**: Has a machine-checkable `verification` field (or legacy `desiredEndState`/`completion_check`)
-4. **No hidden decisions**: Doesn't require choosing between approaches mid-execution
-5. **Concrete output**: Produces a specific artifact (file, record, index update)
+4. **Concrete output**: Produces a specific artifact (file, record, index update)
 
 Facts from Step 1's `signals` (never a verdict): `has_verification` (criterion 3),
 `participants` (criterion 1), `blocked_by_open` (Sub-Goal Generation Rule 6: no
-speculative decomposition of a goal still blocked), and for Step 3
-`title_has_and` and `vague_verbs`. The judgment on each criterion is yours.
+speculative decomposition of a goal still blocked). `title_has_and` and
+`vague_verbs` say "look closer", never "split". The judgment on each criterion is yours.
 
 ```
-IF ALL five met → goal is primitive:
+IF ALL four met → goal is primitive:
     # Terminal Bash per .claude/rules/return-protocol.md — no text output
     # may follow this call. Naming the satisfied criteria makes the no-op
     # diagnosable from the execution diary without re-reading the goal.
-    Bash: echo "decompose no-op — g-{id} is primitive (criteria met: single-actor, single-session, clear-completion, no-hidden-decisions, concrete-output)"
+    Bash: echo "decompose no-op — g-{id} is primitive (criteria met: single-actor, single-session, clear-completion, concrete-output)"
     RETURN
 ```
 
 ## Step 3: Compound Detection Test
 
-A goal IS compound (needs decomposition) if ANY of these are true:
+Many steps do not make a goal compound. Reading the state first, choosing an approach, using
+several skills, the test, the read, the merge, the live check and the write-up are steps of one
+goal, and its holder does them in order. An unclear end is a reason to write the goal's
+`verification`, not to split it.
 
-1. **Contains "and"**: "Research X AND document Y" = at least 2 sub-goals
-2. **Requires state reading**: Need to discover information before acting on it
-3. **Depends on intermediate findings**: Later steps change based on earlier results
-4. **Vague verbs**: "Establish", "Build", "Improve", "Set up" usually hide multiple steps
-5. **Multiple skills involved**: If executing the goal would require invoking 2+ different skills
-6. **Estimated effort > 1 session**: Complex goals that span sessions need breakdown
+A goal IS compound only when ONE holder cannot carry it to its end:
 
-If ANY → compound → proceed to decomposition.
+1. **Two or more results**: somebody can use or check each of them without the others
+2. **More than one session**: and a part of it is worth having before the rest
+3. **Something it must wait for**: a part needs another agent, a machine, a person or a later date
+
+If ANY → compound → proceed to decomposition. If none → the goal is primitive: take the Step 2
+return.
 
 ## Step 3.5: Domain Retrieval
 
@@ -184,8 +186,8 @@ function decompose(goal, depth=0):
 
 ### Sub-Goal Generation Rules
 
-1. **Max 5 sub-goals per decomposition pass** — if more are needed, the parent needs splitting first
-2. **Each sub-goal must map to exactly one skill** — if it spans skills, decompose further
+1. **As few sub-goals as reach the parent's end, 5 at most per pass** — if more are needed, the parent needs splitting first
+2. **Each sub-goal is a result, never a step** — its test, read, merge and write-up are its own outcomes
 3. **Sub-goals must be ordered** — set `blocked_by` for sequential dependencies
 4. **Each sub-goal needs a `verification` field** — outcomes (human-readable) + checks (machine-verifiable)
 5. **Preserve the parent goal's intent** — sub-goals must collectively achieve the parent

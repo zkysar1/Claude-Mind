@@ -423,10 +423,9 @@ def _enumerate_agents() -> list:
 #
 # `decomposed` + `superseded` added g-115-3805. This set had diverged from the
 # framework's canonical terminal set -- {completed, skipped, expired, decomposed,
-# superseded}, written identically in FIVE places (aspirations.py,
-# insight-trigger-gate.py, insight-trigger-sweep.py, precheck-eval.py,
-# unblock-parent-status-sweep.py). It is now that consensus set PLUS
-# `retired`, which those five omit and which this lane provably needs.
+# superseded}, written identically in aspirations.py, precheck-eval.py and
+# unblock-parent-status-sweep.py. It is now that consensus set PLUS `retired`,
+# which those three omit and which this lane provably needs.
 #
 # HONEST SIZING, because the number will mislead whoever measures next
 # (guard-2529 -- a filter must report what it excluded): adding these two

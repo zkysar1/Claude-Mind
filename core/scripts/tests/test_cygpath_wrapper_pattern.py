@@ -1,7 +1,7 @@
 """test_cygpath_wrapper_pattern.py -  regression test.
 
-Pins the cygpath -w conversion in utilization-stats.sh and
-insight-trigger-sweep.sh after the 2026-05-17 fix.
+Pins the cygpath -w conversion in every wrapper that execs python3 directly,
+after the 2026-05-17 fix.
 
 Origin of bug: Under Git Bash on Windows, `$(cd ... && pwd)` returns POSIX
 form /c/... which Windows python3 misinterprets as drive C: with a literal
@@ -13,10 +13,8 @@ natively).
 WRAPPERS_NEEDING_CYGPATH is discovered dynamically (see
 _discover_direct_python_wrappers below): every core/scripts/*.sh that execs
 python3 with a SCRIPT_DIR-derived path is checked, and daemon-only wrappers
-are excluded automatically. As of 2026-06-03 the only direct-python wrapper
-left is insight-trigger-sweep.sh — utilization-stats.sh migrated to daemon-only
-on 2026-05-29 and correctly drops out of the dynamic list (which is what this
-file's prior hardcoded 2-entry list failed to reflect, breaking this suite).
+are excluded automatically. A hardcoded 2-entry list went stale when one of its
+wrappers migrated to daemon-only on 2026-05-29 and broke this suite.
 
 Refs: g-115-892 (this fix), .claude/rules/no-python-cli-fallback.md
 (daemon-only migration that bypassed these legacy direct-python wrappers).

@@ -15,8 +15,10 @@ own content alone, and reports one row: current, changed, pending, skipped or re
               registry runs leaves the file, except on tools the registry does not run it on; a
               deployment's own stay beside the dispatcher slot), and
               each hook core/config/settings-hooks-required.json lists for the other events is added
-              when missing and has a lower timeout raised, never lowered. The result must pass the
-              structural validator and lose no hook, or the file is left as it was.
+              when missing and has a lower timeout raised, never lowered. A hook of the release that
+              stays in the file is written the way the release writes it: until 2026-12-26 no line had
+              quotes around the project folder, and no hook ran in a folder with a space in its path.
+              The result must pass the structural validator and lose no hook, or the file is left as it was.
   beliefs     a row only when <world>/knowledge/beliefs.yaml still holds some: no release reads that
               file any more, so the install says so instead of dropping them without a word
 
@@ -58,9 +60,9 @@ def _row(step, status, detail, files=()):
 
 
 def _event_commands(settings, registry):
-    """{(event, command)}: every hook the settings run, the registry's read through."""
+    """{(event, command key)}: every hook the settings run, the registry's read through, however it is quoted."""
     effective = hr.effective_settings(settings, registry)
-    return {(event, command) for event, _, command, _ in hr.flat_hooks(effective, events=tuple(effective.get("hooks") or {}))}
+    return {(event, hr.command_key(command)) for event, _, command, _ in hr.flat_hooks(effective, events=tuple(effective.get("hooks") or {}))}
 
 
 def _spellings(matchers):
@@ -75,7 +77,7 @@ def _uncovered(matcher, registry, event, command):
     A command the registry runs by a pattern has none: a pattern leaves tools out on purpose (presence-tick), so
     the wider matcher an older per-slot file carries is the previous release's, not the deployment's choice.
     """
-    runs = [b.get("matcher") for b in registry["hooks"].get(event) or [] if any(h.get("command") == command for h in b.get("hooks") or [])]
+    runs = [b.get("matcher") for b in registry["hooks"].get(event) or [] if any(hr.command_key(h.get("command")) == hr.command_key(command) for h in b.get("hooks") or [])]
     if not all(hr._NAME_LIST.fullmatch(m or "") for m in runs):
         return None
     covered = _spellings(runs)
@@ -88,16 +90,25 @@ def _uncovered(matcher, registry, event, command):
 
 
 def _tool_runs(settings, registry):
-    """{(event, tool, sequential harness?, command)} over every tool a name list in either file names, plus one no list names.
+    """{(event, tool, sequential harness?, command key)} over every tool a name list in either file names, plus one no list names.
 
     Leaves out the commands the registry runs by a pattern, whose tools are the release's to choose (`_uncovered`)."""
     effective = hr.effective_settings(settings, registry)
     aliases = {a for names in hr.SEQUENTIAL_TOOL_ALIASES.values() for a in names if a.islower()}
     tools = _spellings(m for doc in (effective, registry) for _, m, _, _ in hr.flat_hooks(doc)) - aliases
     tools |= {"mcp__any__tool", *hr.SEQUENTIAL_TOOL_ALIASES}
-    by_pattern = {(ev, c) for ev, m, c, _ in hr.flat_hooks(registry) if not hr._NAME_LIST.fullmatch(m or "")}
-    return {(ev, t, seq, c["command"]) for ev in hr.TOOL_EVENTS for t in tools for seq in (False, True)
-            for c in hr.select_children(effective, ev, t, seq) if (ev, c["command"]) not in by_pattern}
+    by_pattern = {(ev, hr.command_key(c)) for ev, m, c, _ in hr.flat_hooks(registry) if not hr._NAME_LIST.fullmatch(m or "")}
+    return {(ev, t, seq, key) for ev in hr.TOOL_EVENTS for t in tools for seq in (False, True)
+            for key in (hr.command_key(c["command"]) for c in hr.select_children(effective, ev, t, seq)) if (ev, key) not in by_pattern}
+
+
+def _requote(hook):
+    """Put quotes around the project folder in a hook of the release's that names it without. True when that changed it."""
+    bare, command = "bash $CLAUDE_PROJECT_DIR/", hook["command"]
+    if not command.startswith(bare):
+        return False
+    hook["command"] = 'bash "$CLAUDE_PROJECT_DIR"/' + command[len(bare):]
+    return True
 
 
 def migrate_settings(settings, registry, required):
@@ -115,19 +126,20 @@ def migrate_settings(settings, registry, required):
     faulthandler.cancel_dump_traceback_later()
     notes = []
     for event in hr.TOOL_EVENTS:
-        owned = {h.get("command") for b in registry["hooks"].get(event) or [] for h in b.get("hooks") or []}
+        owned = {hr.command_key(h.get("command")) for b in registry["hooks"].get(event) or [] for h in b.get("hooks") or []}
         slot = hr.dispatcher_slot(registry, event)
         floor = slot["hooks"][0]["timeout"]
-        present, kept, moved, own = None, [], 0, 0
+        present, kept, moved, own, quoted = None, [], 0, 0, 0
         for block in hooks.get(event) or []:
             keep, narrowed = [], []
             for hook in block.get("hooks") or []:
                 command = hook.get("command") or ""
                 if hr.DISPATCHER_SCRIPT in command:
                     present = hook
+                    quoted += _requote(hook)
                 elif any(ev == event and m == block.get("matcher") and sub in command for ev, m, sub in protected):
-                    pass  # an anchor hook stays a slot of its own
-                elif command in owned:
+                    quoted += _requote(hook)  # an anchor hook stays a slot of its own
+                elif hr.command_key(command) in owned:
                     rest = _uncovered(block.get("matcher"), registry, event, command)
                     own += rest is not None
                     if rest is None or rest != block.get("matcher"):
@@ -149,11 +161,13 @@ def migrate_settings(settings, registry, required):
             present["timeout"] = floor
         if moved:
             notes.append("%s: %d hook(s) now run from the release registry, %d of the deployment's own stay" % (event, moved, own))
+        if quoted:
+            notes.append("%s: quotes around the project folder in %d hook(s)" % (event, quoted))
         hooks[event] = kept
     for event, wanted in (required.get("events") or {}).items():
-        blocks = hooks.setdefault(event, [])
+        blocks, quoted = hooks.setdefault(event, []), 0
         for item in wanted:
-            found = next((h for b in blocks for h in b.get("hooks") or [] if h.get("command") == item["command"]), None)
+            found = next((h for b in blocks for h in b.get("hooks") or [] if hr.command_key(h.get("command")) == hr.command_key(item["command"])), None)
             name = item["command"].rsplit("/", 1)[-1]
             if found is None:
                 hook = {"type": "command", "command": item["command"], "timeout": item["timeout"]}
@@ -165,9 +179,13 @@ def migrate_settings(settings, registry, required):
                 else:
                     home.setdefault("hooks", []).append(hook)
                 notes.append("%s: added %s (timeout %d)" % (event, name, item["timeout"]))
-            elif (found.get("timeout") or 0) < item["timeout"]:
+                continue
+            quoted += _requote(found)
+            if (found.get("timeout") or 0) < item["timeout"]:
                 notes.append("%s: %s timeout %s -> %d" % (event, name, found.get("timeout"), item["timeout"]))
                 found["timeout"] = item["timeout"]
+        if quoted:
+            notes.append("%s: quotes around the project folder in %d hook(s)" % (event, quoted))
     lost = sorted(_event_commands(settings, registry) - _event_commands(new, registry))
     if lost:
         raise ValueError("the migration would stop running %d hook(s): %s" % (len(lost), lost[:3]))

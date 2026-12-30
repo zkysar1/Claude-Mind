@@ -80,10 +80,10 @@ def _pinned_routing_tables(monkeypatch):
     `gates.capability_route` resolves TITLE_PREFIX_ROUTES, CATEGORY_ROUTES and
     DESCRIPTION_HEURISTICS once, at its first import in the process, from whichever
     world is pinned at that moment. When a file that ran earlier started a
-    DaemonFixture before anything had imported the module (test_auto_contract,
-    test_interval_anchor_persist and test_recurring_close_interval_review each do),
-    that import happened under the fixture world, which carries no
-    capability-routing overlay: the tables stayed empty for the rest of the process,
+    DaemonFixture before anything had imported the module (test_interval_anchor_persist
+    and test_recurring_close_interval_review each do), that import happened under
+    the fixture world, which carries no capability-routing overlay: the tables
+    stayed empty for the rest of the process,
     the router stamped nobody and the control below answered 200. Re-resolve them
     here, where no fixture world is pinned, and patch them on the same module object
     as the roster above.

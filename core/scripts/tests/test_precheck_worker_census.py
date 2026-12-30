@@ -5,11 +5,13 @@ A parked worker Body drives the section-4 starvation fail-safe from its OWN
 select census: the census's kept rows (eligible + undetermined) replace the
 fleet-wide executable count, and the promote is scoped to candidates this
 agent's worker Bodies can take. A stale, unreadable or malformed census falls
-back to the fleet-wide count and reports worker_census_error.
+back to the fleet-wide count and reports worker_census_error. Each call promotes
+ONE goal, all a Body can work on, and a full queue never stops it: days of work
+this Body's walk could not take are no reason to leave it idle (2026-12-26).
 
 Hermetic: _run_script is replaced by a fake (neither the daemon nor any store is
-touched), log_script_decision is captured, and intake_pressure is faked so the
-§3a pressure branch is driven without a live reading.
+touched), log_script_decision is captured, and the autouse `full_queue` fixture
+makes the queue read as holding its target of ready work in every test here.
 
 g-353-13767: a promote names its reason. The fail-safe's reasons seam
 (_promote_reasons, which reads groom.py's holding lane live) is faked by the
@@ -111,6 +113,11 @@ def decisions(monkeypatch):
     return rows
 
 
+@pytest.fixture(autouse=True)
+def full_queue(monkeypatch):
+    monkeypatch.setattr(pe, "_intake_pressured", lambda now: True)
+
+
 REASON = "NECESSITY blocker cites g-901-99"
 
 
@@ -163,9 +170,9 @@ def _candidates(n, start_day=1, **kw):
 
 # ── the census replaces the fleet-wide count ────────────────────────────────
 
-def test_census_eligible_zero_plus_two_takeable_promotes_two(tmp_path, scripts):
-    """Census kept 0 (eligible 0 + undetermined 0) -> starving; the two
-    takeable candidates promote, stamped starvation-failsafe with the trigger."""
+def test_census_eligible_zero_promotes_the_oldest_takeable_goal(tmp_path, scripts):
+    """Census kept 0 (eligible 0 + undetermined 0) -> starving; the older of the two
+    takeable candidates promotes, stamped starvation-failsafe with the trigger."""
     goals, recs = _candidates(2)
     fake = scripts(records=recs)
     census = _census(tmp_path, eligible=0, undetermined=0)
@@ -174,14 +181,13 @@ def test_census_eligible_zero_plus_two_takeable_promotes_two(tmp_path, scripts):
     assert out["executable_source"] == "worker-census"
     assert out["executable_count"] == 0
     assert out["flags"] == ["starvation_promoted"]
-    assert out["promoted"] == ["g-901-10", "g-901-11"]
+    assert out["promoted"] == ["g-901-10"]
     # the write carries the stamp AND the trigger companion, then its reason
-    assert len(fake.writes) == 2
-    for call in fake.writes:
-        body = json.loads(call[5])
-        assert body["ledger_evidence"]["promoted_by"] == "starvation-failsafe"
-        assert body["progress_note"] == (
-            f"STARVATION worker-census: worker-census, agent: alpha\n{REASON}")
+    (call,) = fake.writes
+    body = json.loads(call[5])
+    assert body["ledger_evidence"]["promoted_by"] == "starvation-failsafe"
+    assert body["progress_note"] == (
+        f"STARVATION worker-census: worker-census, agent: alpha\n{REASON}")
 
 
 def test_census_kept_three_is_healthy_and_promotes_nothing(tmp_path, scripts):
@@ -235,8 +241,7 @@ def test_worker_census_without_agent_is_an_error(tmp_path, scripts):
 
 # ── the promote is scoped to candidates this agent's workers can take ────────
 
-def test_a_reducer_stamped_candidate_is_never_promoted(tmp_path, scripts, monkeypatch):
-    monkeypatch.setattr(pe, "_worker_pressure_pressured", lambda now: False)
+def test_a_reducer_stamped_candidate_is_never_promoted(tmp_path, scripts):
     recs = [_rec("g-901-10", "2026-09-01T00:00:00", intended_agent="either",
                  executable_by_role="reducer", priority="MEDIUM")]
     fake = scripts(records=recs)
@@ -248,8 +253,7 @@ def test_a_reducer_stamped_candidate_is_never_promoted(tmp_path, scripts, monkey
     assert fake.writes == []
 
 
-def test_a_candidate_routed_to_another_agent_is_never_promoted(tmp_path, scripts, monkeypatch):
-    monkeypatch.setattr(pe, "_worker_pressure_pressured", lambda now: False)
+def test_a_candidate_routed_to_another_agent_is_never_promoted(tmp_path, scripts):
     recs = [_rec("g-901-10", "2026-09-01T00:00:00", intended_agent="bravo",
                  executable_by_role="worker", priority="MEDIUM")]
     fake = scripts(records=recs)
@@ -263,7 +267,6 @@ def test_a_candidate_routed_to_another_agent_is_never_promoted(tmp_path, scripts
 def test_a_park_whose_candidates_name_no_need_promotes_nothing(tmp_path, scripts, monkeypatch):
     """: a park promotes only a candidate with a measured need. With
     none, nothing is written, and the worker parks and posts."""
-    monkeypatch.setattr(pe, "_worker_pressure_pressured", lambda now: False)
     monkeypatch.setattr(pe, "_promote_reasons", lambda candidates: ({}, None))
     goals, recs = _candidates(2)
     fake = scripts(records=recs)
@@ -276,8 +279,7 @@ def test_a_park_whose_candidates_name_no_need_promotes_nothing(tmp_path, scripts
     assert out["supply_pull"] == {"why": "no park post recorded beside the census"}
 
 
-def test_a_candidate_for_this_agent_is_promoted(tmp_path, scripts, monkeypatch):
-    monkeypatch.setattr(pe, "_worker_pressure_pressured", lambda now: False)
+def test_a_candidate_for_this_agent_is_promoted(tmp_path, scripts):
     recs = [_rec("g-901-10", "2026-09-01T00:00:00", intended_agent="alpha",
                  executable_by_role="worker", priority="MEDIUM")]
     fake = scripts(records=recs)
@@ -287,30 +289,19 @@ def test_a_candidate_for_this_agent_is_promoted(tmp_path, scripts, monkeypatch):
     assert out["promoted"] == ["g-901-10"]
 
 
-# ── §3a: pressured intake promotes nothing non-HIGH ──────────────────────────
+# ── a full queue never leaves a worker idle ──────────────────────────────────
 
-def test_pressured_intake_promotes_nothing_non_high(tmp_path, scripts, monkeypatch):
-    monkeypatch.setattr(pe, "_worker_pressure_pressured", lambda now: True)
+def test_a_parked_worker_never_asks_how_full_the_queue_is(tmp_path, scripts, monkeypatch):
+    """Until 2026-12-26 a park promoted nothing below HIGH while the queue was deep, so the
+    deeper the queue, the longer a Body that could take none of it sat idle. The owner alone
+    slows the fleet down (guard-100046)."""
+    monkeypatch.setattr(pe, "_intake_pressured",
+                        lambda now: pytest.fail("a worker's park reads no queue depth"))
     goals, recs = _candidates(2)  # both MEDIUM
-    fake = scripts(records=recs)
-    census = _census(tmp_path, eligible=0, undetermined=0)
-    args = _args(worker_census=census, agent="alpha")
+    scripts(records=recs)
+    args = _args(worker_census=_census(tmp_path), agent="alpha")
     out = pe.cmd_pipeline_depth(args, _config(), [_asp(goals)])
-    assert out["intake_pressure"] == "pressured"
-    assert out["flags"] == ["thin_pipeline"]
-    assert fake.writes == []
-
-
-def test_pressured_intake_still_promotes_a_high_candidate(tmp_path, scripts, monkeypatch):
-    monkeypatch.setattr(pe, "_worker_pressure_pressured", lambda now: True)
-    recs = [_rec("g-901-10", "2026-09-01T00:00:00", intended_agent="either",
-                 executable_by_role="worker", priority="HIGH")]
-    fake = scripts(records=recs)
-    census = _census(tmp_path, eligible=0, undetermined=0)
-    args = _args(worker_census=census, agent="alpha")
-    out = pe.cmd_pipeline_depth(args, _config(), [_asp([_g("g-901-10", "candidate")])])
-    assert out["promoted"] == ["g-901-10"]
-    assert out["flags"] == ["starvation_promoted"]
+    assert out["promoted"] == ["g-901-10"] and "intake_pressure" not in out
 
 
 # ── the fleet-wide path is untouched by the new flags ────────────────────────
@@ -328,17 +319,18 @@ def test_no_census_keeps_the_fleet_wide_path(tmp_path, scripts):
 
 # ── the bound holds on the worker path ───────────────────────────────────────
 
-def test_worker_path_bound_is_min_batch_minus_kept(tmp_path, scripts, monkeypatch):
-    """kept 1, lwm 3 -> deficit 2; batch 5 -> promote at most 2."""
-    monkeypatch.setattr(pe, "_worker_pressure_pressured", lambda now: False)
+def test_a_workers_call_promotes_one_goal_whatever_its_deficit(tmp_path, scripts):
+    """kept 1, lwm 3 -> deficit 2; batch 5. A Body works on one goal, so one is promoted:
+    the fleet-wide path keeps the deficit as its bound."""
     goals, recs = _candidates(4)
     fake = scripts(records=recs)
     census = _census(tmp_path, eligible=1, undetermined=0)  # kept 1
     args = _args(worker_census=census, agent="alpha")
     out = pe.cmd_pipeline_depth(args, _config(batch=5, lwm=3), [_asp(goals)])
     assert out["executable_count"] == 1
-    assert out["promote_limit"] == 2  # min(5, 3 - 1)
-    assert len(out["promoted"]) == 2
+    assert out["promote_limit"] == 1 and out["promoted"] == ["g-901-10"]
+    out = pe.cmd_pipeline_depth(_args(None, None), _config(batch=5, lwm=3), [_asp(goals)])
+    assert out["promote_limit"] == 3 and len(out["promoted"]) == 3
 
 
 # ── : a parked worker pulls ONE candidate, citing its own park post ──
@@ -358,9 +350,8 @@ def _post_record(tmp_path):
 
 @pytest.fixture
 def unreasoned(monkeypatch):
-    """No candidate names a need the fail-safe can measure, and intake reads clear."""
+    """No candidate names a need the fail-safe can measure."""
     monkeypatch.setattr(pe, "_promote_reasons", lambda candidates: ({}, None))
-    monkeypatch.setattr(pe, "_worker_pressure_pressured", lambda now: False)
 
 
 def _depth(tmp_path, goals, apply=True):
@@ -430,14 +421,12 @@ def test_an_unreadable_park_post_record_pulls_nothing(tmp_path, scripts, unreaso
     assert fake.writes == [] and out["supply_pull"]["why"].startswith(why)
 
 
-def test_a_reasoned_candidate_wins_and_leaves_the_park_post_unspent(tmp_path, scripts,
-                                                                     monkeypatch):
-    monkeypatch.setattr(pe, "_worker_pressure_pressured", lambda now: False)
+def test_a_reasoned_candidate_wins_and_leaves_the_park_post_unspent(tmp_path, scripts):
     goals, recs = _candidates(2)
     scripts(records=recs)
     _park_post(tmp_path)
     out = _depth(tmp_path, goals)
-    assert out["promoted"] == ["g-901-10", "g-901-11"]
+    assert out["promoted"] == ["g-901-10"]
     assert set(out["promote_reasons"].values()) == {REASON}
     assert "supply_pull" not in out and "pulled" not in _post_record(tmp_path)
 
@@ -532,19 +521,6 @@ def test_the_fleet_wide_path_never_pulls_on_supply(tmp_path, scripts, unreasoned
     fake = scripts(records=recs)
     _park_post(tmp_path)
     out = pe.cmd_pipeline_depth(_args(None, None), _config(), [_asp(goals)])
-    assert fake.writes == [] and "supply_pull" not in out
-
-
-def test_pressured_intake_never_pulls_on_supply(tmp_path, scripts, monkeypatch):
-    """§3a: nothing non-HIGH while pressured, and a HIGH the reasons seam leaves
-    unreasoned is not pulled on supply either."""
-    monkeypatch.setattr(pe, "_worker_pressure_pressured", lambda now: True)
-    monkeypatch.setattr(pe, "_promote_reasons", lambda candidates: ({}, None))
-    recs = [_rec("g-901-10", "2026-09-01T00:00:00", intended_agent="either",
-                 executable_by_role="worker", priority="HIGH")]
-    fake = scripts(records=recs)
-    _park_post(tmp_path)
-    out = _depth(tmp_path, [_g("g-901-10", "candidate")])
     assert fake.writes == [] and "supply_pull" not in out
 
 

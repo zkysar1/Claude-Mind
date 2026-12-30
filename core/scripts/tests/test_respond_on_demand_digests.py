@@ -11,7 +11,10 @@ Step 5's Fresh-eyes reply and Skill creation request Action cells moved word for
 the reference digest; each row keeps its trigger and a pointer cell with its key calls.
 Step 4.5's steps 3-5 (the debt filing) and Sub-step 7.5e's steps 2-3 (the surprise scoring)
 moved word for word into the reference digest too; each step keeps the gate that skips the
-rest and a pointer that names the call. These tests read the checked-in text only.
+rest and a pointer that names the call. Step 6 item 1's sub-steps a to f (the user-correction
+branch) and Step 4b's fresh-eyes surfacing body moved word for word into the reference digest
+as well; the skill keeps the correction test, the Fresh-Eyes Review Surfacing heading and its
+`fresh_eyes` test, each with a pointer. These tests read the checked-in text only.
 """
 from pathlib import Path
 
@@ -147,3 +150,46 @@ def test_step_4_5_and_7_5e_keep_their_gate_and_move_their_tail():
                 "tree-find-node.sh", "Priority otherwise: tier-2 MEDIUM", "INSIGHT rb entry",
                 "port/URL 8", "replay_priority high_surprise", "Fail-open: append errors"):
         assert lit in ref and lit not in skill, lit
+
+
+def test_step_6_1_keeps_its_test_and_moves_a_to_f():
+    skill, ref = _read(SKILL), _read(REF)
+    s6 = _section(skill, "## Step 6: Knowledge Freshness Check", "\n2. If the user provided new information")
+    flat = " ".join(s6.split())
+    assert ("1. If the user provided a correction (e.g., \"that's not how X works\", fixing a "
+            "misconception, providing updated information):") in flat
+    assert "Read `core/config/respond-reference-digest.md` § Step 6.1 and run its a to f" in flat
+    for lit in ("**Broad re-retrieve (G12 / R15)**", "experience-record.sh --type user_correction",
+                "experience-add.sh"):
+        assert lit in s6, lit
+    r61 = _section(ref, "## Step 6.1: user correction (a to f)", "## Sub-step 7.5e steps 2-3")
+    for n in ("a.", "a'.", "b.", "c.", "d.", "e.", "e'.", "f."):
+        assert f"\n   {n} " in r61, n
+    for lit in ('Bash: retrieve.sh --category "{correction topic}" --depth deep',
+                "Fail-open: retrieve.sh error → empty reconciliation_candidates",
+                "d. Set last_update_trigger: {type: \"user-correction\", session: N}",
+                "reasoning-bank-update-field.sh <id> status retired",
+                "guardrails-update-field.sh <id> status retired",
+                "pattern-signatures-set-status.sh <id> retired",
+                "bash core/scripts/experience-record.sh --type user_correction --slug",
+                "--anchor user-statement --anchor prior-belief --body-file - <<'EXP'"):
+        assert lit in r61, lit
+    for lit in ("reconciliation_candidates", "RETIRED via user-correction",
+                "KNOWLEDGE UPDATE (user correction)", "reasoning-bank-update-field.sh",
+                "pattern-signatures-set-status.sh", "## prior-belief"):
+        assert lit in ref and lit not in skill, lit
+
+
+def test_step_4b_fresh_eyes_keeps_its_test_and_moves_its_body():
+    skill, ref = _read(SKILL), _read(REF)
+    s = _section(skill, "### Fresh-Eyes Review Surfacing (check second", "### Pending Questions")
+    flat = " ".join(s.split())
+    assert "IF `fresh_eyes` is non-empty" in flat
+    assert ("Read `core/config/respond-reference-digest.md` § Fresh-eyes review surfacing "
+            "and surface it once per conversation.") in flat
+    r = _section(ref, "## Fresh-eyes review surfacing (Step 4b)", "## Persona Configuration Reference")
+    assert "IF `fresh_eyes` is non-empty (use its first entry's `id` as {pq.id}):" in r
+    for lit in ("I have a periodic fresh-eyes check waiting for you (id {pq.id})",
+                "agents/<agent>/reports/{pq.id}.md",
+                "The fresh-eyes cadence gate fires every 25 completed goals"):
+        assert lit in r and lit not in skill, lit

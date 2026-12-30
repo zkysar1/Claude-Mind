@@ -325,6 +325,10 @@ def test_a_live_daemon_republishes_pointer_files_deleted_under_it(tmp_path, monk
 
     The files are removed from under the serving daemon. Within two idle passes (10 s apart)
     it publishes the same pid and port again and logs what it saw.
+
+    A start refuses to run beside a second service of the same tree, and a test that ran
+    earlier may have left one. That rule has tests of its own, so the daemon here is given a
+    `ps` that names nobody, and a stand-in for such a leftover runs while it starts (g-374-18401).
     """
     repo = Path(lifecycle.__file__).resolve().parents[2]
     rt = tmp_path / "rt"
@@ -340,6 +344,13 @@ def test_a_live_daemon_republishes_pointer_files_deleted_under_it(tmp_path, monk
         d.mkdir()
         for var in aliases:
             env[var] = str(d)
+    empty_ps = tmp_path / "bin" / "ps"
+    empty_ps.parent.mkdir()
+    empty_ps.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    empty_ps.chmod(0o755)
+    env["PATH"] = f"{empty_ps.parent}{os.pathsep}{env.get('PATH', '')}"
+    leftover = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)", "-m", "mind_api.src"],
+                                cwd=repo, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     err_path = tmp_path / "daemon.stderr"
     with open(err_path, "w", encoding="utf-8") as err:
         proc = subprocess.Popen([sys.executable, "-m", "mind_api.src", "--port", "0"],
@@ -351,6 +362,9 @@ def test_a_live_daemon_republishes_pointer_files_deleted_under_it(tmp_path, monk
             if any(e.get("event") == "started" for e in _events(rt)) and not (rt / "daemon.spawn.lock").exists():
                 break
             time.sleep(0.2)
+        if os.path.exists("/proc/self/cwd"):      # control: the stand-in is what the rule looks for
+            assert leftover.pid in lifecycle.find_unreferenced_daemon_pids(repo)
+        leftover.kill()
         started = [e for e in _events(rt) if e.get("event") == "started"]
         assert started, (f"the daemon never published; stderr tail: "
                          f"{err_path.read_text(encoding='utf-8')[-2000:]}")
@@ -375,6 +389,8 @@ def test_a_live_daemon_republishes_pointer_files_deleted_under_it(tmp_path, monk
         assert {"pid", "port", "host"} <= set(repaired[0]["damaged"]), repaired[0]
         assert repaired[0]["pid"] == pid and repaired[0]["port"] == port
     finally:
+        leftover.kill()
+        leftover.wait()
         proc.terminate()
         with contextlib.suppress(subprocess.TimeoutExpired):
             proc.wait(timeout=15)

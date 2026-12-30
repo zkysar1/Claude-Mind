@@ -1005,10 +1005,13 @@ def test_registry_path_is_the_override_then_the_project_then_this_checkout():
 _NAMES_SETTINGS = re.compile(r"settings(?:\.local)?\.json")
 _PARSES_HOOK_LIST = re.compile(r"""\[\s*['"]hooks['"]\s*\]|\.get\(\s*['"]hooks['"]""")
 _MAY_READ_RAW = {
+    "_v2_run.py": "runs the slots as the runtime does, so the dispatcher slot is the one to run",
     "hook_registry.py": "the accessor itself",
     "settings-structural-validator.py": "the anchor: it validates the PROPOSED file, not the installed list",
     "test_hook_dispatcher.py": "tests the accessor against the raw hooks",
+    "test_hooks_in_a_folder_with_a_space.py": "asks how each file writes its lines, and reads the registry beside them",
     "test_observation_received_hook.py": "reads .zakcode/settings.json (the Zak-Code file), a non-tool event",
+    "test_person_ask_hook.py": "reads .zakcode/settings.json (the Zak-Code file), a non-tool event",
     "test_typed_stop_arm.py": "reads .zakcode/settings.json (the Zak-Code file), a non-tool event",
 }
 

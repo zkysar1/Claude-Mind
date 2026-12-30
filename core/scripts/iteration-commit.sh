@@ -2129,15 +2129,36 @@ if [[ ${#staged_files[@]} -gt 0 ]]; then
 fi
 
 # --- Stage + commit ----------------------------------------------------------
+# A tracked file under an ignored DIRECTORY is listed by porcelain, and `git add -A -- <path>` stages
+# it and still exits 1, which refused the whole commit and left the files staged (iteration-push then
+# deferred the merge). `git add -u` takes such a path at rc 0.
+_git_add_staged() {
+  local p rc=0 covered=() rest=()
+  local -A is_covered=()
+  while IFS= read -r -d '' p; do
+    is_covered["$p"]=1
+  done < <(git -C "$REPO" ls-files -z -i -c --exclude-standard -- "${staged_files[@]}" 2>/dev/null)
+  for p in "${staged_files[@]}"; do
+    if [[ -n "${is_covered[$p]:-}" ]]; then covered+=("$p"); else rest+=("$p"); fi
+  done
+  if [[ ${#covered[@]} -gt 0 ]]; then
+    git -C "$REPO" add -u -- "${covered[@]}" "${size_excludes[@]+"${size_excludes[@]}"}" || rc=$?
+  fi
+  if [[ ${#rest[@]} -gt 0 ]]; then
+    git -C "$REPO" add -A -- "${rest[@]}" "${size_excludes[@]+"${size_excludes[@]}"}" || rc=$?
+  fi
+  return "$rc"
+}
+
 if [[ ${#staged_files[@]} -gt 0 ]]; then
-  add_output=$(git -C "$REPO" add -A -- "${staged_files[@]}" "${size_excludes[@]+"${size_excludes[@]}"}" 2>&1) || {
+  add_output=$(_git_add_staged 2>&1) || {
     # Stale-lock auto-recovery (): if the add failed on an index.lock
     # collision and the lock is verifiably stale, clear it and retry ONCE. The
     # commit retry's own predicate decides what a collision is, so the two paths
     # cannot disagree ().
     if _commit_failure_is_transient "$add_output" \
        && clear_stale_git_lock_if_dead; then
-      git -C "$REPO" add -A -- "${staged_files[@]}" "${size_excludes[@]+"${size_excludes[@]}"}" 2>&1 || {
+      _git_add_staged 2>&1 || {
         echo "[$SCRIPT_NAME] ERROR: git add failed in $REPO (after stale-lock clear+retry)" >&2
         exit 2
       }

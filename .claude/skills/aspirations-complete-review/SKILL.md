@@ -1,6 +1,6 @@
 ---
 name: aspirations-complete-review
-description: "Reviews aspirations approaching completion: sweeps remaining goals for outstanding work, checks motivation fulfillment, runs the maturity gate (Phase 7.4 intent satisfaction), decides archival or continuation, and creates replacement aspirations. Use whenever an aspiration reaches high completion_ratio, the zombie scan (aspirations-precheck Phase 0.5.0a) surfaces high-completion-stale-blocked aspirations, or an aspiration's last executable goal finishes."
+description: "Reviews aspirations approaching completion: sweeps remaining goals for outstanding work, checks motivation fulfillment, runs the intent-satisfaction gate (Phase 7.4), decides archival or continuation, and creates replacement aspirations. Use whenever an aspiration reaches high completion_ratio, the zombie scan (aspirations-precheck Phase 0.5.0a) surfaces high-completion-stale-blocked aspirations, or an aspiration's last executable goal finishes."
 user-invocable: false
 parent-skill: aspirations
 conventions: [aspirations, goal-schemas, experience]
@@ -30,7 +30,6 @@ outcomes for outstanding work, checks needle/motivation fulfillment, decides arc
 
 - `asp`: The completing aspiration object (from compact loader)
 - `goal`: The goal that triggered completion (last completed goal)
-- `goals_completed_this_session`: Counter for maturity check
 - `source`: Queue origin (`"world"` or `"agent"`) — pass `--source {source}` to all `aspirations-*.sh` calls
 
 ## Outputs (to orchestrator)
@@ -42,8 +41,8 @@ outcomes for outstanding work, checks needle/motivation fulfillment, decides arc
 
 One script call reads the aspiration and returns the route this review takes,
 with the data that route needs. The rules (recurring guard, Phase 7.4 gates,
-Step 7.5.1-7.5.2 scans, dedup, the title / priority / origin_signal mapping,
-Phase 7.6 maturity) live in `completion-review.py`; the judgment stays here.
+Step 7.5.1-7.5.2 scans, dedup, the title / priority / origin_signal
+mapping) live in `completion-review.py`; the judgment stays here.
 
 ```
 Bash: completion-review.sh scan {asp.id} --source {source}
@@ -148,9 +147,11 @@ ELSE judge scan.motivation against scan.completed_goals:
   FULFILLED: every claim addressed, no natural next steps remain.
   NOT FULFILLED: motivation broader than goals, or depth remains.
 IF NOT fulfilled AND scan.followups_allowed:
-    write 1-3 follow-up goals, each with origin_signal "parent_aspiration:{asp.id}"
+    write the ONE next goal toward what is missing, origin_signal "parent_aspiration:{asp.id}"
     echo '<goal_json>' | aspirations-add-goal.sh --source {source} {asp.id}
-    goals_added_to_completing_asp += count
+    goals_added_to_completing_asp += 1
+# A motivation that is met is done, however fast it was met. (Until 2026-12-26 an aspiration that
+# finished in few sessions, or while it was still learning, was given 3-5 "deeper" goals for that.)
 ```
 
 ### Steps 7.5.4-7.5.5: Judge and Route Findings
@@ -161,8 +162,7 @@ FOR EACH f in scan.findings:
     IF f.content_path and the match is too thin to act on: Read it first
     goal_json = {title: f.proposed_title, priority: f.priority, origin_signal: f.origin_signal,
                  category: f.category, description: <from the finding>}
-    # Route: A) fits this aspiration → add here; B) fits another → add there;
-    #        C) new work → /create-aspiration with context
+    # Route: fits another active aspiration → add there; else here. A finding never opens a new one.
     echo '<goal_json>' | aspirations-add-goal.sh --source {source} <target_asp>
     IF target_asp == asp.id: goals_added_to_completing_asp += 1
 ```
@@ -196,26 +196,8 @@ priors like "outcome-metric motivations need ~40% of planned goals" accumulate.
 Bash: completion-review.sh emit-learning {asp.id} --source {source}
 closed_by_intent = true
 # Continue to Phase 7.7, never RETURN here: the 7.4 → 7.5.9 route must still
-# reach the audit (guard-1843). Phase 7.6 has nothing to deepen on a closed aspiration.
+# reach the audit (guard-1843).
 ```
-
-## Phase 7.6: Maturity Check (with Trajectory Analysis)
-
-The scan calls `aspiration-trajectory.sh` and returns
-`scan.maturity_if_no_new_goals` (AVO-inspired: learning velocity informs the
-decision, not session count alone). It applies only when
-`goals_added_to_completing_asp == 0`; null means the trajectory read failed, so
-do not archive this pass.
-
-| `verdict` | Rule | Next |
-|---|---|---|
-| `deepen_velocity` | velocity > 0.5, scope not sprint | write 3-5 deeper goals, guided by `inflection_points` |
-| `deepen_sessions` | `sessions_active` < scope minimum (sprint 1, project 2, initiative 4), not sprint | write 3-5 deeper goals (web search + tree consult) |
-| `plateau_archive` | learning plateaued | archive |
-| `archive` | none of the above | archive |
-
-Add deeper goals with `aspirations-add-goal.sh --source {source} {asp.id}` and
-count them into `goals_added_to_completing_asp`.
 
 ## Phase 7.7: Worker-Closure Sampling Audit (report-only)
 
@@ -245,8 +227,8 @@ ELSE:
 ## Chaining
 
 - **Called by**: `/aspirations` orchestrator (when aspiration fully completes)
-- **Calls**: `completion-review.sh` (which calls `aspirations-read.sh`, `experience-read.sh`, `aspirations-query.sh`, `aspiration-trajectory.sh`, `reasoning-bank-add.sh`), `aspirations-update.sh`, `aspirations-complete-intent.sh`, `aspirations-add-goal.sh --source`, `aspirations-complete.sh --source`, `pending-questions-add.sh`, `/create-aspiration`, user notification
-- **Reads**: Aspiration data (compact), experience entries, knowledge tree (for motivation check), trajectory data (for maturity gate)
+- **Calls**: `completion-review.sh` (which calls `aspirations-read.sh`, `experience-read.sh`, `aspirations-query.sh`, `reasoning-bank-add.sh`), `aspirations-update.sh`, `aspirations-complete-intent.sh`, `aspirations-add-goal.sh --source`, `aspirations-complete.sh --source`, `pending-questions-add.sh`, `/create-aspiration`, user notification
+- **Reads**: Aspiration data (compact), experience entries, knowledge tree (for motivation check)
 - **Source routing**: All `aspirations-*.sh` calls receive `--source {source}` from the orchestrator input
 
 ## Return Protocol

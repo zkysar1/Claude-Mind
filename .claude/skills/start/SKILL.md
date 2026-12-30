@@ -36,7 +36,7 @@ On resume (agent already exists):
 
 **Step 0.5: Parse Mode + Recovery Flags** — Extract the following from positional arguments:
 
-- `--mode <reader|assistant|autonomous>`: default `autonomous` when omitted, on every path.
+- `--mode <reader|assistant|autonomous>`: default `autonomous` when omitted, on every path. The agent's name is never a mode: `/start page-reader` is autonomous.
 - `--recover`: set `recover = true` to run Step 0.7's crashed-runner cleanup (RUNNING only; fails loud otherwise).
 - `--force`: set `force = true` to bypass Step 0.7's liveness precondition. No effect outside recovery.
 - `--body` (with or without a value): REMOVED. It is a HARD ERROR, never silently ignored; display exactly: "`--body` was removed — the body role is always DERIVED: a bare `/start <agent>` auto-joins as a worker whenever a live reducer holds the claim elsewhere (rc=4). Use `--reducer-only` to refuse the auto-join."
@@ -468,8 +468,8 @@ DONE.
 # Rationale: core/config/rationale/start-observer-and-worker-activation.md — initial status=active record so this observer sess
    Bash: `bash core/scripts/session-telemetry.sh open --agent "<agent-name>" --mode "<target-mode>"`
 
-1. **Ensure daemon is running** (fail-open):
-   - Bash: `bash core/scripts/mind-api-start.sh || echo "[start] daemon-start failed (non-fatal)" >&2`
+1. **Ensure daemon is running** (fail-open), and print the home-files line, which only a Mind with a body gets (g-391-433):
+   - Bash: `bash core/scripts/mind-api-start.sh || echo "[start] daemon-start failed (non-fatal)" >&2; bash core/scripts/body-manners.sh home-files || true`
 
 2. **Skip all state-writing scripts** — do NOT call:
    - `session-mode-set.sh` (would overwrite autonomous mode)

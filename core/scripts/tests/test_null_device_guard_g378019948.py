@@ -100,3 +100,11 @@ def test_install_writes_a_unit_whose_start_line_runs_repair_for_the_device(tmp_p
 
 def test_an_unknown_command_is_a_usage_error():
     assert _run("bogus").returncode == 2
+
+
+@pytest.mark.parametrize("flag", ["--dev", "--unit-dir"])
+def test_a_flag_without_its_path_is_a_usage_error(flag):
+    # a bare `shift 2` here never ended the loop (guard-1224)
+    r = subprocess.run([BASH, SCRIPT.as_posix(), "install", "--no-enable", flag],
+                       capture_output=True, text=True, timeout=20)
+    assert r.returncode == 2 and flag in r.stderr

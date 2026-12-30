@@ -94,18 +94,12 @@ Trigger evolution check — the system evaluates its own strategy and generates 
          it or retire skills (g-115-5533; why: config-get.py docstring).
 
      If change warranted:
-       Validate new_value is within the row's [min, max] bounds
-       Write override via meta-set.sh to config-overrides.yaml:
-         {param}: {value: new_value, previous: old_value, changed_date: today}
-       Append via meta-yaml.py append to config-changes.yaml:
-         - param: "{param}"
-           config_file: "{source config file}"
-           old_value: {old}
-           new_value: {new}
-           reason: "one-line justification"
-           date: "{ISO 8601}"
-           session: {N}
-           triggered_by: "{what performance signal prompted this}"
+       Bash: config-set.sh {file} {path} {new_value} --reason "one-line justification" \
+         --triggered-by "{what performance signal prompted this}" --session {N}
+       # Checks the bounds, writes the override, reads it back and logs it to
+       # config-changes.yaml. Only status "set" counts as adjusted. On "refused"
+       # (exit 2, nothing written) or "failed" (exit 1) put its error in the log.
+       # Never write config-overrides.yaml by hand.
 
    Log summary: "CONFIG TUNING: {N} parameters adjusted"
    ```
@@ -130,9 +124,8 @@ Trigger evolution check — the system evaluates its own strategy and generates 
    #   - OR a fresh-eyes-tree briefing surfaced a candidate the user has
    #     not yet been asked about
 
-   Read core/config/tree.yaml `structural_modifiable.l1_domains`
-   IF block missing OR requires_user_approval != true:
-     SKIP — feature disabled or misconfigured
+   Bash: config-get.sh tree structural_modifiable.l1_domains.requires_user_approval
+   IF exit 2 OR value is not true: SKIP — feature disabled or misconfigured
    # Anti-stacking guard. FLEET-WIDE and FAIL-CLOSED (g-115-3100).
    #   --all-agents is load-bearing, not defensive: an L1 taxonomy change is a
    #   WORLD-GLOBAL structural proposal, but the questions live in per-agent
@@ -162,8 +155,7 @@ Trigger evolution check — the system evaluates its own strategy and generates 
      Bash: pending-questions-add.sh \
          --id "l1-taxonomy-$(date +%Y-%m-%d)-{rename|add}-{key}" \
          --question "<proposal>" \
-         --default-action "no-change" \
-         --priority HIGH
+         --default-action "no-change"
      Log: "STRUCTURAL PROPOSAL: filed l1-taxonomy- pending-question"
    ELSE:
      SKIP silently — no candidates ripe for proposal this iteration.
@@ -556,7 +548,6 @@ Trigger evolution check — the system evaluates its own strategy and generates 
 6. Log all changes via `echo '{"date":"...","event":"...","details":"...","trigger_reason":"..."}' | bash core/scripts/evolution-log-append.sh` with:
    - `date`, `event`, `details`, `trigger_reason`
    - `aspirations_created`, `aspirations_completed`, `aspirations_archived`
-   - Update last_evolution timestamp: `Bash: aspirations-meta-update.sh --source {asp.source} last_evolution "$(date +%Y-%m-%d)"`
 
    **ANNECS metric update** (OMNI-EPIC-inspired open-ended progress tracking):
    ANNECS = Accumulated Novel Aspirations Created and Solved. Count this cycle's two
@@ -565,11 +556,12 @@ Trigger evolution check — the system evaluates its own strategy and generates 
    created = aspirations CREATED this cycle that passed the interestingness filter
    solved  = aspirations COMPLETED this cycle with learning artifacts
              (tree node updates, pattern signatures or reasoning-bank entries)
-   Bash: annecs-update.sh --created {created} --solved {solved} --source {asp.source}
+   Bash: annecs-update.sh --created {created} --solved {solved} --source {asp.source} --stamp-last-evolution
    # Reads annecs_created/annecs_solved from the meta, adds, and SETs both back:
    # meta-update is a set, not an increment. Appends the annecs_update evolution-log
    # entry with ratio and trend (last two entries' ratios plus this one).
    # 0 and 0 writes nothing. Exit 2: its error says which write did not land.
+   # --stamp-last-evolution: sets the meta's last_evolution to today, even on 0 and 0.
    IF stagnation: Log "ANNECS STAGNATION: novel aspiration solve rate declining"
                   (aspiration quality; the interestingness filter may need tuning)
    ```
@@ -603,7 +595,7 @@ Trigger evolution check — the system evaluates its own strategy and generates 
         `gap_ref: {gap.id}` BLOCKs the gap, and an unreadable registry BLOCKs every gap.
         WHY: core/config/rationale/forge-skill-gates.md.
      3. For each PASS or WAIVED line:
-       - Route to target aspiration (current → matching category → `/create-aspiration from-self`)
+       - Route to target aspiration (matching category, else the current one; never a new one)
        - `Bash: forge-ready-file.sh --gap-id {gap.id} --procedure-name "{gap.procedure_name}" --source {source} --asp-id {asp.id} --gate-checked --trigger-reason evolve-forge-check --details "Gap {gap.id} met criteria in evolve Phase 9.2"`
          It runs the live-store dedup (exact origin_signal `"idea:forge-ready-{gap.id}"` plus the
          legacy `"Forge skill: {gap.procedure_name}"` title; g-115-2284; the in-context compact is

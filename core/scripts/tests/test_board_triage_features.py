@@ -64,12 +64,15 @@ class IO:
         def find_goal(origin):
             return None
 
+        def goal_status(goal_id):
+            return "pending"
+
         def note_goal(goal_id, msg_id, text):
             self.calls.append(("note", goal_id))
             return True
 
         return {"mark_handled": mark, "post_reply": reply, "file_goal": file_goal, "find_goal": find_goal,
-                "note_goal": note_goal}
+                "goal_status": goal_status, "note_goal": note_goal}
 
 
 @pytest.fixture

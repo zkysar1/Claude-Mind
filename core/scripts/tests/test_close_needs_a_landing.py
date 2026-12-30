@@ -279,12 +279,14 @@ def test_a_left_commit_nobody_here_can_see_and_a_torn_ledger_never_refuse(tmp_pa
     ([], CARRIER, f"no goal {CARRIER} is in the world queue"),
     ([{"id": CARRIER, "status": "completed", "description": GOAL}], CARRIER,
      f"{CARRIER} is completed"),
+    ([{"id": CARRIER, "status": "candidate", "description": GOAL}], CARRIER,
+     "is candidate, so nobody will land this from it (parked): land it yourself"),
     ([{"id": CARRIER, "status": "pending", "description": "another subject"}], CARRIER,
      f"{CARRIER} names neither {GOAL} nor the commit"),
     ([{"id": GOAL, "status": "in-progress"}], GOAL, "is the goal being closed"),
     ([{"id": CARRIER, "status": "pending", "description": GOAL}], "the-next-one",
      "is not a goal id"),
-], ids=["unknown", "closed", "does-not-name-it", "itself", "not-an-id"])
+], ids=["unknown", "closed", "parked", "does-not-name-it", "itself", "not-an-id"])
 def test_a_goal_that_cannot_land_it_is_refused_with_the_reason(
         tmp_path, framework_repo, goals, said, problem):
     clone = _origin_and_clone(tmp_path, "product")

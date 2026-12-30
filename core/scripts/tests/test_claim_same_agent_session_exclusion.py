@@ -295,6 +295,9 @@ def test_dormant_takeover_lists_the_displaced_claim_on_the_goal():
             assert entry.get("claimed_at") == displaced_at, (
                 f"the entry must carry the displaced claim's own stamp; "
                 f"goal: {rec}")
+            assert "ended" not in entry, (
+                "a take-over is not an ended claim: the merge and "
+                f"domain-suite-gate.py read the two differently; goal: {rec}")
             assert rec.get("claimed_by_sid") == LIVE_SID, rec
 
 

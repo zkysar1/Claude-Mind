@@ -1,6 +1,6 @@
 ---
 name: aspirations-all-blocked
-description: "Handles the all-goals-blocked state inside the aspirations loop (phases B0-B7): scans the coordination board, generates constraint-aware aspirations, runs the idle playbook, triggers evolution, kicks off research, performs reflection, and applies exponential backoff. Use whenever the goal selector returns zero executable goals AND selection_reason starts with \"all_blocked\" — the orchestrator invokes this automatically. Internal-only sub-skill of /aspirations; not user-invocable."
+description: "Handles the all-goals-blocked state inside the aspirations loop (phases B0-B7): scans the coordination board, generates constraint-aware aspirations, triggers evolution, kicks off research, performs reflection, and applies exponential backoff. Use whenever the goal selector returns zero executable goals AND selection_reason starts with \"all_blocked\" — the orchestrator invokes this automatically. Internal-only sub-skill of /aspirations; not user-invocable."
 user-invocable: false
 parent-skill: aspirations
 conventions: [aspirations, coordination, goal-schemas, goal-selection]
@@ -89,12 +89,16 @@ See coordination convention for full scan protocol.
 Bash: bash core/scripts/directive-scan.sh ack   # the 24h dedup read, moot or receipt per directive, as select 2.07
 active_directives = selection_context.active_directives or board-read.sh --channel coordination --type directive --since 96h --json
 active_directives = [d for d in active_directives if not past(d.tags expires:) and "directive_type:veto" not in d.tags]
+# The other two scans of select Phase 2.07 run here as well, by its words: read them there.
+Bash: sed -n '/BOARD TRIAGE/,/^### Precondition Gate/p' .claude/skills/aspirations-select/SKILL.md
+Bash: board-triage.sh scan --begin-iteration --json   # dispose of each post it lists
+Bash: insight-trigger-scan.sh --ack-stale             # settle and answer each actionable finding
 Bash: board-read.sh --channel coordination --type escalation --since 12h --json
 FOR EACH escalation_msg NOT from this agent:
-    Extract goal_id from msg.tags
-    IF no existing investigation goal for this goal_id:
-        Create investigation goal: "Investigate: why {goal_title} keeps failing (escalated by {msg.author})"
-        blocked_idle_attempts.append("board-scan: created investigation for escalated {goal_id}")
+    Extract goal_id from msg.tags. Nothing else is ready, so find out now why that goal keeps
+    failing, and put the cause on it (goal-field-append.sh, progress_note, marker {msg.id}; a
+    note with that marker means it is done). File no second goal to look into the first.
+    blocked_idle_attempts.append("board-scan: found why escalated {goal_id} fails")
 Bash: board-read.sh --channel coordination --type review-request --since 12h --json
 deep_review_count = 0
 FOR EACH review_msg NOT from this agent:
@@ -216,14 +220,16 @@ IF skip:
     blocked_idle_attempts.append("create-aspiration: skipped (empty last time, portfolio unchanged)")
     Output: "▸ Skipping aspiration generation — last result was empty and no goal has completed since"
 ELSE:
-    # §4 idle ladder (B3 g-353-66): generation is the LAST rung.
-    Bash: bash core/scripts/precheck-eval.sh pipeline-depth --apply → IF candidate_tier=="on" AND groomable_count>0:
-        LOOP_CONTINUE if promoted, else ONE grooming bite (g-353-65) then LOOP_CONTINUE
+    # §4 idle ladder (B3 g-353-66): generation is the LAST rung, and none runs while parked goals wait.
+    Bash: bash core/scripts/precheck-eval.sh pipeline-depth --apply → LOOP_CONTINUE if promoted
+    IF candidate_tier=="on" AND groomable_count>0:
+        ONE grooming bite (g-353-65). LOOP_CONTINUE only if it promoted a goal, else CONTINUE to Step B3:
+        # over a full queue a bite promotes little, and looping on it would never reach the sleep
     Output: "▸ Attempting constraint-aware aspiration generation..."
     invoke /create-aspiration from-self --plan with: constraint_context
     # constraint_context.directives is SCOPE (what the operator/peer put in or out of bounds),
     # not supply evidence — the gate's bar is unchanged. A candidate that follows one cites
-    # origin_signal user_directive:<msg-id> (peer_directive:<msg-id>).
+    # origin_signal board_post:<msg-id>.
     if new_aspirations_generated:
         blocked_idle_attempts.append("create-aspiration: SUCCESS")
         Output: "▸ Generated new aspirations avoiding blocked resources"
@@ -234,93 +240,6 @@ ELSE:
     Bash: bash core/scripts/b2-portfolio-skip.sh mark-empty --completed <completed_now>
 ```
 
-## Step B2.5: Signal-Gated Goal Generation (replaces "idle playbook")
-
-**Principle.** Queue thinness is information, not a prompt to generate. Every
-agent-authored goal must cite a concrete external signal. If no signal fires,
-this step creates at most ONE honest `idle_fallback` goal per session, then
-lets B7's exponential backoff sleep longer.
-
-**Gate behavior** (soft mode, the current default):
-`core/scripts/gates/origin_signal.py` runs inside `add-goal`. Invalid
-`origin_signal` values BLOCK (catches typos); missing values WARN-pass
-(pre-migration callers keep working). Set `origin_signal` on everything
-B2.5 creates so the same path works under strict mode too. Do NOT reintroduce
-a hardcoded title playbook — that class of make-work is exactly what the
-gate + this rewrite were built to eliminate.
-
-**Session cap on `idle_fallback`.** At most ONE per session. Read
-`wm-read.sh loop_state` → `idle_fallback_created` (int). If ≥ 1, skip the
-fallback branch and let B7 sleep longer.
-
-```
-IF "create-aspiration: no viable aspirations found" in blocked_idle_attempts:
-    Output: "▸ Scanning for concrete signals (no hardcoded playbook) ..."
-
-    # S1. (retired, g-115-13149 u7b-1c) An unanswered owner question is already a
-    # goal: the owner sees it in the digest and user-blocker-escalation-check
-    # (precheck 0.5b.1c) ages it, so this scan files nothing for questions.
-    # One script reads, in priority order: S2 coordination posts (72h) addressed to
-    # me (a tag or requires_action_by: naming me) and not mine; S3 findings (7d)
-    # tagged actionable, or insight_trigger asking me, with no g-N-N tag and no
-    # reply from me; S4 pipeline-read --unreflected records resolved in the last 14
-    # days. It drops each --blocked-category and prints `chosen`, the first viable.
-    Bash: idle-signals.sh --blocked-category <each constraint_context.blocked_resources>
-    IF a signal was chosen:
-        chosen = the printed chosen signal (title, origin_signal, category)
-        goal_json = {
-            title: chosen["title"],
-            status: "pending", priority: "MEDIUM",
-            participants: ["agent"], category: chosen["category"],
-            origin_signal: chosen["origin_signal"],
-            description: "Signal-driven. Source: " + chosen["origin_signal"] + ". "
-                       + "Address the specific signal above; do not expand scope.",
-        }
-        echo '<goal_json>' | bash core/scripts/aspirations-add-goal.sh --source agent asp-001
-        blocked_idle_attempts.append("signal-gated: created '" + chosen["title"] + "'")
-        Output: "▸ Signal-gated goal: {chosen['title']} (origin={chosen['origin_signal']})"
-        LOOP_CONTINUE
-
-    # No signals fired. Decide between single idle_fallback or truly-idle exit.
-    Bash: wm-read.sh loop_state → current
-    idle_fallback_count = (current.idle_fallback_created or 0)
-
-    IF idle_fallback_count >= 1 OR the report says INCOMPLETE:
-        # INCOMPLETE: a source was unreadable, so no signal is not proof of none.
-        blocked_idle_attempts.append("signal-gated: no signal, fallback cap reached or scan incomplete")
-        Output: "▸ No live signal AND fallback cap reached or scan incomplete — no goal created"
-        # Fall through to B3 (evolution) and ultimately B7 (longer sleep).
-    ELSE:
-        # Issue ONE honest idle_fallback goal per session. Title names the emptiness
-        # so the user can see it in completion reports. Description cites the scan.
-        goal_json = {
-            title: "Review: no concrete signal in board/questions/pipeline — confirm direction",
-            status: "pending", priority: "LOW",
-            participants: ["agent", "user"], category: "coordination",
-            origin_signal: "idle_fallback",
-            description: "Scanned pending-questions (>24h), coordination+findings boards "
-                       + "(72h/7d), and unreflected resolved hypotheses (14d) — no actionable "
-                       + "signal found. This goal exists so the user sees the agent went idle "
-                       + "honestly instead of fabricating category-shaped work.",
-        }
-        echo '<goal_json>' | bash core/scripts/aspirations-add-goal.sh --source agent asp-001
-        merged = current
-        merged.idle_fallback_created = idle_fallback_count + 1
-        echo '<merged as JSON>' | bash core/scripts/wm-set.sh loop_state
-        blocked_idle_attempts.append("signal-gated: idle_fallback issued (session cap = 1)")
-        Output: "▸ idle_fallback goal created — user review requested"
-
-    # ONLY reached when viable is empty (the IF viable branch LOOP_CONTINUEs above).
-    # Notify the user so the "no signal" state surfaces outside completion reports.
-    # /notify-user rate-limits within a session, so this fires at most once.
-    Notify the user about going idle with no concrete signal.
-    (Check world/forged-skills.yaml for a skill whose triggers match
-    "notify the user" and invoke it with subject="Agent idle — no signal" and
-    a short body summarizing the empty scan. If no matching skill is registered,
-    fall back to a participants=[agent,user] goal via aspirations-add-goal.sh.
-    Never block on notification failure.)
-```
-
 ## Step B3: Evolution Gap Analysis (Even Outside Normal Triggers)
 
 Evolution accounting (`loop_state.evolutions`, `loop_state.last_evolution_at`) is
@@ -328,9 +247,6 @@ BASH-OWNED as of g-115-1561: the `/aspirations-evolve` invocation below runs
 `loop-state-bump-counters.py --evolution-fired` internally (the single writer). B3
 therefore does NOT mutate or persist those fields in-context — a bare LOOP_CONTINUE
 is correct, and the orchestrator's Phase -0.5 restores the bash values next iteration.
-(B2.5 above and B7 below still read-merge-write `loop_state` for the genuinely
-LLM-owned `idle_fallback_created` / `consecutive_blocked_sleeps` fields, which have
-no bash writer.)
 
 ```
 IF evolutions_this_session < max_evolutions_per_session:
@@ -498,105 +414,72 @@ often produced nothing actionable. Before falling to the B7 backoff sleep, run
 TARGETED deep work pointed at the freshest concrete signal we can find.
 Convert idle time to deep work, not sleep.
 
-User direction (verbatim): "we heavily preferr b4/b5 over b7 backoff! Like,
-instead of backing off, the agents know enough about what needs to get done
-next, so we should be creating more aspirations." Target 1 (aspiration
-synthesis from blocker patterns) was added FIRST in priority to honor this:
-when goals are blocked, the blocker_refs themselves carry signal about what
-work the agent should be doing. Convert that signal into aspirations BEFORE
-falling to backoff.
+User direction (verbatim): "we heavily preferr b4/b5 over b7 backoff!" So work comes
+before sleep, and the work is something that already exists: this step files no project.
+(A real cause of a block gets its goal from CREATE_BLOCKER, and `goal-selector.sh blocked`
+lists under `bottlenecks` the goals that hold up the most others.)
 
-Four targets, in priority order:
+Three targets, in priority order:
 
-1. **Aspiration synthesis from blocker patterns (PRIMARY)** —
-   `goal-selector.sh blocked` enumerates blocked goals with their blocker_refs.
-   Group by `blocker_ref.external_id` (or by `blocker_ref.type` when external_id
-   is missing). For any pattern affecting ≥2 goals AND not yet covered by an
-   outstanding `Unblock:` aspiration, synthesize one new aspiration via
-   `/create-aspiration from-followup`. The new aspiration's seed goal is
-   immediately executable next iteration.
-2. **Freshest unreflected resolved hypothesis** — `pipeline-read.sh --unreflected`
+1. **Freshest unreflected resolved hypothesis** — `pipeline-read.sh --unreflected`
    returns hypotheses with `reflected: false`. Pick the most recently resolved
    and run `/reflect --on-hypothesis <id>` to extract its lesson into the
    reasoning bank. A resolved hypothesis is already-paid-for evidence whose
    lesson is sitting un-encoded.
-3. **Recent finding with no linked goal** — `board-read.sh --channel findings
+2. **Recent finding with no linked goal** — `board-read.sh --channel findings
    --since 7d --json` and pick the freshest finding tagged `actionable` that
-   has NO linked goal_id. Convert it to a goal via the create-aspiration
-   from-followup fast path.
-4. **Freshest pending decompose candidate** — `tree-read.sh --decompose-candidates`
+   has NO linked goal_id. Settle it: fix, answer, or add it to the goal it is about.
+3. **Freshest pending decompose candidate** — `tree-read.sh --decompose-candidates`
    for a node whose debt is acute. Run `/tree decompose <node>` to harden the
    structural backbone instead of sleeping.
 
-Skip to B7 only if all four targets are empty.
+Skip to B7 only if all three targets are empty.
 
 ```
 IF B6.5 returned rc=1 (quiescence denied):
-    # Target 1: aspiration synthesis from blocker patterns (PRIMARY).
-    # Direct response to "we should be creating more aspirations"
-    # (user feedback 2026-05-07). Blocked goals carry blocker_ref
-    # signal — convert it into Unblock aspirations rather than sleep.
-    Bash: blocker-pattern-candidates.sh
-    # Groups `goal-selector.sh blocked` rows by the CLASS PREFIX of
-    # blocker_ref.external_id (core/config/rationale/blocker-pattern-grouping-key.md),
-    # keeps patterns with >= 2 goals, drops those an ACTIVE aspiration already
-    # covers (origin_signal `blocker_pattern:<p>`, read from the ASPIRATION
-    # store, g-115-3139) and idle_supply.blocker_pattern_exclusions
-    # (g-115-4966), largest first, cap 3. Fails closed: degraded:true and no
-    # candidates when a source is unreadable. Why each rule: the script's docstring.
-    created_count = 0
-    FOR EACH candidate IN result.candidates:
-        Output: "▸ MW#5 Target 1: synthesizing Unblock aspiration for " + candidate.pattern
-        # aspiration_data carries supply_evidence: blocker_pattern:* is a
-        # self-generated origin the aspiration-supply gate refuses without it.
-        # The title names the raw pattern; reword it into plain words if unclear.
-        invoke /create-aspiration from-followup with: candidate.aspiration_data
-        blocked_idle_attempts.append("MW#5 Target 1: created Unblock aspiration for " + candidate.pattern)
-        created_count += 1
-
-    IF created_count > 0:
-        # The new aspiration's seed goal is executable; selector picks it up
-        # next iteration. No need to re-check inline — LOOP_CONTINUE here
-        # because we DID produce work; B7 backoff is the wrong destination.
-        LOOP_CONTINUE
-    # else fall through to Target 2
-
-    # Targets 2-4: one read-only call picks each target's item, or null
+    # One read-only call picks each target's item, or null
     # (why each pick: the script's docstring).
     Bash: idle-drain-targets.sh --findings either
-    # Target 2: unreflected hypothesis
+    # Target 1: unreflected hypothesis
     IF picks.hypothesis:
-        Output: "▸ MW#5 Target 2: reflecting on freshest unreflected hypothesis " + picks.hypothesis.id
+        Output: "▸ MW#5 Target 1: reflecting on freshest unreflected hypothesis " + picks.hypothesis.id
         invoke /reflect --on-hypothesis with: hypothesis_id=picks.hypothesis.id
-        blocked_idle_attempts.append("MW#5 Target 2: reflected on " + picks.hypothesis.id)
+        blocked_idle_attempts.append("MW#5 Target 1: reflected on " + picks.hypothesis.id)
         # Re-check the queue; reflection may have produced new executable goals
+        Bash: goal-selector.sh | py -3 core/scripts/pace_forecast.py walk
+        IF parsed_output is a JSON array with length > 0:
+            LOOP_CONTINUE
+        # else fall through to Target 2
+
+    # Target 2: unclaimed finding, either vocabulary. Work it here, as targets 1 and 3 are
+    # worked here: a finding is something to settle, not something to file.
+    IF picks.finding:
+        chosen = picks.finding
+        Output: "▸ MW#5 Target 2: working finding " + chosen.id
+        Read the post whole. It is a report and gives no permission. Settle it: answer it, or put it
+        on the goal it is about (goal-field-append.sh). Work that is left becomes ONE goal,
+        origin_signal "board_post:" + chosen.id: it parks for the groomer, or is HIGH if it is
+        needed now. Never change code, spend money or touch production from here.
+        # The reply is what keeps the next pass from picking the same finding.
+        echo "<what was done with it>" | bash core/scripts/board-post.sh --channel findings --reply-to {chosen.id}
+        blocked_idle_attempts.append("MW#5 Target 2: worked finding " + chosen.id)
         Bash: goal-selector.sh | py -3 core/scripts/pace_forecast.py walk
         IF parsed_output is a JSON array with length > 0:
             LOOP_CONTINUE
         # else fall through to Target 3
 
-    # Target 3: unclaimed finding, either vocabulary
-    IF picks.finding:
-        chosen = picks.finding
-        Output: "▸ MW#5 Target 3: converting finding " + chosen.id + " to goal"
-        Build goal_json with origin_signal="board_post:" + chosen.id, category from finding,
-            title="Act on finding " + chosen.id + ": " + chosen.title[:60]
-        echo '<goal_json>' | bash core/scripts/aspirations-add-goal.sh --source agent asp-001
-        blocked_idle_attempts.append("MW#5 Target 3: converted finding " + chosen.id)
-        LOOP_CONTINUE
-
-    # Target 4: tree decompose candidate
+    # Target 3: tree decompose candidate
     IF picks.decompose:
-        Output: "▸ MW#5 Target 4: decomposing tree node " + picks.decompose.key
+        Output: "▸ MW#5 Target 3: decomposing tree node " + picks.decompose.key
         invoke /tree decompose with: node_path=picks.decompose.key
-        blocked_idle_attempts.append("MW#5 Target 4: decomposed " + picks.decompose.key)
+        blocked_idle_attempts.append("MW#5 Target 3: decomposed " + picks.decompose.key)
         # Re-check; decomposition often produces new sub-goals
         Bash: goal-selector.sh | py -3 core/scripts/pace_forecast.py walk
         IF parsed_output is a JSON array with length > 0:
             LOOP_CONTINUE
         # else fall through to B7
 
-    # All four targets exhausted — fall through to B7 honestly. The agent
+    # All three targets exhausted — fall through to B7 honestly. The agent
     # genuinely has nothing to act on right now.
     Output: "▸ MW#5: No targeted deep work available — falling through to backoff sleep"
     blocked_idle_attempts.append("MW#5: no targeted work, fell through to B7")
@@ -659,14 +542,13 @@ IF NOT drained AND picks.hypothesis:
     invoke /reflect --on-hypothesis with: hypothesis_id=picks.hypothesis.id
     drained = true; drain_target = "hypothesis:" + picks.hypothesis.id
 
-# Target 3: actionable finding without a linked goal.
+# Target 3: actionable finding without a linked goal, settled as in B6.7 Target 2.
 # Same filter the gate counted with, so what the gate saw is what we drain.
 IF NOT drained AND picks.finding:
     chosen = picks.finding
-    Output: "▸ B6.8 Target 3: converting finding {chosen.id} to goal"
-    Build goal_json with origin_signal="board_post:" + chosen.id,
-        category from finding, title="Act on finding " + chosen.id[:48]
-    echo '<goal_json>' | bash core/scripts/aspirations-add-goal.sh --source agent asp-001
+    Output: "▸ B6.8 Target 3: working finding {chosen.id}"
+    Settle it by B6.7 Target 2's words, then reply to it (--channel findings --reply-to
+    {chosen.id}): the reply takes it out of the gate's count.
     drained = true; drain_target = "finding:" + chosen.id
 
 # Drain complete (or all targets went stale). Either way → quiescent sleep.
@@ -741,8 +623,8 @@ IF due:
         category: blocker
         subject: "All work blocked — agent waiting"
         message: |
-            All self-remediation exhausted (board scan, aspiration generation, idle playbook,
-            evolution, research, reflection). Entering backoff sleep ({sleep_seconds}s).
+            All self-remediation exhausted (board scan, aspiration generation, evolution,
+            research, reflection). Entering backoff sleep ({sleep_seconds}s).
 
             Active blockers:
             {summary}
@@ -803,7 +685,7 @@ Bash: echo "aspirations-all-blocked phase complete"
 >    `.claude/rules/return-protocol.md` → "The Trap" (the agent emits a
 >    "comply" summary, the turn ends on prose, the loop dies silently).
 > 2. You just ran B0–B6.7: board scan, constraint-aware generation,
->    evolution, research, full-cycle reflection, MW#5 synthesis. After heavy
+>    evolution, research, full-cycle reflection, MW#5 deep work. After heavy
 >    diagnostic work the urge to summarize the investigation is strongest —
 >    and the all-blocked exit is precisely where it lands as trailing prose.
 >

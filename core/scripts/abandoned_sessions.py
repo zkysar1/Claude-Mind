@@ -97,6 +97,7 @@ from typing import Callable, Dict, List, Optional
 SCRIPT_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPT_DIR))
 
+from _claude_records import records_root, seat_config_dir  # noqa: E402
 from _session_binding import _SESSIONS_DIRNAME, _agents_root  # noqa: E402
 
 PROJECT_ROOT = SCRIPT_DIR.parent.parent
@@ -164,11 +165,6 @@ class Proc:
             return raw[raw.rfind(")") + 2:].split()[19]
         except (OSError, IndexError, ValueError):
             return None
-
-
-def claude_config_dir() -> Path:
-    env = (os.environ.get("CLAUDE_CONFIG_DIR") or "").strip()
-    return Path(env).expanduser() if env else Path.home() / ".claude"
 
 
 def box_boot_epoch() -> Optional[float]:
@@ -272,8 +268,10 @@ def sid_liveness(sid: str, entries: List[dict], **kw) -> str:
 
 
 def transcript_mtime(config_dir: Path, sid: str) -> Optional[float]:
+    """Read in the ONE settings folder whose registry is judged, never in all of this machine's:
+    a session of another seat is missing from this registry while it runs (condition 3)."""
     try:
-        for p in (config_dir / "projects").glob(f"*/{sid}.jsonl"):
+        for p in records_root(config_dir).glob(f"*/{sid}.jsonl"):
             return p.stat().st_mtime
     except OSError:
         pass
@@ -417,7 +415,7 @@ def late_close_pass(project_root: Optional[Path] = None, current_sid: str = "", 
     passes none reads no Zak-Code registry at all (guard-2478: a new external read
     must not reach every existing caller's real filesystem by default)."""
     pr = project_root or PROJECT_ROOT
-    cfg = config_dir or claude_config_dir()
+    cfg = config_dir or seat_config_dir()
     proc = proc or Proc()
     now = time.time() if now is None else now
     if host is None or machine_ids is None:
@@ -589,7 +587,7 @@ def _hook(stdin_text: str) -> int:
     log_dir.mkdir(parents=True, exist_ok=True)
     kwargs: dict = {"stdin": subprocess.DEVNULL, "cwd": str(PROJECT_ROOT)}
     if os.name == "nt":
-        kwargs["creationflags"] = 0x00000008 | 0x00000200   # DETACHED | NEW_PROCESS_GROUP
+        kwargs["creationflags"] = 0x08000000 | 0x00000200   # NO_WINDOW | NEW_PROCESS_GROUP
     else:
         kwargs["start_new_session"] = True
     with open(log_dir / "abandoned-sessions.log", "ab") as log:

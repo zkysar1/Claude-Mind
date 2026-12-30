@@ -75,6 +75,14 @@ def _leak_into_target(tgt: Path) -> None:
     _git(tgt, "push", "-q", "origin", "main")
 
 
+def drift_ledger(tmp_path: Path, src: Path, tgt: Path, version: str = "1.0.0") -> dict:
+    """The operator's drift override with a ledger that names this release and both commits."""
+    ledger = tmp_path / "ledger.md"
+    ledger.write_text(f"v{version} source {_git(src, 'rev-parse', 'HEAD').stdout.strip()} "
+                      f"target {_git(tgt, 'rev-parse', 'HEAD').stdout.strip()}: nothing to carry\n", encoding="utf-8")
+    return {"PROMOTE_ALLOW_DRIFT": "1", "PROMOTE_DRIFT_LEDGER": str(ledger)}
+
+
 def _run(tmp_path, *extra_args, mutate_src=None, leak=False):
     """One full --pr promotion against the dispatch gh shim.
     Returns (result, gh-capture text, bare remote, target clone).
@@ -92,7 +100,7 @@ def _run(tmp_path, *extra_args, mutate_src=None, leak=False):
         _leak_into_target(tgt)
     shim, cap = _mk_gh_dispatch_shim(tmp_path)
     r = _run_promote_pr(src, tgt, world, *extra_args, shim_dir=shim, gh_capture=cap,
-                        extra_env={"PROMOTE_ALLOW_DRIFT": "1"} if leak else None)
+                        extra_env=drift_ledger(tmp_path, src, tgt) if leak else None)
     return r, (cap.read_text(encoding="utf-8") if cap.exists() else ""), bare, tgt
 
 

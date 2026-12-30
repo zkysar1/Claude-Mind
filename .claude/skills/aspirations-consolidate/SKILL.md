@@ -186,7 +186,7 @@ Bash: config-get.sh memory-pipeline consolidation.replay_priority_order
      # Actionable work from batch patterns
      IF batch_micro_result.actionable_discoveries is non-empty:
        FOR EACH discovery in actionable_discoveries:
-         Determine target aspiration as sq-013 step 2 (current → other active → /create-aspiration)
+         Determine target aspiration as sq-013 step 2 (current → another active one; never a new one)
          Build goal: discovery_type "micro_batch", origin_signal "investigate:micro-batch-<tag>"
          File via aspirations-add-goal.sh --source {asp.source} <target-asp-id>
          Log: echo '{"event":"micro-batch-discovery","details":"{discovery_type}: {one-line discovery} -> {target-asp-id}"}' | bash core/scripts/evolution-log-append.sh || echo "rc=$?"

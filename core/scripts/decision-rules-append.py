@@ -17,6 +17,13 @@ Contract (matches core/config/conventions/decision-rules.md):
   `▸ DECISION RULE: refused (tree-growth <rule>): {title}` per rule, the gate's
   reason and where the rules go, ends `... appended=0 skipped=<M> refused=<N>`,
   and exits 1. A bound that cannot be evaluated never blocks the append.
+
+Each call that reaches a verdict (no rule, all skipped, refused, or written; never
+--dry-run or an error exit) appends one row to agents/<agent>/decision-rule-features.jsonl:
+the proposed rules with their verdicts, the goal and node, and the node's existing rules
+as a count and 16-hex hashes, never their text (item 542, training data for a later
+model; nothing reads it yet). A failed log is one stderr line and changes no output,
+node write or exit code.
 """
 
 import argparse
@@ -40,6 +47,9 @@ from tree import resolve_node_path  # noqa: E402
 
 SECTION_HEADING = "## Decision Rules"
 OVERLAP_THRESHOLD = 0.70
+# agents/<agent>/: one row per call that reached a verdict (item 542).
+FEATURES_NAME = "decision-rule-features.jsonl"
+RULE_CHARS, SHAS_MAX = 1000, 200
 
 
 def _stamp_front_matter(node_path):
@@ -241,6 +251,88 @@ def stamp_session(body, sid, today=None):
     return fm + rest
 
 
+def _sha16(data):
+    """The first 16 hex characters of the sha256 of text or bytes (under the 41-hex withhold rule).
+    Never raises: it runs on main's path, so a lone surrogate is replaced, not an error."""
+    import hashlib
+    raw = data if isinstance(data, bytes) else str(data).encode("utf-8", "replace")
+    return hashlib.sha256(raw).hexdigest()[:16]
+
+
+def _node_key(node_path):
+    """The node as world/... or repo-relative, or None when it is under neither."""
+    from _paths import WORLD_DIR
+    p = Path(node_path).resolve()
+    for base, prefix in ((WORLD_DIR, "world/"), (PROJECT_ROOT, "")):
+        try:
+            return prefix + p.relative_to(Path(base).resolve()).as_posix()
+        except (TypeError, ValueError):
+            continue
+    return None
+
+
+def feature_row(args, rules_in, verdicts, node_path, raw_body, refused_rule):
+    """The row for one call. Rule text is checked whole and then capped, and rules_in holding a
+    key-shaped token or a 41-character hex run is withheld by name. The node's existing rules
+    are a count and hashes, never text. raw_body None means the node was not read: its fields
+    are null, never an empty list read as "no rules"."""
+    import _judgment_log as jl
+    node_read = raw_body is not None
+    existing = (extract_existing_rules(raw_body.decode("utf-8").replace("\r\n", "\n"))
+                if node_read else None)
+    row = jl.withhold({
+        "ts": datetime.datetime.now().strftime("%Y-%m-%dT%H:%M:%S"),
+        "agent": AGENT_DIR.name if AGENT_DIR else None,
+        "goal_id": args.goal, "node": args.node_path,
+        "node_resolved": _node_key(node_path) if node_path is not None else None,
+        "node_read": node_read, "node_sha": _sha16(raw_body) if node_read else None,
+        "no_rule": not rules_in,
+        "rules_sha": _sha16(json.dumps(rules_in, sort_keys=True)),
+        "rules_in": [{"if": r.get("if"), "then": r.get("then")} for r in rules_in],
+        "verdicts": list(verdicts), "refused_rule": refused_rule,
+        "existing_count": len(existing) if node_read else None,
+        "existing_shas": [_sha16(r) for r in existing[:SHAS_MAX]] if node_read else None,
+    }, ("goal_id", "rules_in"))
+    if row["rules_in"] is not None:
+        row["rules_in"] = [{k: jl.clip(v, RULE_CHARS) for k, v in r.items()} for r in row["rules_in"]]
+    return row
+
+
+def log_features(args, rules_in=(), verdicts=(), node_path=None, raw_body=None, refused_rule=None):
+    """Append the call's row. With no node_path (the no-rule path) the node is resolved and read
+    here. Never raises: why nothing was logged, or None."""
+    try:
+        import _judgment_log as jl
+        import body_manners
+        if body_manners.body_present():
+            return None  # a member's home: the rows never leave it, and the 30-day erase misses them
+        path, why = jl.store(AGENT_DIR, FEATURES_NAME)
+        if path is None:
+            return why
+        if node_path is None:
+            try:
+                node_path = resolve_node_path(args.node_path)
+                raw_body = node_path.read_bytes()
+            except Exception:  # noqa: BLE001 - logged as node_read false, never as "no rules"
+                raw_body = None
+        row = feature_row(args, list(rules_in), verdicts, node_path, raw_body, refused_rule)
+        # The node's rules are in the key: a recurring goal keeps its id, so without them a later
+        # verdict on the same node was dropped as a rerun even after the node's rules had changed.
+        return jl.append(path, [row],
+                         lambda r: (r.get("goal_id"), r.get("node_resolved") or r.get("node"), r.get("rules_sha"),
+                                    _sha16(json.dumps([r.get("existing_count"), r.get("existing_shas")]))))
+    except Exception as exc:  # noqa: BLE001 - fail-open: the log never changes what the call reports
+        return "%s: %s" % (type(exc).__name__, str(exc)[:200])
+
+
+def report_features(*args, **kwargs):
+    """log_features, with its one stderr line when nothing was logged."""
+    problem = log_features(*args, **kwargs)
+    if problem:
+        print(f"[decision-rules-append] features NOT LOGGED ({problem}); the result above stands",
+              file=sys.stderr)
+
+
 def main():
     parser = argparse.ArgumentParser(
         description="Phase 8e Decision Rules append — dedup + insert."
@@ -273,6 +365,7 @@ def main():
         print("decision_rules_count=0 appended=0 skipped=0 reason=no_rule_passed")
         print("STALENESS: no_rule_passed (Phase 8e signalled no-rule for goal {})".format(args.goal),
               file=sys.stderr)
+        report_features(args)
         return
 
     try:
@@ -308,23 +401,30 @@ def main():
 
     appended = []
     skipped = []
+    verdicts = []  # item 542: one per rules_in entry, for the features row
     for rule in rules_in:
         formatted = format_rule(rule, args.goal)
         if formatted is None:
             print(f"▸ DECISION RULE: skipped (missing if/then): {json.dumps(rule)}",
                   file=sys.stderr)
+            verdicts.append({"verdict": "malformed", "rule_sha": None})
             continue
         # Dedup against existing rules AND against rules we're about to append
         # (if the caller passed two near-duplicates in one call).
         candidates = existing_rules + appended
-        if any(rule_similar(formatted, r) for r in candidates):
+        match = next((r for r in candidates if rule_similar(formatted, r)), None)
+        if match is not None:
             print(f"▸ DECISION RULE: skipped (duplicate): {formatted}")
             skipped.append(formatted)
+            verdicts.append({"verdict": "skipped", "rule_sha": _sha16(formatted),
+                             "matched_sha": _sha16(match)})
             continue
         appended.append(formatted)
+        verdicts.append({"verdict": "appended", "rule_sha": _sha16(formatted)})
 
     if not appended:
         print(f"decision_rules_count={len(existing_rules)} appended=0 skipped={len(skipped)}")
+        report_features(args, rules_in, verdicts, node_path, raw_body)
         return
 
     new_body = insert_rules(body, appended)
@@ -350,6 +450,9 @@ def main():
               "command above, giving it the refused rules under a `## Decision Rules` heading.")
         print(f"decision_rules_count={len(existing_rules)} appended=0 "
               f"skipped={len(skipped)} refused={len(appended)}")
+        report_features(args, rules_in,
+                        [dict(v, verdict="refused") if v["verdict"] == "appended" else v for v in verdicts],
+                        node_path, raw_body, refused_rule=refused[0])
         sys.exit(1)
     for r in appended:
         print(f"▸ DECISION RULE: appended: {r}")
@@ -364,6 +467,7 @@ def main():
     _stamp_front_matter(node_path)
     print(f"decision_rules_count={len(existing_rules) + len(appended)} "
           f"appended={len(appended)} skipped={len(skipped)}")
+    report_features(args, rules_in, verdicts, node_path, raw_body)
 
 
 if __name__ == "__main__":

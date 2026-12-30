@@ -110,6 +110,35 @@ def test_override_passes_and_says_so(repo: Path):
     assert _gate(repo, {"REPO_ROOT_ENTRY_OVERRIDE": "   "}).returncode == 1
 
 
+def test_a_merge_brings_in_what_the_other_side_has_and_nothing_else(repo: Path):
+    """main gained .github/ after the branch was cut: the commit that concludes the
+    conflicted merge did not invent it. A new entry added in that commit still is one."""
+    _run(repo, "checkout", "-q", "-b", "older")
+    (repo / "README.md").write_text("branch\n", encoding="utf-8")
+    _run(repo, *_GIT_ID, "commit", "-q", "-am", "branch")
+    _run(repo, "checkout", "-q", "main")
+    (repo / ".github").mkdir()
+    (repo / ".github" / "tests.yml").write_text("on: push\n", encoding="utf-8")
+    (repo / "README.md").write_text("main\n", encoding="utf-8")
+    _run(repo, "add", "-A")
+    _run(repo, *_GIT_ID, "commit", "-q", "-m", "main")
+    _run(repo, "checkout", "-q", "older")
+    merge = subprocess.run(["git", "-C", str(repo), *_GIT_ID, "merge", "main"],
+                           capture_output=True, text=True, timeout=60)
+    assert merge.returncode == 1, "the fixture needs a merge that stops for a conflict"
+    (repo / "README.md").write_text("both\n", encoding="utf-8")
+    _run(repo, "add", "README.md")
+    proc = _gate(repo)
+    assert proc.returncode == 0, proc.stderr
+
+    (repo / "yahoo").mkdir()
+    (repo / "yahoo" / "transactions.py").write_text("x = 1\n", encoding="utf-8")
+    _run(repo, "add", "-A")
+    proc = _gate(repo)
+    assert proc.returncode == 1
+    assert "yahoo/" in proc.stderr and ".github/" not in proc.stderr
+
+
 def test_initial_commit_has_no_head_and_is_exempt(tmp_path: Path):
     work = tmp_path / "fresh"
     subprocess.run(["git", "init", "-q", "-b", "main", str(work)],

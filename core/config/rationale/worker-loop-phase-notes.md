@@ -460,7 +460,7 @@ this is WHY-narrative behind the `aspirations-claim.sh` invocation.
 # You MAY also write the experience .md for THIS goal: experience-add.sh takes
 # a worker write SCOPED to a goal this Body holds, rc=3 otherwise (g-306-418;
 # partition in digest 4.25). Tree/rb/guardrail/journal stay reducer-only. OFF
-# the claim-holding box it returns no_claim: relay, never retry.
+# the claim-holding box it returns no_claim and relays the record to the holder.
 # verbatim_anchors matters most: exact strings die with the session that saw
 # them. goal_id is REQUIRED for the same content-hash reason as 3.5.
 ```

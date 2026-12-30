@@ -19,13 +19,14 @@ CMD="${1:-}"
 [ $# -gt 0 ] && shift
 while [ $# -gt 0 ]; do
   case "$1" in
-    --dev) DEV="${2:-}"; shift 2 ;;
-    --unit-dir) UNIT_DIR="${2:-}"; shift 2 ;;
+    --dev) DEV="${2:-}"; shift $(( $# >= 2 ? 2 : 1 )) ;;
+    --unit-dir) UNIT_DIR="${2:-}"; shift $(( $# >= 2 ? 2 : 1 )) ;;
     --no-enable) ENABLE=0; shift ;;
     *) echo "null-device-guard: unknown option $1" >&2; exit 2 ;;
   esac
 done
 [ -n "$DEV" ] || { echo "null-device-guard: --dev needs a path" >&2; exit 2; }
+[ -n "$UNIT_DIR" ] || { echo "null-device-guard: --unit-dir needs a path" >&2; exit 2; }
 SELF="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/$(basename "${BASH_SOURCE[0]}")"
 MOUNTINFO="${NULL_GUARD_MOUNTINFO:-/proc/self/mountinfo}"
 

@@ -1,6 +1,7 @@
 """Tests for execute-open.py: runners are injected, no probe, push or registry read runs."""
 import importlib.util
 import json
+import os
 import subprocess
 from pathlib import Path
 
@@ -273,3 +274,15 @@ def test_skill_passes_inbound_with_phase_3_97s_arguments_and_keeps_the_fallback(
     assert "▸ INBOUND" in phase and '"by hand"' in phase
     digest = (root / "core" / "config" / "execute-protocol-digest.md").read_text(encoding="utf-8")
     assert "--inbound" not in digest   # the digest path, where 3.97 never ran, gains no sweep
+
+
+def test_child_wrappers_do_not_inherit_msys_no_pathconv(tmp_path, monkeypatch):
+    """A child wrapper that inherits it hands its /c/... script path to Windows python
+    unconverted (rb-103455). Only a real child shows it: the Runner above is a fake."""
+    (tmp_path / "show.sh").write_text('printf "%s" "${MSYS_NO_PATHCONV-unset}"\n')
+    for name in list(os.environ):  # guard-100063: the child gets an env built from nothing
+        if name != "PATH":
+            monkeypatch.delenv(name)
+    monkeypatch.setenv("MSYS_NO_PATHCONV", "1")
+    monkeypatch.setattr(eo, "SCRIPT_DIR", tmp_path)
+    assert eo._run("show.sh").stdout == "unset"

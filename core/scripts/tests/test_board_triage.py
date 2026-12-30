@@ -129,7 +129,8 @@ def _make_post(msg_id, author, ptype="status", text="", tags=None,
 class IORecorder:
     """Replaces the real IO dict for testing."""
 
-    def __init__(self, existing_goals=None, file_goal_result="auto"):
+    def __init__(self, existing_goals=None, file_goal_result="auto", goal_status="pending"):
+        self.status = goal_status  # of every goal a reply names
         self.handled = []      # (channel, msg_id)
         self.replies = []      # (channel, reply_to, text)
         self.goals_filed = []  # goal_body dicts
@@ -157,6 +158,9 @@ class IORecorder:
         self.events.append("find_goal")
         return self.existing.get(origin)
 
+    def goal_status(self, goal_id):
+        return self.status
+
     def note_goal(self, goal_id, msg_id, text):
         self.events.append("note")
         self.notes.append((goal_id, msg_id, text))
@@ -167,6 +171,7 @@ class IORecorder:
             "post_reply": self.post_reply,
             "file_goal": self.file_goal,
             "find_goal": self.find_goal,
+            "goal_status": self.goal_status,
             "note_goal": self.note_goal,
         }
 
@@ -319,6 +324,40 @@ class TestDisposeGOAL:
                              goal_body={"title": "T"},
                              reply_text="Filed as {goal}, owner assigned.")
         assert io.replies[0][2] == "Filed as g-test-1, owner assigned."
+
+    @pytest.mark.parametrize("existing,kwargs,goal,first_line", [
+        ({}, {"goal_body": {"title": "T"}}, "g-test-1", "Tracked as g-test-1."),
+        ({}, {"goal_body": {"title": "T"}, "reply_text": "Filed as {goal}."}, "g-test-1", "Filed as g-test-1."),
+        ({"board_post:msg-26": "g-7-7"}, {"goal_body": {"title": "T"}}, "g-7-7", "Tracked as g-7-7."),
+        ({}, {"covers": "g-7-7", "reply_text": "See {goal}."}, "g-7-7", "See g-7-7."),
+        ({}, {"covers": "g-7-7"}, "g-7-7", "Tracked as g-7-7.")])
+    def test_the_asker_is_told_that_the_goal_is_parked(self, existing, kwargs, goal, first_line):
+        """Only the asker knows that work waits for it: an ask a HIGH goal waited for lay
+        parked for eight hours behind a bare "Tracked as ..." (2026-12-27). So a goal just
+        filed, one a second run finds and one that covers the post all say it, with the way
+        to queue it; a queued goal adds nothing, and a bare --covers stays silent."""
+        def lines(status):
+            io = IORecorder(existing_goals=existing, goal_status=status)
+            board_triage.dispose(_make_post("msg-26", "bravo", ptype="request"),
+                                 {"disposition": "GOAL"}, io.as_dict(), **kwargs)
+            assert io.events[-1] == "handled"
+            return io.replies[0][2].split("\n") if io.replies else []
+        first, parked = lines("candidate")
+        assert first == first_line and parked.startswith("{} is parked, not queued.".format(goal))
+        assert "--goal {} --verdict promote --necessity blocker --cites".format(goal) in parked
+        assert lines("pending") == ([] if kwargs == {"covers": "g-7-7"} else [first_line])
+
+    def test_a_status_that_cannot_be_read_leaves_the_post_for_a_second_run(self):
+        """The goal is filed and the reply is not posted; the second run finds the goal."""
+        io = IORecorder()
+
+        def unread(goal_id):
+            raise board_triage.DisposeError("aspirations-query.sh failed (rc=1): ")
+        with pytest.raises(board_triage.DisposeError):
+            board_triage.dispose(_make_post("msg-27", "bravo", ptype="request"),
+                                 {"disposition": "GOAL"}, dict(io.as_dict(), goal_status=unread),
+                                 goal_body={"title": "T"})
+        assert io.events == ["find_goal", "file_goal"]
 
     def test_existing_goal_with_same_origin_is_reused_not_refiled(self):
         """A retry after a partial failure must not file a duplicate."""
@@ -738,34 +777,57 @@ class TestScan:
 
 
 # ---------------------------------------------------------------------------
-# Test: a review ask tagged only with its goal id has an owner ()
+# Test: an ask tagged only with its goal id or a topic has a reader ()
 # ---------------------------------------------------------------------------
 
-class TestScanReviewRequest:
-    """A review-request's goal-id and topic tags are not addresses: it reaches
-    every agent but its author unless a tag names another agent."""
+class TestScanTopicTags:
+    """An ask's goal-id and topic tags are not addresses: it reaches every agent
+    but its author unless a tag names another agent. A directive is the one
+    exception, because Phase 2.07 reads directives by type."""
 
     def _reach(self, posts, roster):
         return {me: [(p["id"], why) for p, why in
                      board_triage.scan(posts, me, roster=roster)]
                 for me in sorted(roster | {"echo"})}
 
+    @pytest.mark.parametrize("ptype", sorted(
+        board_triage.ACTIONABLE_TYPES - {"directive"}))
     def test_goal_and_topic_tags_reach_every_agent_but_the_author(
-            self, local_roster):
-        post = _make_post("msg-180", "alpha", ptype="review-request",
+            self, ptype, local_roster):
+        post = _make_post("msg-180", "alpha", ptype=ptype,
                           text="Independent read of use-transcript-build.py",
-                          tags=["g-391-247", "use-proof"])
+                          tags=["g-391-247", "use-proof", "pr-1512"])
         reach = self._reach([post], local_roster)
         assert reach["alpha"] == []
         for me in ("bravo", "zeta", "echo"):
             assert reach[me] == [("msg-180", "everyone-no-tag")], me
 
-    def test_a_tag_naming_another_agent_still_narrows(self, local_roster):
-        post = _make_post("msg-181", "alpha", ptype="review-request",
+    @pytest.mark.parametrize("ptype", sorted(board_triage.ACTIONABLE_TYPES))
+    def test_a_tag_naming_another_agent_still_narrows(
+            self, ptype, local_roster):
+        post = _make_post("msg-181", "alpha", ptype=ptype,
                           tags=["g-391-247", "zeta"])
         reach = self._reach([post], local_roster)
         assert reach["zeta"] == [("msg-181", "bare-agent-tag")]
         assert reach["bravo"] == [] and reach["echo"] == []
+
+    @pytest.mark.parametrize("first_line,reached", [
+        ("@zeta -- please read this head", {"zeta"}),
+        ("zeta, bravo: whoever is free reads this head", {"zeta", "bravo"}),
+        ("Read of msg-20261226-101010-zeta-12 is wanted", {"zeta", "bravo", "echo"}),
+        ("alpha: a note from my own seat, please read", {"zeta", "bravo", "echo"}),
+        ("zeta, or bravo if zeta is full: a short read", {"zeta", "bravo", "echo"}),
+        ("@zeta: one read, please; anyone else is welcome", {"zeta", "bravo", "echo"}),
+        ("Read wanted, routed to zeta; another seat may take it", {"zeta", "bravo", "echo"}),
+        ("Review request: zeta-server timeout fix", {"zeta", "bravo", "echo"}),
+    ])
+    def test_a_first_line_that_addresses_an_agent_narrows_a_tagged_ask(
+            self, first_line, reached, local_roster):
+        post = _make_post("msg-191", "alpha", ptype="review-request",
+                          text=first_line + "\nThe rest names bravo: once more.",
+                          tags=["g-391-247"])
+        reach = self._reach([post], local_roster)
+        assert {me for me, got in reach.items() if got} == reached
 
     def test_the_authors_own_name_tag_does_not_narrow(self, local_roster):
         post = _make_post("msg-182", "alpha", ptype="review-request",
@@ -792,8 +854,17 @@ class TestScanReviewRequest:
         assert [(p["id"], why) for p, why in got] == [
             ("msg-186", "everyone-no-tag")]
 
-    @pytest.mark.parametrize("ptype", ["directive", "request", "escalation"])
-    def test_other_types_keep_the_old_rule(self, ptype, local_roster):
+    def test_a_directive_with_a_topic_tag_is_left_to_its_own_lane(
+            self, local_roster):
+        """Phase 2.07 acks every directive by type, so listing it here too would
+        be a second receipt for the same post."""
+        post = _make_post("msg-187", "alpha", ptype="directive",
+                          tags=["g-391-247"])
+        assert board_triage.scan([post], "bravo", roster=local_roster) == []
+
+    @pytest.mark.parametrize("ptype", ["status", "finding", "ready", "claim"])
+    def test_a_post_that_asks_nothing_still_reaches_nobody(
+            self, ptype, local_roster):
         post = _make_post("msg-187", "alpha", ptype=ptype, tags=["g-391-247"])
         assert board_triage.scan([post], "bravo", roster=local_roster) == []
 
@@ -1626,7 +1697,7 @@ class TestPlantedBoard:
 
 class TestRealWrappers:
     @staticmethod
-    def _fake_run(monkeypatch, stdout="", returncode=0):
+    def _fake_run(monkeypatch, stdout="", returncode=0, stderr=""):
         calls = []
 
         class Done:
@@ -1635,7 +1706,7 @@ class TestRealWrappers:
         def fake(cmd, **kw):
             calls.append((cmd, kw))
             done = Done()
-            done.stdout, done.stderr, done.returncode = stdout, "", returncode
+            done.stdout, done.stderr, done.returncode = stdout, stderr, returncode
             return done
         monkeypatch.setattr("subprocess.run", fake)
         return calls
@@ -1648,6 +1719,11 @@ class TestRealWrappers:
         assert "aspirations-add-goal.sh" in cmd[1]
         assert cmd[-2:] == ["--aspiration", "asp-1"]
         assert "aspiration" not in json.loads(kw["input"])
+
+    def test_file_goal_passes_the_wrappers_warnings_on(self, monkeypatch, capsys):
+        self._fake_run(monkeypatch, stdout='{"id": "g-9-9"}', stderr="WARN: parked as a candidate\n")
+        assert board_triage._real_file_goal({"title": "T"}) == "g-9-9"
+        assert capsys.readouterr().err == "WARN: parked as a candidate\n"
 
     def test_file_goal_refusal_returns_none(self, monkeypatch):
         self._fake_run(monkeypatch, stdout='{"error": "goal_duplication_blocked"}',
@@ -1719,12 +1795,31 @@ class TestRealWrappers:
         assert not any(a.startswith("noted") for a in res["actions"])
         assert any("nothing written" in a for a in res["actions"])
 
-    def test_find_goal_matches_on_origin_signal(self, monkeypatch):
-        self._fake_run(monkeypatch, stdout=json.dumps([
-            {"id": "g-3-3", "origin_signal": "board_post:msg-9"}]))
+    def test_find_goal_matches_on_origin_signal_in_every_status(self, monkeypatch):
+        """2026-12-27: the status list it passed had no `candidate`, so a second run on a
+        post did not see the goal that was parked for it."""
+        calls = self._fake_run(monkeypatch, stdout=json.dumps([
+            {"id": "g-3-3", "origin_signal": "board_post:msg-9", "status": "candidate"}]))
         assert board_triage._real_find_goal("board_post:msg-9") == "g-3-3"
+        assert calls[0][0][2:] == ["--goal-field", "origin_signal", "board_post:msg-9", "--full"]
         self._fake_run(monkeypatch, stdout="[]")
         assert board_triage._real_find_goal("board_post:msg-9") is None
+
+    def test_goal_status_is_the_live_world_copys(self, monkeypatch):
+        rows = [{"id": "g-3-3", "source": "world", "status": "superseded"},   # the stub a move leaves
+                {"id": "g-3-3", "source": "agent", "status": "pending"},      # another goal, same id
+                {"id": "g-3-3", "source": "world", "status": "candidate"}]
+        calls = self._fake_run(monkeypatch, stdout=json.dumps(rows))
+        assert board_triage._real_goal_status("g-3-3") == "candidate"
+        assert calls[0][0][2:] == ["--goal-field", "id", "g-3-3", "--full"]
+        self._fake_run(monkeypatch, stdout=json.dumps(rows[:2]))
+        assert board_triage._real_goal_status("g-3-3") is None
+        self._fake_run(monkeypatch, returncode=1)
+        with pytest.raises(board_triage.DisposeError):
+            board_triage._real_goal_status("g-3-3")
+
+    def test_the_real_seam_has_every_callable_the_stub_has(self):
+        assert set(board_triage._real_io()) == set(IORecorder().as_dict())
 
 
 # ---------------------------------------------------------------------------

@@ -51,7 +51,8 @@ def test_sorts_caps_and_splits():
     assert r["lines"][0] == ">> Strategic scan (cadence): 4 signal(s) detected"
     assert r["lines"][1].startswith("  [HIGH]")
     goal = r["high_goals"][0]["goal"]
-    assert goal["title"] == "Investigate: HIGH b" and goal["priority"] == "HIGH"
+    # A scan's severity orders its signals; it does not make the goal needed now.
+    assert goal["title"] == "Investigate: HIGH b" and goal["priority"] == "MEDIUM"
     assert goal["origin_signal"] == "investigate:strategic-scan-b" and goal["category"] == "infra"
     assert "category" not in r["high_goals"][1]["goal"]
     assert r["scan_context"] == [sig("MEDIUM", "c")]

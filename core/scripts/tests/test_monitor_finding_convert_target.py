@@ -1,8 +1,8 @@
 """: monitor-finding-convert files a tripped probe by the LIVENESS of its target_asp.
 
-core/config/monitor-probes.yaml ships a deployment-specific probe row whose target_asp names
-one deployment's aspiration. A world that has the probe script but not that aspiration used to
-file the trip under the literal id, answer aspiration_not_found and lose the escalation.
+core/config/monitor-probes.yaml shipped a deployment-specific probe row (until g-306-916) whose
+target_asp named one deployment's aspiration. A world that has a probe's script but not the
+aspiration its row names used to file the trip under the literal id, answer aspiration_not_found and lose the escalation.
 convert_finding now keeps the probe's own target_asp while it is a LIVE aspiration in the queue
 it files into, and otherwise resolves through _escalation_target (the module every framework
 canary uses) and records which: `target_asp`, `resolved_via`, `rerouted_from`.

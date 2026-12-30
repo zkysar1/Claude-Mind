@@ -80,6 +80,12 @@ LANES
      It WRITES, and it is NOT gated by `shadow` (the docstring on run_lane_g says
      why). Gated by the MACHINE stamp alone at local_store_sweep_interval_hours
      (default 24; 0 turns it off).
+  J  this machine's timed jobs (`timed_jobs.py read --store`): what its own cron,
+     systemd and Task Scheduler run, kept in world/telemetry/timed-jobs/. It
+     judges nothing (`timed_jobs.py judge` compares every machine's reading with
+     world/conventions/timed-jobs.yaml), and in a world without that list it
+     reads nothing. NOT gated by `shadow`: it only reads. Gated by the MACHINE
+     stamp alone at timed_jobs_interval_hours (default 24; 0 turns it off).
   R  stale temp items of EVERY agent whose main session runs on ANOTHER machine
      (`temp-stale-archive.py --apply`; owner approval 2026-12-13, g-353-13724).
      The temp review runs only where an agent's main session runs, so nothing else
@@ -147,14 +153,6 @@ LANES
      this box, and this project's harness scratchpads). A count files ONE
      deduped Investigate, in shadow too. scratch_leak_window_hours (default 24;
      0 turns it off).
-  M  future-clock scan (future-clock-scan.py): the bound agent's execution diary
-     and the grooming ledger's evidence notes written in the last
-     future_clock_window_hours (default 24; 0 turns it off) are scanned for a
-     clock time typed shortly after the row's own timestamp. A flag files ONE
-     deduped Investigate PER FEED carrying that feed's rows, in shadow too, because
-     filing deletes nothing: the diary's under a key naming the box, the ledger's
-     (one store every box scans) under one key naming none (g-115-16837); the
-     record's lane_m block carries rows scanned and flagged per feed.
 
 One JSONL record per EXECUTED tick → core/logs/housekeeping-<agent>.jsonl
 (not-due ticks write nothing). Self-gating via
@@ -224,6 +222,7 @@ except Exception:                                    # satellite / test boxes
     agents_root = None
     ASP_ID, _ASP_VIA, ASP_SOURCE = "asp-115", "fallback:import-failed", "world"
 
+from _broad_checkout_grep_predicate import harness_is_zakcode  # the harness that never makes lane B's root ()
 from _dt import parse_naive_iso  # shared tolerant naive-ISO parse ()
 from _fresh_read import read_text_for_membership
 import temp_decisions  # is_receipted_dir: the one receipt predicate ()
@@ -232,12 +231,8 @@ ORIGIN_SIGNAL = "investigate:housekeeping-tick"
 SKIP_STREAK_ORIGIN_SIGNAL = "investigate:housekeeping-tick-skip-streak"
 MIND_SEED_STALE_ORIGIN_SIGNAL = "investigate:housekeeping-tick-mind-seed-stale"
 SCRATCH_LEAK_ORIGIN_SIGNAL = "investigate:housekeeping-tick-scratch-leak"
-FUTURE_CLOCK_ORIGIN_SIGNAL = "investigate:housekeeping-tick-future-clock"
-FUTURE_CLOCK_LEDGER_ORIGIN_SIGNAL = "investigate:housekeeping-tick-future-clock-ledger"
-# Four of the six keys are about ONE BOX (its purge, its ledger, its dirs, its diary), so those file under
-# a box-qualified key (_box_signal, ). The mind-seed key and the lane M ledger key are facts about
-# the fleet and stay bare: the grooming ledger is one store every box scans, so a row seen by N boxes is ONE
-# finding ().
+# Three of the four keys are about ONE BOX (its purge, its ledger, its dirs), so those file under a
+# box-qualified key (_box_signal, ). The mind-seed key is a fact about the fleet and stays bare.
 # The string-valued keys a lane uses to say it did NOT do its work, and why.
 SKIP_REASON_KEYS = ("skipped", "sessions_skipped")
 DEDUP_HOURS = 48
@@ -250,6 +245,7 @@ LANE_E_TIMEOUT = int(os.environ.get("HK_LANE_E_TIMEOUT") or 120)
 LANE_F_TIMEOUT = int(os.environ.get("HK_LANE_F_TIMEOUT") or 300)
 LANE_F_LOCK_NAME = "stale-scan.lock"
 LANE_G_TIMEOUT = int(os.environ.get("HK_LANE_G_TIMEOUT") or 600)
+LANE_J_TIMEOUT = int(os.environ.get("HK_LANE_J_TIMEOUT") or 300)
 # Lane S reads the whole citation corpus and walks every scratch root on the box; the
 # sweep itself starts no new entry after LANE_S_TIMEOUT - 300 s (its --time-budget-s).
 LANE_S_TIMEOUT = int(os.environ.get("HK_LANE_S_TIMEOUT") or 1800)
@@ -273,7 +269,7 @@ LANE_S_LOCK_NAME = "scratch-sweep.lock"
 LANE_R_LOCK_NAME = "temp-stale-archive.lock"
 # Lane X's lock, beside it: one scratch-archive retirement run of a machine at a time.
 LANE_X_LOCK_NAME = "scratch-archive-retire.lock"
-# The MACHINE-scoped last-fire stamps of lanes D, F, G, R and S (); see
+# The MACHINE-scoped last-fire stamps of lanes D, F, G, J, R and S (); see
 # _machine_state_path.
 MACHINE_STATE_NAME = "housekeeping-tick-machine-state.json"
 # Lane F's evidence: the scanner appends one record per run here, box-local.
@@ -315,6 +311,9 @@ DEFAULTS = {
     # Lane G. This machine's machine-local stores, once per window per BOX.
     # 0 disables, the same off-switch shape lanes D, E and F use.
     "local_store_sweep_interval_hours": 24,
+    # Lane J. This machine's own timed jobs, read once per window per BOX.
+    # 0 disables, the same off-switch shape lanes D-G use.
+    "timed_jobs_interval_hours": 24,
     # Lane S. This machine's session scratch, every agent on it, once per window per BOX. It moves
     # entries idle for 14 days aside, and it has THIS switch, not `shadow` (owner directive
     # 2026-12-12). 0 disables, the same off-switch shape lanes D-G and W use.
@@ -352,10 +351,6 @@ DEFAULTS = {
     # Lane L. Files written to a retired scratch home within this many hours
     # count as a leak. 0 disables.
     "scratch_leak_window_hours": 24,
-    # Lane M. Diary rows and grooming-ledger notes written within this many hours are scanned for a
-    # clock time typed shortly after the row's own timestamp. A flag files ONE deduped Investigate.
-    # 0 disables.
-    "future_clock_window_hours": 24,
 }
 
 
@@ -426,7 +421,7 @@ def _state_path() -> Path:
 
 
 def _machine_state_path(state_path: Path | None = None) -> Path:
-    """The MACHINE-scoped last-fire stamps of lanes D, F, G, R and S. Never None, never synced.
+    """The MACHINE-scoped last-fire stamps of lanes D, F, G, J, R and S. Never None, never synced.
 
     Lane D archives transcripts/<machine>/, so its effect is a property of the
     BOX. `_state_path()` cannot gate it alone: it is per AGENT when bound and
@@ -446,8 +441,8 @@ def _machine_state_path(state_path: Path | None = None) -> Path:
     docstring makes that lane per-box and redundant on purpose. Lane F keeps
     its own key here, `last_stale_scan`, as its ONLY gate: a process table
     belongs to the machine (rb-11211: the shared file lists every gate on it).
-    Lane G does the same with `last_local_store_sweep`, lane S with `last_scratch_sweep`, and
-    lane R with `last_temp_stale_archive`.
+    Lane G does the same with `last_local_store_sweep`, lane J with `last_timed_jobs`, lane S
+    with `last_scratch_sweep`, and lane R with `last_temp_stale_archive`.
     """
     pinned = state_path
     if pinned is None and os.environ.get("HK_STATE_PATH"):
@@ -732,6 +727,11 @@ def run_lane_b(shadow: bool, cfg: dict, scratch_root: Path | None = None,
                 out["unswept_roots"] = [str(c) for c in existing[1:]]
         out["root"] = str(root)
         if not root.is_dir():
+            if harness_is_zakcode(os.environ):
+                # Claude Code makes this root, Zak-Code never does, so here the lane has no work by design: no skip
+                # key, as for lane A on an unbound tick ().
+                out["verdict"] = "not-applicable-harness"
+                return out
             out["skipped"] = "no-scratch-root"
             return out
         now = now or time.time()
@@ -1565,6 +1565,64 @@ def run_lane_g(cfg: dict, state_path: Path | None = None,
     return out
 
 
+# ── Lane J: this machine's timed jobs, read for the declared list ───────────
+
+def run_lane_j(cfg: dict, state_path: Path | None = None,
+               read_cmd: list[str] | None = None,
+               now: _dt.datetime | None = None) -> dict:
+    """Keep a reading of what this machine's own cron, systemd and Task Scheduler run.
+
+    It lives here because only a machine can read its own schedules, and a goal claimed once
+    fleet-wide reads one of them. It judges nothing: `timed_jobs.py judge` compares every stored
+    reading with world/conventions/timed-jobs.yaml, so one place reports a finding, once. NOT gated
+    by `shadow`, which arms deleters: this lane only reads. ONE STAMP, the MACHINE stamp, set after
+    a stored reading, so a failed one is tried again at the next tick, and the judge names a machine
+    whose reading grows old. A world without that list has nothing to read: `no-list`."""
+    interval = float(cfg.get("timed_jobs_interval_hours") or 0)
+    if interval <= 0:
+        return {"verdict": "disabled"}
+    now = now or _dt.datetime.now()
+    msp = _machine_state_path(state_path)
+    last = load_state(msp).get("last_timed_jobs")
+    if last:
+        parsed = parse_naive_iso(str(last))
+        if parsed is not None and (now - parsed).total_seconds() < interval * 3600:
+            return {"verdict": "not-due", "scope": "machine", "last": last,
+                    "interval_hours": interval}
+    if read_cmd is None and os.environ.get("PYTEST_CURRENT_TEST"):
+        # Same chokepoint as lanes D-G (): a test that did not ASK for this lane must
+        # never store a reading of the box it runs on.
+        return {"verdict": "skipped-under-pytest"}
+    if read_cmd is None:
+        read_cmd = [sys.executable, str(SCRIPT_DIR / "timed_jobs.py"), "read", "--store"]
+    try:
+        proc = subprocess.run(read_cmd, capture_output=True, text=True,
+                              timeout=LANE_J_TIMEOUT, cwd=str(PROJECT_ROOT))
+    except subprocess.TimeoutExpired:
+        return _lane_g_unmeasured("timeout", timeout_s=LANE_J_TIMEOUT)
+    except Exception as exc:
+        return _lane_g_unmeasured("spawn-error", error=str(exc)[:200])
+    try:
+        got = json.loads((proc.stdout or "").strip().splitlines()[-1])
+        said = got["verdict"]
+    except (ValueError, IndexError, KeyError, TypeError):
+        return _lane_g_unmeasured("unparseable", rc=proc.returncode,
+                                  stderr=(proc.stderr or "").strip()[-400:])
+    if said == "NO_LIST":
+        return {"verdict": "no-list"}
+    if said != "ok" or proc.returncode != 0:
+        return _lane_g_unmeasured("not-stored", rc=proc.returncode, reason=got.get("reason"))
+    out = {k: got.get(k) for k in ("verdict", "machine", "jobs", "failed", "parts")}
+    # Same re-read idiom as lanes D, F and G: save_state swallows a failed write.
+    stamp = now.strftime("%Y-%m-%dT%H:%M:%S")
+    fresh = load_state(msp)
+    fresh["last_timed_jobs"] = stamp
+    save_state(msp, fresh)
+    if load_state(msp).get("last_timed_jobs") != stamp:
+        out["machine_stamp"] = "unwritten"
+    return out
+
+
 # ── Lane S: session scratch sweep (one temp home, 2026-11-09) ───────────────
 
 def _take_lane_s_lock(lock: Path, ttl_s: float) -> dict | None:
@@ -2228,89 +2286,6 @@ def run_lane_l(cfg: dict, scratchpad_root: str | None, agents_root_fn=None,
     return out
 
 
-# ── Lane M: future-clock scan of the bound agent's execution diary (report-only) ──
-
-def _diary_rows_via_wrapper() -> list:
-    """The bound agent's diary through its own wrapper, never the raw file ()."""
-    from _runtime_bash import bash_cmd                      # guard-580
-    cp = subprocess.run(bash_cmd(str(SCRIPT_DIR / "execution-diary.sh"), "read",
-                                 "--limit", "200000", "--json"),
-                        capture_output=True, text=True, timeout=120)
-    if cp.returncode != 0:
-        raise RuntimeError("execution-diary.sh read rc=%d: %s" % (cp.returncode, cp.stderr[-120:]))
-    data = json.loads(cp.stdout)
-    return [r for r in data if isinstance(r, dict)]
-
-
-def _ledger_rows_via_wrapper(since: str) -> list:
-    """The grooming ledger's evidence notes since `since`, through its own wrapper, never the raw file
-    (g-115-15432). Only `evidence.note` is typed when the row is written: outcome_note and progress_note
-    are copied from goal records written earlier, so a clock time in them says nothing about the row's
-    timestamp. A page the wrapper cut short is an error, not a clean window."""
-    from _runtime_bash import bash_cmd                      # guard-580
-    cp = subprocess.run(bash_cmd(str(SCRIPT_DIR / "groom-ledger.sh"), "--since", since, "--limit", "200000"),
-                        capture_output=True, text=True, timeout=120)
-    if cp.returncode != 0:
-        raise RuntimeError("groom-ledger.sh rc=%d: %s" % (cp.returncode, cp.stderr[-120:]))
-    data = json.loads(cp.stdout)
-    if data.get("truncated") is not False:
-        raise RuntimeError("groom-ledger.sh page cut short: %d of %s row(s)"
-                           % (len(data.get("rows") or []), data.get("matched")))
-    return [{"timestamp": r.get("ts"), "content": r["evidence"]["note"], "goal_id": r.get("goal_id")}
-            for r in data["rows"] if isinstance(r.get("evidence"), dict) and r["evidence"].get("note")]
-
-
-def run_lane_m(cfg: dict, rows_fn=None, now=None, ledger_rows_fn=None) -> dict:
-    """Scan the last `future_clock_window_hours` of the bound agent's execution diary and of the grooming
-    ledger's evidence notes for a clock time typed shortly after its own row's timestamp
-    (future-clock-scan.py, g-115-14214). Gives that detective a cadence call site (g-115-15432).
-
-    Not gated by `shadow`: the lane deletes nothing, and do_run files one deduped Investigate on a flag.
-    A flag is a hypothesis (guard-2028): the weeks measured so far flagged only false positives (last
-    night's time cited after midnight, an event on an earlier day cited without its date), so the record
-    carries rows scanned and flagged per feed plus a sample for a reader to classify. A feed that fails
-    names itself in `error` and never reads as clean. Never raises."""
-    window = float(cfg.get("future_clock_window_hours") or 0)
-    if window <= 0:
-        return {"verdict": "disabled"}
-    now = now or _dt.datetime.now(_dt.timezone.utc).replace(tzinfo=None)
-    since = (now - _dt.timedelta(hours=window)).strftime("%Y-%m-%dT%H:%M:%S")
-    injected = {"diary": rows_fn, "groom_ledger": ledger_rows_fn}
-    live = {"diary": _diary_rows_via_wrapper, "groom_ledger": lambda: _ledger_rows_via_wrapper(since)}
-    under_pytest = bool(os.environ.get("PYTEST_CURRENT_TEST"))
-    feeds = [(name, injected[name] or live[name]) for name in live if injected[name] or not under_pytest]
-    if not feeds:
-        return {"verdict": "skipped-under-pytest"}      # same chokepoint as lanes D-G and L
-    out: dict = {"verdict": "clean", "rows_scanned": 0, "rows_flagged": 0, "sample": [], "feeds": {}}
-    try:
-        import importlib.util as _ilu
-        spec = _ilu.spec_from_file_location("future_clock_scan", SCRIPT_DIR / "future-clock-scan.py")
-        fcs = _ilu.module_from_spec(spec)
-        spec.loader.exec_module(fcs)
-    except Exception as exc:
-        return {"verdict": "error", "skipped": "error", "error": ("scan: " + str(exc))[:200]}
-    errors = []
-    for name, rows_of in feeds:
-        try:
-            total, flagged, hits = fcs.scan_rows(rows_of(), window / 24.0, "timestamp", "content", now=now)
-        except Exception as exc:                        # one feed down must not hide the other
-            out["feeds"][name] = {"error": str(exc)[:200]}
-            errors.append("%s: %s" % (name, str(exc)[:120]))
-            continue
-        out["feeds"][name] = {"rows_scanned": total, "rows_flagged": flagged}
-        out["rows_scanned"] += total
-        out["rows_flagged"] += flagged
-        out["sample"] += [dict(h, feed=name) for h in hits[:3]]
-    if out["rows_flagged"]:
-        out["verdict"] = "flagged"
-    if errors:
-        out["skipped"] = "error"                        # skip_streaks reads `skipped`
-        out["error"] = "; ".join(errors)[:200]
-        if not out["rows_flagged"]:
-            out["verdict"] = "error"
-    return out
-
-
 # ── record + Investigate ────────────────────────────────────────────────────
 
 def _log_path() -> Path:
@@ -2373,10 +2348,8 @@ def _recent_investigate_exists(origin_signal: str) -> bool:
 
     Under a box-qualified key (_box_signal) a `candidate` goal is open too: the
     filers' own goals wait in that tier, so each box re-filed an identical twin
-    every 48 h (g-115-16567). The lane M ledger key is bare and counts a candidate as
-    open for the same reason (g-115-16837); every other bare key keeps the three statuses."""
-    open_statuses = OPEN_STATUSES + (
-        ("candidate",) if "@" in origin_signal or origin_signal == FUTURE_CLOCK_LEDGER_ORIGIN_SIGNAL else ())
+    every 48 h (g-115-16567). A bare key keeps the three statuses."""
+    open_statuses = OPEN_STATUSES + (("candidate",) if "@" in origin_signal else ())
     cutoff = _dt.datetime.now() - _dt.timedelta(hours=DEDUP_HOURS)
     if WORLD_DIR is None and AGENT_DIR is None:
         return True
@@ -2486,12 +2459,14 @@ def file_scratch_leak_investigate(reason: str, detail: str) -> dict:
     if _recent_investigate_exists(signal):
         return {"filed": False, "suppressed": "recent-or-open-duplicate"}
     filer = _filer_id()
+    # No count in the title: the filing door refuses a title that an open goal carries, and
+    # another box's count of the same leak would pass as a new one (guard-2567).
     return _add_goal({
-        "title": f"Investigate: session scratch written outside its one home "
-                 f"({reason}) — a write path the hooks did not stop",
+        "title": "Investigate: session scratch written outside its one home — "
+                 "a write path the hooks did not stop",
         "description": (
             f"housekeeping-tick.py lane L ({filer}) found files written recently "
-            f"where session scratch must no longer land. Detail: {detail}\n\n"
+            f"where session scratch must no longer land: {reason}. Detail: {detail}\n\n"
             f"Since 2026-11-09 session scratch has one home, "
             f"agents/<agent>/temp/scratch/<SID>/ (temp-store.md), and the hooks "
             f"deny Write/Edit and Bash writes to sessions/<SID>/scratch/, "
@@ -2515,77 +2490,6 @@ def file_scratch_leak_investigate(reason: str, detail: str) -> dict:
     })
 
 
-def _file_future_clock(signal: str, rows_in: str, reader_note: str, reason: str, detail: str) -> dict:
-    """ONE deduped Investigate for a lane M flag under `signal`. It files in shadow too: filing deletes
-    nothing, and the goal is what puts the rows in front of a Body (g-115-15432). `rows_in` names the feed
-    in the title; `reader_note` says who can read those rows."""
-    if _recent_investigate_exists(signal):
-        return {"filed": False, "suppressed": "recent-or-open-duplicate"}
-    filer = _filer_id()
-    return _add_goal({
-        "title": f"Investigate: a clock time typed shortly after its own row's timestamp in {rows_in} ({reason}) — "
-                 f"typed from estimate, or a false positive to classify",
-        "description": (
-            f"housekeeping-tick.py lane M ({filer}) found rows whose text carries a clock time shortly "
-            f"after the row's own timestamp (future-clock-scan.py: more than SLACK_S and at most "
-            f"MAX_AHEAD_S ahead, no deadline or schedule word before it). The rows, as the lane saw "
-            f"them:\n{detail}\n\n"
-            f"A flag is a hypothesis, not a finding (guard-2028). Triage: (1) for each row, compare the "
-            f"clock time with the moment the row was written, which is its timestamp: a time typed from "
-            f"estimate instead of `date -u` is a true positive; a time cited from an earlier day without "
-            f"its date, a stated schedule or a copied log time is a false positive; (2) a true positive: "
-            f"name the authoring path that typed it and put the corrected time where a reader of that row "
-            f"will see it; (3) all false positives: close with each class named, and change DEADLINE_WORDS, "
-            f"SCHEDULE_WORDS or MAX_AHEAD_S in future-clock-scan.py only against a replay over a week or "
-            f"more of rows, never on the row in hand. "
-            f"{reader_note} Closing this goal releases the dedup for the next window."
-        ),
-        "priority": "MEDIUM",
-        "participants": ["agent"],
-        "category": "framework",
-        "origin_signal": signal,
-        "work_class": "framework",
-        "intended_agent": "either",
-        "tags": ["housekeeping-tick", "future-clock", "typed-from-estimate"],
-    })
-
-
-def file_future_clock_investigate(reason: str, detail: str) -> dict:
-    """Lane M, DIARY feed: the rows are this box's own, so the key names the box ()."""
-    return _file_future_clock(
-        _box_signal(FUTURE_CLOCK_ORIGIN_SIGNAL), "an execution diary",
-        "The scan reads the filing box's diary, so the rows are quoted above: a Body on another box "
-        "cannot read that diary.", reason, detail)
-
-
-def file_future_clock_ledger_investigate(reason: str, detail: str) -> dict:
-    """Lane M, GROOMING-LEDGER feed: one store every box scans, so a row seen by N boxes files ONE goal
-    under a key that names no box (g-115-16837)."""
-    return _file_future_clock(
-        FUTURE_CLOCK_LEDGER_ORIGIN_SIGNAL, "the shared grooming ledger",
-        "The scan reads the shared grooming ledger, which every box scans, so one flagged row reaches "
-        "every box and files under this one key: this goal covers the fleet, and the rows are quoted above.",
-        reason, detail)
-
-
-def _fold_detector_repeat(refusal_text: str):
-    """The duplication gate refused this filing because an open goal already carries every subject it names
-    (its detector_repeat check, g-353-13709): the finding HAS an owner, so append the occurrence note to
-    that goal and report the filing as suppressed, not failed (guard-4986). None for any other refusal."""
-    try:
-        from gates import detector_repeat as _dr
-        rep = _dr.extract_repeat(refusal_text)
-        if rep is None:
-            return None
-        ok, detail = _dr.fold(rep)
-    except Exception:  # noqa: BLE001 - a fold problem must leave the original failure shape intact
-        return None
-    out = {"filed": False, "suppressed": "detector-repeat", "survivor": rep["survivor"], "folded": ok}
-    if not ok:
-        out["fold_error"] = detail[:200]
-    return out
-
-
 def _add_goal(payload: dict) -> dict:
     try:
         from _runtime_bash import bash_cmd               # guard-580
@@ -2604,9 +2508,6 @@ def _add_goal(payload: dict) -> dict:
     except Exception as exc:
         return {"filed": False, "error": str(exc)[:200]}
     if result.returncode != 0:
-        folded = _fold_detector_repeat((result.stderr or "") + "\n" + (result.stdout or ""))
-        if folded is not None:
-            return folded
         return {"filed": False, "rc": result.returncode,
                 "stderr": (result.stderr or "").strip()[:300]}
     return {"filed": True}
@@ -2725,6 +2626,7 @@ def do_run(cfg: dict, source: str, investigate_fn=None,
     lane_e = run_lane_e(cfg)
     lane_f = run_lane_f(cfg)
     lane_g = run_lane_g(cfg)
+    lane_j = run_lane_j(cfg)
     lane_s = run_lane_s(cfg, sweep_cmd=sweep_cmd)       # the whole machine: bound agent or not
     lane_o = run_lane_o(cfg)                            # every agent on this machine: bound or not
     lane_r = run_lane_r(cfg, archive_cmd=temp_archive_cmd)   # the whole machine too
@@ -2736,14 +2638,6 @@ def do_run(cfg: dict, source: str, investigate_fn=None,
     else:
         lane_w = run_lane_w(cfg, agent)
     lane_l = run_lane_l(cfg, lane_b.get("root"))
-    if not agent:
-        # Lane M reads the BOUND agent's execution diary through execution-diary.sh, which exits 1
-        # with no MIND_AGENT: an unbound tick skipped it 20 of 20 ticks as skipped=error
-        # (). Not a skip key on purpose, same as lanes A and W.
-        lane_m = {"verdict": "not-applicable-unbound",
-                  "note": "no bound agent, so no execution diary to scan"}
-    else:
-        lane_m = run_lane_m(cfg)
     verdict = lane_a.get("verdict") or "ok"
     record = {
         "ts": _dt.datetime.now().strftime("%Y-%m-%dT%H:%M:%S"),
@@ -2759,13 +2653,13 @@ def do_run(cfg: dict, source: str, investigate_fn=None,
         "lane_e": lane_e,
         "lane_f": lane_f,
         "lane_g": lane_g,
+        "lane_j": lane_j,
         "lane_s": lane_s,
         "lane_o": lane_o,
         "lane_r": lane_r,
         "lane_x": lane_x,
         "lane_w": lane_w,
         "lane_l": lane_l,
-        "lane_m": lane_m,
         "duration_s": round(time.time() - started, 2),
     }
     if lane_d.get("verdict") in ("spawn-error", "timeout", "unparseable"):
@@ -2837,6 +2731,12 @@ def do_run(cfg: dict, source: str, investigate_fn=None,
                                       "skipped-under-pytest"):
         print(f"[housekeeping-tick] WARN — lane G verdict={lane_g.get('verdict')}; "
               f"this machine's stores NOT all bounded this run", file=sys.stderr)
+    # Lane J, on its own channel too. Any verdict outside this tuple left this machine's
+    # timed jobs unread; its `skipped` key is what skip_streaks reads.
+    if lane_j.get("verdict") not in ("ok", "no-list", "not-due", "disabled",
+                                     "skipped-under-pytest"):
+        print(f"[housekeeping-tick] WARN — lane J verdict={lane_j.get('verdict')}; "
+              f"this machine's timed jobs NOT read this run", file=sys.stderr)
     # Lane S, on its own channel too. `partial` is normal (an entry in use stays
     # for the next tick); `refused` is carried by its `skipped` key into the
     # skip-streak detector below; `running` is another sweep of this box still at
@@ -2881,31 +2781,6 @@ def do_run(cfg: dict, source: str, investigate_fn=None,
     elif lane_l.get("verdict") == "error":
         print(f"[housekeeping-tick] WARN — lane L error={lane_l.get('error')}; "
               f"scratch leaks UNMEASURED this run", file=sys.stderr)
-    # Lane M files in shadow too: filing deletes nothing. The Investigate is the surface a Body reads
-    # and it quotes the rows: the record's lane_m block sits in a per-box log and this run's stderr
-    # is discarded when --tick spawns it.
-    if lane_m.get("verdict") == "flagged":
-        reason = f"{lane_m['rows_flagged']} of {lane_m['rows_scanned']} row(s)"
-        print(f"[housekeeping-tick] lane M: {reason} carry a clock time shortly after their own "
-              f"timestamp; the Investigate carries the sample to classify (guard-2028)", file=sys.stderr)
-        # One Investigate per feed, each under its own key (): the diary is this box's, the
-        # grooming ledger is one store every box scans, so a ledger row seen by N boxes is ONE finding.
-        # `investigate_lane_m` keeps the first filing; a second feed's result lands beside it.
-        for feed, filer in (("diary", file_future_clock_investigate),
-                            ("groom_ledger", file_future_clock_ledger_investigate)):
-            rows = [s for s in lane_m["sample"] if s["feed"] == feed]
-            if not rows:
-                continue
-            counts = lane_m["feeds"][feed]
-            detail = "\n".join(
-                f"- {s['feed']} row {s['ts']}" + (f" ({s['goal_id']})" if s.get("goal_id") else "")
-                + f": {', '.join(s['tokens'])} in \"...{s['context']}...\"" for s in rows)
-            fi = investigate_fn if investigate_fn is not None else filer
-            key = "investigate_lane_m" if "investigate_lane_m" not in record else f"investigate_lane_m_{feed}"
-            record[key] = fi(f"{counts['rows_flagged']} of {counts['rows_scanned']} row(s)", detail)
-    if lane_m.get("error"):
-        print(f"[housekeeping-tick] WARN — lane M error={lane_m['error']}; "
-              f"future clock times UNMEASURED for a feed this run", file=sys.stderr)
     # Skip streaks (). Files in SHADOW mode too, unlike lanes A and E:
     # shadow gates DELETERS and filing deletes nothing, and a lane that skips
     # every shadow tick leaves the soak with no evidence to arm from. The WARN
@@ -2946,7 +2821,7 @@ def do_tick(args, cfg: dict) -> int:
         "stdin": subprocess.DEVNULL, "cwd": str(PROJECT_ROOT),
     }
     if os.name == "nt":
-        kwargs["creationflags"] = 0x00000008 | 0x00000200   # DETACHED | NEW_PROCESS_GROUP
+        kwargs["creationflags"] = 0x08000000 | 0x00000200   # NO_WINDOW | NEW_PROCESS_GROUP
     else:
         kwargs["start_new_session"] = True
     subprocess.Popen(

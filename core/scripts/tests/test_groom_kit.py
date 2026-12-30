@@ -258,10 +258,14 @@ def test_each_prompt_passes_the_real_spawn_gate_unedited_and_says_no_kill(tmp_pa
 def test_brief_carries_the_note_check_the_classes_the_tree_ban_the_bound(tmp_path):
     manifest_path, fb, out, ids = prepped(tmp_path, n=3)
     brief = Path(json.loads(manifest_path.read_text())["paths"]["brief"]).read_text(encoding="utf-8")
-    assert "the word none" in brief and "shelve, not a close" in brief
+    assert "the word none. A record with a none is a shelve, not a close" in " ".join(brief.split())
+    assert "every deferred_outcomes entry with no disposition" in brief
     for name, meaning in gk.NECESSITY_CLASSES.items():
         assert "- %s: %s" % (name, meaning) in brief
-    assert "Price of supply" in brief
+    # the question every class answers, asked before the classes are listed
+    asked = brief.index("IF NOBODY DOES THIS IN THE NEXT TWO WEEKS")
+    assert asked < brief.index("- owner: ")
+    assert "supply fills a gap, never a wish" in brief and "needed_by" in brief
     assert "audit-reports" in brief and "grep -c" in brief
     assert "600 tool calls or 45 minutes" in brief
 
@@ -308,7 +312,8 @@ def test_prep_carries_a_rows_holds_into_its_slice_entry_and_the_lane_into_the_he
     bite = make_bite(2)
     holds = {"waited_on_by": ["g-900-77"], "closing_tail": {"aspiration_ratio": 0.9, "open_goals": 3}}
     lane = {"room": 20, "waits_on": {"qualified": 1, "leading": 1}, "closing_tail": {"enabled": False, "why": "x"}}
-    bite["bite"][0]["holds"], bite["holding_lane"] = holds, lane
+    owes = ["g-900-80: the live run was read"]  # an outcome another goal handed to this one
+    bite["bite"][0]["holds"], bite["bite"][0]["owes"], bite["holding_lane"] = holds, owes, lane
     (tmp_path / "bite.json").write_text(json.dumps(bite))
     ids = [r["goal_id"] for r in bite["bite"]]
     fb = FakeBackend([ledger_row(ids[0], "keep", "an earlier note naming 4 files")],
@@ -318,6 +323,7 @@ def test_prep_carries_a_rows_holds_into_its_slice_entry_and_the_lane_into_the_he
     manifest = json.loads((out / "manifest.json").read_text())
     entries = {e["id"]: e for s in manifest["slices"] for e in json.loads(Path(s["file"]).read_text())["entries"]}
     assert entries[ids[0]]["holds"] == holds and entries[ids[1]]["holds"] is None
+    assert entries[ids[0]]["owes"] == owes and entries[ids[1]]["owes"] is None
     assert manifest["header"]["holding_lane"] == lane
     assert "waited_on_by names the open" in Path(manifest["paths"]["brief"]).read_text()
 
@@ -411,12 +417,14 @@ def test_prep_takes_one_bite_source_and_says_when_the_budget_is_unread(tmp_path,
 
 def test_show_prints_the_three_note_fields_whole(capsys):
     record = {"id": "g-1", "title": "T", "status": "candidate", "priority": "HIGH", "deferred_until": "2026-12-01T00:00:00",
-              "outcome_note": "x" * 3000, "outcome_notes": [{"a": 1}], "progress_note": "tail-marker"}
+              "outcome_note": "x" * 3000, "outcome_notes": [{"a": 1}], "progress_note": "tail-marker",
+              "deferred_outcomes": [{"from_goal": "g-9", "text": "handed on"}]}
     fb = FakeBackend(records={"g-1": record})
     assert gk.cmd_show(parse(["show", "g-1", "g-2"]), fb) == gk.RC_ERROR     # g-2 has no record: named, not skipped
     out = capsys.readouterr().out
     assert "x" * 3000 in out and "--- outcome_note (3000 chars) ---" in out and "tail-marker" in out
     assert '"a": 1' in out and "deferred_until 2026-12-01" in out and "=== g-2: UNREAD" in out
+    assert "--- deferred_outcomes" in out and "handed on" in out
 
 
 # --- lint -----------------------------------------------------------------------------------------------

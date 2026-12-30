@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import importlib.util
 import json
 import os
 import subprocess
@@ -539,17 +540,30 @@ def _owner_wait_start(goal: Dict[str, Any], now: datetime) -> Optional[datetime]
     return _rl.when(goal.get("created_at"))
 
 
+def _box_repos() -> Dict[str, Path]:
+    """This box's own product checkouts by folder name, found as product-repo-freshness.py finds them."""
+    try:
+        spec = importlib.util.spec_from_file_location("product_repo_freshness", SCRIPTS / "product-repo-freshness.py")
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return {p.name: p for p in mod.enumerate_repos()}
+    except Exception as exc:  # an unreadable list only leaves commits counted
+        sys.stderr.write("risk-lines: could not list this box's checkouts (%s)\n" % exc)
+        return {}
+
+
 def _already_landed(world_dir: Path, commits: Dict[str, str]) -> set:
     """The shas of commits ({sha: the repo path the closing box recorded}) already on the branch they must reach,
     read by the close gate's own three tests: an ancestor, the same content, or listed by a squash. A box whose
-    checkouts sit elsewhere finds the repo among its delivery repos by name. Anything this box cannot read stays
-    out, so the commit still counts: a missing or stale clone can only raise the reading (g-378-20109)."""
+    checkouts sit elsewhere finds the repo by name among its delivery repos, then among its own checkouts: the
+    world's delivery list names one box layout. Anything this box cannot read stays out, so the commit still
+    counts: a missing or stale clone can only raise the reading (g-378-20109)."""
     try:
         from gates import uncommitted_work as gate
     except ImportError as exc:
         sys.stderr.write("risk-lines: could not import gates.uncommitted_work (%s): no commit reads as landed\n" % exc)
         return set()
-    by_name = {p.name: p for p in gate._delivery_repo_roots(world_dir)}
+    by_name = {**_box_repos(), **{p.name: p for p in gate._delivery_repo_roots(world_dir)}}
     here: Dict[Path, List[str]] = {}
     for sha, repo in commits.items():
         path = Path(repo) if repo and (Path(repo) / ".git").exists() else by_name.get(

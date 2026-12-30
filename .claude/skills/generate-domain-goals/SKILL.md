@@ -271,8 +271,8 @@ lens obey the same Candidate Contract (below).
   test-environment ladder, if it has one: `world/conventions/test-environments.md`).
   `ROUTING:` intended agent + one-line rationale, respecting the brief's
   routing pins.
-- **priority**: HIGH only when the work gates a ship date, revenue, or a
-  catastrophic metric; else MEDIUM.
+- **priority**: HIGH only when it is needed now, by the one definition in
+  `core/config/cognitive-primitives-digest.md`; else MEDIUM, and it waits as an idea.
 - **lane**: an aspiration ID from the brief, or `new-lane` ONLY when nothing
   fits (see Phase 5.4).
 

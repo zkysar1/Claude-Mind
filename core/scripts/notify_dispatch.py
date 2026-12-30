@@ -55,6 +55,14 @@ Exit codes: 0 sent | 2 usage/build error | 3 suppressed by routing (re-routed)
 | 4 duplicate | 5 no transport configured | 6 transport failed
 | 7 refused by the data-class gate | 8 refused by the recipient gate
 | 9 refused by the approval gate.
+
+--record-sent (notify-user Step 2): on rc 0, also run notify-sent-record.sh with
+the same --category, --subject and --message / --message-file, so the per-agent
+working-memory rows land without a second call that retypes the message. One
+stderr line says what happened: `record: written <its JSON>`, `record: NOT
+WRITTEN (...)`, `record: UNKNOWN (timed out ...)` (rows may be partly written),
+or `record: not run (...)` under --dry-run / --payload-stdin. The record never
+changes the exit code: rc 0 still means sent.
 """
 from __future__ import annotations
 
@@ -542,6 +550,36 @@ def dispatch(*, agent: str, category: str, subject: str = "", message: str | Non
     return RC_SENT
 
 
+# notify-sent-record.py makes up to 2 + N wm calls of 60 s each; this cap sits above the
+# usual case, and a timeout is reported as UNKNOWN, never as NOT WRITTEN, because the
+# notification_log row may already be in (a by-hand re-run would then double it).
+RECORD_TIMEOUT = 300
+RECORD_FALLBACK = "run notify-sent-record.sh with the same arguments alone"
+
+
+def record_sent(category: str, subject: str, message: str | None, message_file: str | None,
+                run=None) -> str:
+    """Run notify-sent-record.sh for a send that returned rc 0; returns the `record:` line.
+
+    Never raises and never touches the send's exit code (notify-user Step 2)."""
+    run = run or subprocess.run
+    args = ["--category", category, "--subject", subject]
+    args += ["--message-file", message_file] if message_file else ["--message", message or ""]
+    try:
+        p = run(_bash_argv(str(HERE / "notify-sent-record.sh"), *args),
+                capture_output=True, text=True, timeout=RECORD_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        return (f"record: UNKNOWN (timed out after {RECORD_TIMEOUT}s; the rows may be partly written) "
+                f"-- check wm-read.sh notification_log, then {RECORD_FALLBACK} if the row is missing")
+    except Exception as exc:  # noqa: BLE001
+        return f"record: NOT WRITTEN (could not start: {type(exc).__name__}: {exc}) -- {RECORD_FALLBACK}"
+    out = " ".join((p.stdout or "").split())
+    if p.returncode != 0:
+        why = out or " ".join((p.stderr or "").split())[-300:] or "no output"
+        return f"record: NOT WRITTEN (rc {p.returncode}: {why}) -- {RECORD_FALLBACK}"
+    return f"record: written {out or '(no output)'}"
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--agent", default=os.environ.get("MIND_AGENT", ""))
@@ -570,6 +608,9 @@ def main(argv=None) -> int:
                     help="this message is for the owner and cannot wait for a fleet agent; on a "
                          "single-agent deployment a routing-gate SUPPRESS is sent instead of "
                          "re-routed to a findings board nobody else reads (no effect elsewhere)")
+    ap.add_argument("--record-sent", action="store_true",
+                    help="on rc 0, also write the per-agent WM rows (notify-sent-record.sh, same "
+                         "arguments); reported on stderr as 'record: ...', never changes the exit code")
     ap.add_argument("--no-mirror-peers", action="store_true")
     ap.add_argument("--world", default="", help="override world dir (tests)")
     ap.add_argument("--dry-run", action="store_true")
@@ -589,13 +630,25 @@ def main(argv=None) -> int:
         _log("need --category, --subject and --message/--message-file (or --payload-stdin)")
         return RC_USAGE
 
-    return dispatch(agent=args.agent, category=args.category, subject=args.subject, message=args.message,
-                    message_file=args.message_file, payload=payload, goal_id=args.goal_id,
-                    allow_duplicate=args.allow_duplicate, builder_args=args.builder_arg,
-                    world=Path(args.world) if args.world else None,
-                    mirror_peers=not args.no_mirror_peers, dry_run=args.dry_run,
-                    in_reply_to=args.in_reply_to, override_data_class=args.override_data_class,
-                    principal_bound=args.principal_bound)
+    rc = dispatch(agent=args.agent, category=args.category, subject=args.subject, message=args.message,
+                  message_file=args.message_file, payload=payload, goal_id=args.goal_id,
+                  allow_duplicate=args.allow_duplicate, builder_args=args.builder_arg,
+                  world=Path(args.world) if args.world else None,
+                  mirror_peers=not args.no_mirror_peers, dry_run=args.dry_run,
+                  in_reply_to=args.in_reply_to, override_data_class=args.override_data_class,
+                  principal_bound=args.principal_bound)
+    if args.record_sent and rc == RC_SENT:
+        if args.dry_run:
+            _log("record: not run (--dry-run sends nothing)")
+        elif args.payload_stdin:
+            _log("record: not run (--payload-stdin carries no --message)")
+        else:
+            # Said before the record, which may take minutes: a cut-off call must still
+            # show that the mail went, so it is never sent twice (review of PR 797).
+            _log(f"sent (rc 0); recording, up to {RECORD_TIMEOUT}s -- if this call is cut off now, "
+                 "do not send again")
+            _log(record_sent(args.category, args.subject, args.message, args.message_file))
+    return rc
 
 
 if __name__ == "__main__":

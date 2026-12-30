@@ -268,9 +268,9 @@ def _spawn_detached(args, env=None, low_priority=False):
         if env is not None:
             kwargs["env"] = env
         if os.name == "nt":
-            # DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP: survives the
+            # CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP: survives the
             # parent bash exiting (nohup/disown are flaky on Git Bash).
-            kwargs["creationflags"] = 0x00000008 | 0x00000200
+            kwargs["creationflags"] = 0x08000000 | 0x00000200
         else:
             kwargs["start_new_session"] = True
             if low_priority and hasattr(os, "nice"):

@@ -10,7 +10,7 @@ because asserting the `_gate_log.log(...)` call exists in the source would prove
 wiring and not execution (guard-1451).
 
 Pattern: importlib + sys.path (the script name has hyphens, so it cannot be a
-plain `import`), per test_defer_drift_check.py.
+plain `import`), per test_reason_less_blocked_check.py.
 """
 
 from __future__ import annotations

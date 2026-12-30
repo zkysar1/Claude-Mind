@@ -18,7 +18,7 @@
 # What's required vs warned:
 #   REQUIRED: Python 3.10+, PyYAML (`yaml` importable), bash 4+, the whole
 #     framework (mind_api/ is the store service: without it nothing is saved),
-#     and for a new home a project folder whose path has no space
+#     and, for a new home whose path has a space, hook lines with quotes
 #   REQUIRED (own-cloud only): boto3 — checked ONLY when STORAGE_BACKEND=own-cloud
 #     (the S3/DynamoDB backend imports it lazily; local installs never need it).
 #     Missing boto3 on an own-cloud machine otherwise surfaces only as a dead
@@ -101,16 +101,20 @@ if [[ -n "$LACKING" ]]; then
     DETAILS+=("  Only part of the framework was copied. Get all of it, hidden files included: SETUP.md, step 3")
 fi
 
-# --- where it lies: .claude/settings.json names each hook by its full path, without quotes ---
+# --- where it lies: a hook line that names the project folder without quotes doesn't run in a folder with a space ---
+# The release's own lines have had them since 2026-12-26. An older .claude/settings.json, or a line of the owner's, may not.
 case "$ROOT" in
     *[[:space:]]*)
-        # A home that has an agent may get along without its hooks: it is told, and not stopped.
-        if grep -qs '^[[:space:]]*WORLD_PATH=' "$ROOT"/agents/*/local-paths.conf; then
-            WARNINGS+=("this project folder's path has a space in it: no hook runs from there, so no command knows its agent, and no guard is on. Move the folder to a path without one, then SETUP.md, 'You renamed this folder'")
-        else
-            REQUIRED_MISSING+=("A project folder whose path has no space in it (found: $ROOT)")
-            DETAILS+=("  No hook runs from there, so no command knows its agent, and no guard is on. Move the project folder")
-            DETAILS+=("  to a place whose full path has no space. The paths of the world and meta folders may have one")
+        if grep -qsF 'bash $CLAUDE_PROJECT_DIR/' "$ROOT/.claude/settings.json"; then
+            QUOTE_THEM='Run: bash core/scripts/deployment-migrate.sh --apply. In a line of your own, write \"$CLAUDE_PROJECT_DIR\" for $CLAUDE_PROJECT_DIR'
+            # A home that has an agent may get along without those hooks: it is told, and not stopped.
+            if grep -qs '^[[:space:]]*WORLD_PATH=' "$ROOT"/agents/*/local-paths.conf; then
+                WARNINGS+=("this project folder's path has a space in it, and .claude/settings.json has hooks without quotes around it: those don't run. $QUOTE_THEM")
+            else
+                REQUIRED_MISSING+=("Quotes around the project folder in .claude/settings.json (its path has a space: $ROOT)")
+                DETAILS+=("  Without them no hook runs from there, so no command knows its agent, and no guard is on.")
+                DETAILS+=("  $QUOTE_THEM")
+            fi
         fi
         ;;
 esac

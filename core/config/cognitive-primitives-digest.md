@@ -5,10 +5,19 @@ Extracted from `.claude/skills/aspirations-execute/SKILL.md`. Loaded on-demand v
 Maintain, or Cross-Agent Insight goal. `Unblock` goes through `CREATE_BLOCKER`
 (its own digest — `load-create-blocker-protocol.sh`), never here.
 
-During ANY phase — goal execution, error handling, reflection, spark checks —
-the agent can create goals from things it notices. These are NOT mutually
-exclusive. A single event can spawn all five:
-  Unblock + Investigate + Idea + Maintain + Cross-Agent Insight.
+During ANY phase the agent notices things. A goal is for work that would be lost
+without one:
+
+- **A step of the goal you hold is done there.** Its read, the fixes the read found,
+  the merge, the check of the result, the clean-up: never a goal of its own.
+- **A repair of a few minutes is made now.**
+- **One event is one goal at most.** The kinds below are alternatives, not a set.
+- **An Investigate or Idea goal is filed MEDIUM**, which keeps it as an idea until it
+  is needed. `HIGH` means needed now: somebody outside the fleet is being hurt, money,
+  security or data is at risk, the owner asked for it, or work in flight cannot finish
+  without it. The fleet's own tools: only when they have stopped work.
+
+(Until 2026-12-26 this file said one event can spawn all five kinds.)
 
 ## Unblocking Goals — "Something is stuck"
 
@@ -31,8 +40,8 @@ Same call with `idea`, `--text "{creative insight}"` and `--context "{expected b
 
 The script files the fixed shape (MEDIUM, `participants: [agent]`, the
 standard outcome, `origin_signal: <kind>:{goal.id}-<title tag>`, which the
-origin-signal gate requires and the duplication gate keeps apart). Title text
-is cut to 50 characters. Exit 3 = a dedup match: nothing filed, matches printed.
+origin-signal gate requires and the duplication gate keeps apart). The title
+holds 80 characters. Exit 3 = a dedup match: nothing filed, matches printed.
 
 ## Maintain Goals — "I just fixed the framework itself"
 

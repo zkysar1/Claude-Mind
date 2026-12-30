@@ -10,7 +10,9 @@ hands 4 h 1 min after its claim, and the taker merged pull requests the session 
 
 _shared_tick.maybe_tick starts this, detached, from the hook that runs after every tool call
 of an assistant session, at most once per SEAT_CLAIM_CHECK_S. Only claims older than
-RENEW_AFTER_MIN are written: one store write per goal every 60 to 90 minutes.
+RENEW_AFTER_MIN are written: one store write per goal every 60 to 90 minutes. A pass the store
+gave no answer to sets the stamp that spaces the passes back, so the next one is due after
+SEAT_CLAIM_RETRY_S. A refusal is an answer: it would only be refused again.
 
 The renewal is the claim endpoint's own `renew=1` form: it moves claimed_at forward on a
 goal this very session holds and answers 409 not_holder for any other, so it can never take a
@@ -24,12 +26,15 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
+import time
 from datetime import datetime
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _rt import RtError, rt_call  # noqa: E402
+from _shared_tick import SEAT_CLAIM_CHECK_S, SEAT_CLAIM_RETRY_S  # noqa: E402
 
 RENEW_AFTER_MIN = 60
 
@@ -55,10 +60,25 @@ def due_claims(rows, agent: str, sid: str, now: datetime) -> list:
     return out
 
 
+def unanswered(e: RtError) -> bool:
+    """True when the store said nothing about the claim: not reached, too busy, or at fault."""
+    return (e.status is None or e.status == 429 or e.status >= 500
+            or "write_conflict" in (e.body or ""))
+
+
+def try_again_soon(stamp) -> None:
+    """Make the next pass due SEAT_CLAIM_RETRY_S from now."""
+    if stamp:
+        at = time.time() - SEAT_CLAIM_CHECK_S + SEAT_CLAIM_RETRY_S
+        os.utime(stamp, (at, at))
+        print(f"seat-claims: no answer, next try in {SEAT_CLAIM_RETRY_S // 60} min")
+
+
 def main(argv=None, call=rt_call, now=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--agent", required=True)
     ap.add_argument("--sid", required=True)
+    ap.add_argument("--stamp", help="the file whose age spaces the passes (_shared_tick)")
     args = ap.parse_args(argv)
     try:
         rows = json.loads(call("GET", "/v1/aspirations/query", query={
@@ -67,8 +87,9 @@ def main(argv=None, call=rt_call, now=None) -> int:
             raise ValueError(f"expected a list, got {type(rows).__name__}")
     except (RtError, ValueError) as e:
         print(f"seat-claims: the claims of this session could not be read: {e}")
+        try_again_soon(args.stamp)
         return 1
-    failed = 0
+    failed, again = 0, False
     for goal_id, source, age in due_claims(rows, args.agent, args.sid, now or datetime.now()):
         held = "claimed_at unreadable" if age is None else f"claim was {age:.0f} min old"
         try:
@@ -76,8 +97,10 @@ def main(argv=None, call=rt_call, now=None) -> int:
                 "id": goal_id, "agent": args.agent, "sid": args.sid, "source": source, "renew": "1"})
             print(f"seat-claims: renewed {goal_id} ({held})")
         except RtError as e:
-            failed = 1
+            failed, again = 1, again or unanswered(e)
             print(f"seat-claims: {goal_id} NOT renewed ({held}): {e} {(e.body or '')[:300]}")
+    if again:
+        try_again_soon(args.stamp)
     return failed
 
 

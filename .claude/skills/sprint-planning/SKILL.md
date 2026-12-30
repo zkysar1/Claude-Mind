@@ -45,7 +45,7 @@ autonomous mode — it writes queue state.
 
 ## Phase 1: Foundation Reports
 
-Start with `bash core/scripts/sprint-facts.sh` (reads only). Its one sheet holds
+Start with `bash core/scripts/sprint-facts.sh` (reads only; Bash timeout 600000). Its one sheet holds
 step 3's counts, step 4's ledger line, Phase 2 step 2's top picks for every live
 agent, L2's routing mismatches with the key's presence count, L4's fiction and
 stale ratios, L6's zombie candidates and L7's tier counts. Use those numbers
@@ -57,36 +57,38 @@ Every judgment in Phases 2-4 stays yours.
    structural indexes this skill reuses (score map, blocked map, user goals,
    recurring health, testable hypotheses).
 
-2. Priority dashboard data (inline — do NOT invoke /priority-review here; its
+2. Priority dashboard data (do NOT invoke /priority-review here; its
    Phases 3-4 are interactive and this skill's reorder decisions come from
    Phase 3 analysis instead):
    Bash: load-aspirations-compact.sh → Read returned path
-   Bash: goal-selector.sh select → scored_goals (NOTE: output is a bare JSON
-     array, not a dict) → aggregate score per aspiration
-   Bash: echo '<[{asp_id,priority,score}...]>' | priority-review-mismatch.sh
-     → flagged score-priority mismatches (needs 3+ consecutive review periods, 20 h or more apart, to flag)
+   Bash: priority-dashboard.sh build   # Bash timeout 600000
+     dash.text: the table, by aggregate score (each row's `score` in
+     dash.world/dash.agent); a row's `flagged`: a score-priority mismatch (3+
+     consecutive periods, 20 h or more apart); a non-empty dash.failures
+     names a failed read: say so under L3, no flag is no finding
 
 3. Snapshot for the ledger: record counts (active aspirations, non-terminal
    goals, selectable goals, blocked, user-routed, overdue recurring) BEFORE
    any write — these are the plan's before/after evidence.
 
 4. Flow ledger: the plan's headline numbers as ONE fixed line, taken before
-   any write (g-353-59). N = the length of step 2's scored_goals array:
+   any write (g-353-59). N = the sheet's selectable_for_<agent>, else
+   dash.ranked_goals (null: no scan, say so):
    Bash: py -3 core/scripts/goal-flow-report.py --ledger --selector-scan <N>
    It prints `FLOW LEDGER 7d (k of 7 daily rows): created .. (.. parked, ..
    committed), completed .. (non-recurring; .. recurring goals ran in the
-   week), net flow .. against a target of about +20 a week, alarm over
-   +100 sustained: <verdict> (queued .., parked ..); open backlog ..
-   committed + .. candidates; selector scan <N>`. Keep it VERBATIM for
+   week), net flow of committed goals .. against a target of about +20 a
+   week, alarm over +100 sustained: <verdict> (parked ideas .., no target);
+   open backlog .. committed + .. candidates; selector scan <N>`. Keep it VERBATIM for
    Phase 5 step 2: never retype, round or rebuild it. Created and completed
    are the SUM OF THE RECORDED DAILY WINDOWS (the series
    `goal-flow-report.py --record` appends to on the heartbeat), because the
    live 7d window is censored by eviction and counts completions low. Net
-   flow is the change in the open stock, committed plus candidates, since
-   the recorded row nearest a week ago: created minus closed, read off the
-   stock because the stock is never censored (2026-11-24: queued -433 and
-   parked +409, so the queue as a whole moved -24; the committed queue
-   alone fell 433 in a week 409 goals were parked). A line that says
+   flow is the change in the committed goals since the recorded row nearest
+   a week ago, read off the stock because the stock is never censored. An
+   idea is not a commitment, so the parked pile has no target; its change
+   stands beside the verdict because goals moved from one pile to the other
+   are not progress (2026-11-24: queued -433, parked +409). A line that says
    PARTIAL or NOT READ is published as printed, never filled from the live
    window. Of the five equilibrium metrics the owner approved, the line
    carries the first, net flow against target; detection latency, the
@@ -406,7 +408,7 @@ here.
 - **Called by**: User (`/sprint-planning`), recurring sprint-planning goal
   (standard mode), `/respond` (sprint-planning directive routing)
 - **Calls**: `Skill(backlog-report)`; scripts: `load-aspirations-compact.sh`,
-  `goal-selector.sh`, `priority-review-mismatch.sh`, `team-state-read.sh`,
+  `goal-selector.sh`, `priority-dashboard.sh`, `team-state-read.sh`,
   `liveness-check.sh`, `aspirations-query.sh`, `aspirations-update-goal.sh`,
   `aspirations-add-goal.sh`, `aspirations-update.sh`,
   `agent-aspirations-update.sh`,

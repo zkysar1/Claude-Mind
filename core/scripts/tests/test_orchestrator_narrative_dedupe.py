@@ -119,11 +119,12 @@ def test_the_loop_state_move_leaves_pointers_and_the_overlay_rule():
     assert ("`core/config/rationale/aspirations-loop-digest-phase-notes.md` § Iteration state and its writers"
             in digest)
     assert "core/config/rationale/aspirations-loop-digest-phase-notes.md § Phase 8.0.5/8.0.6/8.1" in digest
-    # The one loop_state write the model still makes, and its discipline, stay in the digest.
-    assert "### LLM-owned fields (the only loop_state writes the LLM still makes)" in digest
-    assert "`idle_fallback_created` + `signals.consecutive_blocked_sleeps`" in digest
-    assert "overlay ONLY those keys, and write back" in digest
-    assert "NEVER overlay a bash-owned field" in digest
+    # The model writes no loop_state field: the last one, the all-blocked path's fallback counter,
+    # went on 2026-12-26 with the goal it counted.
+    assert "The LLM writes no field of it by hand, on any path" in digest
+    assert "idle_fallback_created" not in digest
+    skill = (REPO / ".claude" / "skills" / "aspirations-all-blocked" / "SKILL.md").read_text(encoding="utf-8")
+    assert "wm-set.sh loop_state" not in skill and "idle_fallback" not in skill
     # The phase names the orchestrator lists as digest phases are still there.
     assert "Phase 8.0.5 / 8.0.6 / 8.1 BASH-OWNED" in digest
     # The retired increment and the 13-row table are gone from the digest.

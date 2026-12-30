@@ -143,11 +143,11 @@ def test_a_fold_between_the_journal_read_and_the_base_read_is_read_again(monkeyp
     k = "world/k.md"
     ocs._save_manifest({k: E(1)})
     _append({k: E(2)})
-    real = Path.read_text
+    real = Path.read_bytes
     fired = []
 
-    def read_then_two_folds(self, *a, **kw):
-        out = real(self, *a, **kw)
+    def read_then_two_folds(self):
+        out = real(self)
         if self == ocs._journal_path() and not fired:
             fired.append(out)
             with ocs._manifest_lock():  # another writer, between this reader's two reads
@@ -156,8 +156,8 @@ def test_a_fold_between_the_journal_read_and_the_base_read_is_read_again(monkeyp
                 ocs._fold_manifest_journal()           # base k=3, journal empty
         return out
 
-    monkeypatch.setattr(Path, "read_text", read_then_two_folds)
-    got = ocs._load_manifest_strict()[k]
+    monkeypatch.setattr(Path, "read_bytes", read_then_two_folds)
+    got = ocs._read_manifest_files(strict=True)[k]
     assert fired, "the fold never ran between the reads"
     assert got == E(3), "the journal read before the folds was replayed over the newer base"
 

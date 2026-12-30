@@ -152,3 +152,25 @@ def test_no_session_dir_reads_the_agent_wide_file(repo):
     assert _modes(repo) == ("autonomous", "autonomous")
     (repo / "agents" / AGENT / "session" / "agent-mode").unlink()
     assert _modes(repo) == ("reader", "reader")         # DEFAULT_MODE, both sides
+
+
+@pytest.mark.parametrize("on_disk", [None, "reader", "assistant", "autonomous"])
+def test_only_a_missing_mode_is_said_to_be_nobodys_choice(repo, on_disk):
+    """Three Minds read the floor on their first start and took it for the mode asked for."""
+    mode_file = repo / "agents" / AGENT / "session" / "agent-mode"
+    mode_file.unlink()
+    if on_disk:
+        mode_file.write_text(on_disk + "\n", encoding="utf-8")
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("MIND_", "BODY_"))}
+    env.update(MIND_AGENT=AGENT, MIND_SID=SID, STORAGE_BACKEND="local")
+    scripts = repo / "core" / "scripts"
+    said = []
+    for cmd in ([BASH, (scripts / "session-mode-get.sh").as_posix()],
+                [sys.executable, (scripts / "session.py").as_posix(), "mode", "get"]):
+        r = subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=30)
+        assert (r.returncode, r.stdout) == (0, (on_disk or "reader") + "\n"), r.stderr
+        said.append(r.stderr)
+    assert said[0] == said[1]
+    assert (said[0] == "") == bool(on_disk)
+    if not on_disk:
+        assert "not set yet" in said[0] and "from its own command" in said[0]

@@ -6,10 +6,9 @@ previously LLM-residue pseudocode never bashified.
 
 Filed by g-001-217 (HIGH Unblock) after g-001-216 investigation found:
 - All 17 active aspirations had sessions_active=0 (counter never advances)
-- Read in 3 places (the maturity gate, now in the daemon's aspirations_write.py,
-  precheck-eval.py stalled detection, aspirations-complete-review Phase 7.6 deepening)
+- Read in 2 places (the maturity warning, now in the daemon's aspirations_write.py,
+  precheck-eval.py stalled detection)
 - Written nowhere
-- Maturity gate would falsely deepen near-complete aspirations on closure
 - Stalled-detection branch was effectively dead code
 
 Caller: iteration-close.sh do_state_update (per-goal-close), gated by a

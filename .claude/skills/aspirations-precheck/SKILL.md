@@ -112,7 +112,6 @@ Every row is DISPATCHED by `iteration-open.sh`; Invocation is its FALLBACK for a
 | 0.5b.7 | unblock-parent-status-sweep | deferrable | `bash core/scripts/unblock-parent-status-sweep.sh --apply` |
 | 0.5b.8 | routing-audit-target-status-sweep | deferrable | `bash core/scripts/routing-audit-target-status-sweep.sh --apply` |
 | 0.5b.9 | credential-defer-recheck | deferrable | `bash core/scripts/credential-defer-recheck.sh --apply` |
-| 0.5b.10 | defer-drift-check | deferrable | `bash core/scripts/defer-drift-check.sh --apply --output json` |
 | 0.5b.11 | reason-less-blocked-check | deferrable | `bash core/scripts/reason-less-blocked-check.sh --apply --output json` |
 | 0.5b.12 | blocked-signal-resolution-check | deferrable | `bash core/scripts/blocked-signal-resolution-check.sh --post-routing --output json` |
 | 0.5b.13 | reclaim-defer-audit | deferrable | `bash core/scripts/audit-deferred-defers.sh --output json` (script name ≠ sweep name — lane B of reclaim-routed-work.md) |
@@ -492,14 +491,9 @@ IF stdout contains "SWEEP AUTO-CLOSE":
 ```
 
 ## Phase 0.5b.9: Credential Defer Auto-Clear (g-115-1709)
-IF decision == "drop": SKIP this phase; continue to Phase 0.5b.10
-
-▸ Body: `bash core/scripts/load-precheck-digest.sh 1 --section 'Phase 0.5b.9'`. g-115-6583.
-
-## Phase 0.5b.10: Defer-Drift Detective Check (g-115-1406, rb defer-drift)
 IF decision == "drop": SKIP this phase; continue to Phase 0.5b.11
 
-▸ Body: `bash core/scripts/load-precheck-digest.sh 1 --section 'Phase 0.5b.10'`. g-115-6583.
+▸ Body: `bash core/scripts/load-precheck-digest.sh 1 --section 'Phase 0.5b.9'`. g-115-6583.
 
 ## Phase 0.5b.11: Reason-Less-Blocked Sweep (g-115-2595, g-115-2591 lineage)
 IF decision == "drop": SKIP this phase; continue to Phase 0.5b.12

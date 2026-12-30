@@ -12,12 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from gates.residual_work import (  # via conftest sys.path
-    ACTIVE_STATUSES,
-    build_successor_goal,
-    evaluate,
-    find_existing_successor,
-)
+from gates.residual_work import evaluate  # via conftest sys.path
 
 
 def _world(*goals):
@@ -30,7 +25,7 @@ def _goal(gid, status="pending", **over):
 
 
 def _eval(note, *, items=None, other_items=None, override=None,
-          world_dir=None, priority=None, category=None):
+          world_dir=None):
     """Production arg shape — every kwarg the daemon passes."""
     return evaluate(
         goal_id="g-001-99",
@@ -40,8 +35,6 @@ def _eval(note, *, items=None, other_items=None, override=None,
         other_items=other_items,
         world_dir=world_dir,
         agent_name="alpha",
-        goal_priority=priority,
-        goal_category=category,
     )
 
 
@@ -152,10 +145,10 @@ class TestCarrierCitation:
 # ---------------------------------------------------------------------------
 # Accept path 1b: own-provenance citation ()
 #
-# A carrier this gate auto-filed carries origin_signal "residual:<parent>".
+# A goal filed for what another left open carries origin_signal "residual:<parent>".
 # Its honest outcome_note must quote the parent's residual language to explain
-# where it came from, so the marker fires on the QUOTATION and a phantom
-# successor is filed for work the note is reporting as DONE (guard-2096: a text
+# where it came from, so the marker fires on the QUOTATION and the close is
+# refused over work the note is reporting as DONE (guard-2096: a text
 # detector over a corpus that documents its own findings re-flags every
 # correction it causes). Reproduces the measured  ->  case.
 # ---------------------------------------------------------------------------
@@ -235,7 +228,7 @@ _G1498_NOTE = (
 
 class TestOwnProvenanceCitation:
     def _carrier_world(self, parent="g-001-05", status="completed"):
-        """The closing goal IS the gate-filed carrier for `parent`."""
+        """The closing goal holds what `parent` left open."""
         return _world(
             _goal("g-001-99", "in-progress",
                   origin_signal=f"residual:{parent}"),
@@ -246,7 +239,7 @@ class TestOwnProvenanceCitation:
         # The fixture guard. The defect this whole class exists to pin was NOT
         # in the gate's logic first — it was here: a reconstruction that kept
         # the wording and dropped the hard wraps. That fixture passed against
-        # the clause-scoped fix while the real note still filed a phantom. So
+        # the clause-scoped fix while the real note was still refused. So
         # assert the SHAPE, or the next reflow silently re-opens the hole.
         import re as _re
         marker = _re.search(r"(?<!\bno\s)(?<!without\s)\bfollow-up\b",
@@ -262,14 +255,14 @@ class TestOwnProvenanceCitation:
             "measured distance in the real note; the accept path is windowed "
             "on CARRIER_WINDOW=120, so this pins that the case stays inside it")
 
-    def test_g1498_shape_files_no_phantom(self):
+    def test_g1498_shape_is_not_refused(self):
         r = _eval(_G1498_NOTE, items=self._carrier_world("g-335-1483"))
         assert "follow_up" in r["matched_markers"], (
             "precondition: the marker must still fire — this path suppresses "
             "the BLOCK, it does not stop the scan")
         assert r["would_block"] is False
         assert r["own_provenance_found"] is True
-        assert r["successor_title"] is None
+        assert r["residual_clause"] is None
 
     def test_parent_still_open_uses_the_live_path_not_this_one(self):
         # Same note, parent still pending: accept path 1 lifts it first. Pins
@@ -287,11 +280,11 @@ class TestOwnProvenanceCitation:
                   items=_world(_goal("g-001-99", "in-progress")))
         assert r["would_block"] is True
         assert r["own_provenance_found"] is False
-        assert r["successor_title"] is not None
+        assert "one-command follow-up" in r["residual_clause"]
 
     def test_provenance_outside_the_marker_window_does_not_lift(self):
         # Parent named far from the marker: the CARRIER_WINDOW scoping must
-        # hold, or this becomes a blanket bypass for every gate-filed carrier.
+        # hold, or this becomes a blanket bypass for every residual: goal.
         # 300 filler chars puts the id well past the 120-char window on a
         # single line, so this fails for the scoping reason and not because a
         # newline happened to intervene.
@@ -424,140 +417,6 @@ class TestOverride:
         r = _eval("Remainder declined by the owner on 2026-08-13.")
         assert r["would_block"] is False
         assert r["owner_decline_found"] is True
-
-
-# ---------------------------------------------------------------------------
-# Layer-D suggestion
-# ---------------------------------------------------------------------------
-
-class TestSuggestion:
-    def test_title_lifts_the_residual_clause(self):
-        r = _eval("Analysis complete. No product code was written this pass. "
-                  "Suite untouched.")
-        assert r["successor_title"] == (
-            "Residual: No product code was written this pass. (from g-001-99)")
-        assert "g-001-99" in r["successor_description"]
-
-    def test_long_clause_truncated(self):
-        clause = ("No code was written because " + "reason " * 40).strip()
-        r = _eval(clause + ".")
-        assert len(r["successor_title"]) < 120
-        assert r["successor_title"].startswith("Residual: ")
-
-    def test_priority_and_category_inherit(self):
-        r = _eval("No code was written.", priority="HIGH",
-                  category="product-development")
-        assert r["successor_priority"] == "HIGH"
-        assert r["successor_category"] == "product-development"
-
-    def test_priority_defaults_medium_on_junk(self):
-        r = _eval("No code was written.", priority="urgent!!")
-        assert r["successor_priority"] == "MEDIUM"
-
-
-# ---------------------------------------------------------------------------
-# Dedup (find_existing_successor) — 3 strategies, active-only, cross-queue
-# ---------------------------------------------------------------------------
-
-class TestDedup:
-    def test_origin_signal_strategy(self):
-        succ = _goal("g-001-07", "pending",
-                     origin_signal="residual:g-001-99")
-        hit = find_existing_successor(_world(succ), "g-001-99")
-        assert hit["_match_strategy"] == "origin_signal"
-
-    def test_title_prefix_strategy(self):
-        succ = _goal("g-001-08", "pending",
-                     title="Residual: finish X (from g-001-99)")
-        hit = find_existing_successor(_world(succ), "g-001-99")
-        assert hit["_match_strategy"] == "title_prefix"
-
-    def test_description_proximity_strategy(self):
-        succ = _goal("g-001-09", "in-progress",
-                     description="carries the residual work of g-001-99")
-        hit = find_existing_successor(_world(succ), "g-001-99")
-        assert hit["_match_strategy"] == "description_proximity"
-
-    def test_resolved_successor_never_matches(self):
-        succ = _goal("g-001-07", "completed",
-                     origin_signal="residual:g-001-99")
-        assert find_existing_successor(_world(succ), "g-001-99") is None
-
-    def test_other_queue_scanned(self):
-        succ = _goal("g-001-07", "pending",
-                     origin_signal="residual:g-001-99")
-        hit = find_existing_successor(_world(), "g-001-99",
-                                      other_items=_world(succ))
-        assert hit["_source"] == "other"
-
-    def test_unrelated_goal_does_not_match(self):
-        other = _goal("g-001-07", "pending",
-                      title="Layer-B gate build referencing g-001-99",
-                      description="the incident goal g-001-99 is context "
-                                  "only, nothing about carrying work")
-        assert find_existing_successor(_world(other), "g-001-99") is None
-
-
-# ---------------------------------------------------------------------------
-# Successor record
-# ---------------------------------------------------------------------------
-
-class TestBuildSuccessor:
-    def test_shape(self):
-        gr = _eval("No code was written.", priority="HIGH",
-                   category="product-development")
-        g = build_successor_goal("g-001-99", gr, "g-001-42")
-        assert g["id"] == "g-001-42"
-        assert g["origin_signal"] == "residual:g-001-99"
-        assert g["status"] == "pending"
-        assert g["priority"] == "HIGH"
-        assert g["category"] == "product-development"
-        assert g["participants"] == ["agent"]
-        assert g["tags"] == ["residual", "residual-gate-routed"]
-        assert g["alloc_nonce"]
-        # : the clause that tripped the gate is the carrier's one outcome.
-        assert g["verification"] == {"outcomes": ["No code was written."], "checks": [],
-                                     "preconditions": []}
-        # The built goal must itself be dedup-visible: filing then re-running
-        # find_existing_successor on the same items is an idempotent skip.
-        items = _world(g)
-        assert find_existing_successor(
-            items, "g-001-99")["_match_strategy"] == "origin_signal"
-
-    def test_the_carrier_declares_the_clause_as_its_outcome(self):
-        """.  was filed with no outcome, so its close read 'no outcomes to
-        evidence' and passed on unrelated work. The clause that tripped the gate, the one thing
-        the carrier is for, is its outcome; the closure-evidence gate then has a row to ask for."""
-        from gates.closure_evidence import evaluate as closure_evaluate
-        clause = "Deferred to a follow-up after the merge and a dev run."
-        gr = _eval(clause)
-        assert gr["residual_clause"] == clause  # the production result, not a hand-built one
-        g = build_successor_goal("g-382-59", gr, "g-382-111")
-        assert g["verification"]["outcomes"] == [clause]
-        unrelated = closure_evaluate(g, "Cleaned two stale comments, 3 lines.")
-        assert (unrelated["decision"], unrelated["required"]) == ("block", 1)
-        met = closure_evaluate(g, "OUTCOME 1: MET - the dev run published frames, run 20261101T000000Z, "
-                                  "143 frames.")
-        assert met["decision"] == "pass"
-
-    def test_a_wrapped_clause_is_one_line(self):
-        """A hard-wrapped note yields a clause with its line breaks in it (the fallback window)."""
-        g = build_successor_goal("g-001-99", {"residual_clause": "No code was\n  written, spec only."},
-                                 "g-001-42")
-        assert g["verification"]["outcomes"] == ["No code was written, spec only."]
-
-    def test_a_long_clause_is_capped(self):
-        g = build_successor_goal("g-001-99", {"residual_clause": "word " * 200}, "g-001-42")
-        (outcome,) = g["verification"]["outcomes"]
-        assert len(outcome) <= 400 and outcome.endswith("...") and outcome.startswith("word word")
-
-    def test_a_result_with_no_clause_still_gives_the_carrier_an_outcome(self):
-        g = build_successor_goal("g-001-99", {}, "g-001-42")
-        assert g["verification"]["outcomes"] == [
-            "The work g-001-99 left open is done, and the closing note evidences it."]
-
-    def test_active_statuses_constant(self):
-        assert ACTIVE_STATUSES == ("pending", "in-progress")
 
 
 # ---------------------------------------------------------------------------
@@ -764,7 +623,7 @@ class TestBareNounMarkers:
 # `\b` is not an identifier boundary: `-`, `.` and `/` are all non-word
 # characters, so `\bgoal\b` matches the HEAD of `goal-eligible`. The work-context
 # anchor then reads a quoted shell command as the author asserting that work
-# remains, and Layer D auto-files a HIGH goal off it.
+# remains, and the close is refused over it.
 #
 # The verbatim clause from 's outcome_note. Its subject is COMPLETED
 # test coverage ("Also newly pinned"), which is the opposite of residual work.
@@ -797,7 +656,6 @@ class TestIdentifierHeadAnchor:
         r = _eval(G306440_CLAUSE)
         assert r["matched_markers"] == []
         assert r["would_block"] is False
-        assert r["successor_title"] is None
 
     @pytest.mark.parametrize("clause", IDENTIFIER_HEAD_CLAUSES)
     def test_identifier_head_is_not_work_context(self, clause):

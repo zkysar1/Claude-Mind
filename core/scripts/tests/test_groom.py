@@ -244,7 +244,10 @@ def test_the_window_counts_only_this_agents_grooming_promotes():
 
 # --- (a2) intake pressure caps non-HIGH promotes (§3a) --------------------------
 
-PRESSURED = {"state": "pressured", "cap": 0, "depth_days": 62.9, "reason": "age 1.0h < 24h"}
+PRESSURED = {"state": "pressured", "depth_days": 62.9, "reason": "age 1.0h < 24h",
+             "cfg": {"target_depth_days": 2.0}}
+#: what the refusal of a non-HIGH promote says while the queue holds its target
+HELD = "the queue already holds its target of ready work"
 
 
 def _pressure(monkeypatch, state):
@@ -260,12 +263,15 @@ def _promote(gid):
     return verdict("--goal", gid, "--verdict", "promote", "--evidence", "real work")
 
 
-def test_under_pressure_a_non_high_promote_is_held_at_the_pressure_cap(daemon, monkeypatch, capsys):
+def test_while_the_queue_holds_its_target_a_non_high_promote_is_held(daemon, monkeypatch, capsys):
     _pressure(monkeypatch, PRESSURED)
     d = daemon(_five(priority="MEDIUM"))
     assert _promote("g-200-01") == groom.RC_CAP
     assert d.asps[0]["goals"][0]["status"] == "candidate" and not d.calls
-    assert "intake pressure (62.9 days of work queued)" in json.loads(capsys.readouterr().err)["error"]
+    err = json.loads(capsys.readouterr().err)["error"]
+    assert f"{HELD} (62.9 days of work queued, target 2): keep it parked." in err
+    # HIGH is the one word that walks past the cap, so the refusal says what the word means
+    assert err.endswith(groom.intake_route.HIGH_MEANS)
 
 
 def test_an_unbounded_depth_is_named_in_the_held_message(daemon, monkeypatch, capsys):
@@ -274,7 +280,7 @@ def test_an_unbounded_depth_is_named_in_the_held_message(daemon, monkeypatch, ca
     daemon(_five(priority="MEDIUM"))
     assert _promote("g-200-01") == groom.RC_CAP
     err = json.loads(capsys.readouterr().err)["error"]
-    assert "intake pressure (unbounded: nothing completed in the window)" in err and "None" not in err
+    assert f"{HELD} (unbounded: nothing completed in the window, target 2)" in err and "None" not in err
 
 
 @pytest.mark.parametrize("state", [PRESSURED, None])
@@ -288,16 +294,13 @@ def test_a_high_promote_is_never_capped(daemon, monkeypatch, state):
     assert [r["verdict"] for r in rows] == ["promote"] * 5
 
 
-def test_a_high_promote_still_spends_the_budget_other_candidates_meet(daemon, monkeypatch):
-    """cap 1: one non-HIGH promote spends it; HIGH promotes go through anyway and count,
-    so the next non-HIGH promote is still held."""
-    _pressure(monkeypatch, dict(PRESSURED, cap=1))
+def test_a_high_promote_passes_a_full_queue_and_is_still_counted(daemon, monkeypatch):
+    _pressure(monkeypatch, PRESSURED)
     daemon([{"id": "asp-200", "status": "active", "goals": [
-        _goal("g-200-01"), _goal("g-200-02"), _goal("g-200-03", priority="HIGH"),
+        _goal("g-200-01"), _goal("g-200-02", priority="LOW"), _goal("g-200-03", priority="HIGH"),
         _goal("g-200-04", priority="high"), _goal("g-200-05", priority="HIGH")]}])
-    assert [_promote(f"g-200-0{i}") for i in range(1, 6)] == [0, groom.RC_CAP, 0, 0, 0]
-    assert groom.promote_budget(dict(groom.SPEC_DEFAULTS), AGENT, NOW)["used"] == 4
-    assert _promote("g-200-02") == groom.RC_CAP
+    assert [_promote(f"g-200-0{i}") for i in range(1, 6)] == [groom.RC_CAP, groom.RC_CAP, 0, 0, 0]
+    assert groom.promote_budget(dict(groom.SPEC_DEFAULTS), AGENT, NOW)["used"] == 3
 
 
 def test_without_pressure_high_promotes_fill_the_cap_non_high_work_meets(daemon, monkeypatch):
@@ -309,7 +312,7 @@ def test_without_pressure_high_promotes_fill_the_cap_non_high_work_meets(daemon,
         0, 0, 0, groom.RC_CAP, groom.RC_CAP]
 
 
-@pytest.mark.parametrize("state", [None, {"state": "normal", "cap": 0, "depth_days": 9.0,
+@pytest.mark.parametrize("state", [None, {"state": "normal", "depth_days": 9.0,
                                           "reason": "age 1.0h < 24h"}])
 def test_without_pressure_the_firings_cap_is_unchanged(daemon, monkeypatch, state):
     _pressure(monkeypatch, state)
@@ -317,11 +320,13 @@ def test_without_pressure_the_firings_cap_is_unchanged(daemon, monkeypatch, stat
     assert [_promote(f"g-200-0{i}") for i in range(1, 5)] == [0, 0, 0, groom.RC_CAP]
 
 
-# --- (a2b) the cap follows the goal flow (owner 2026-12-09) -------------------------
+# --- (a2b) the cap follows what the queue is short of (owner 2026-12-09, 2026-12-26) ----------
 
-#: 6 completions a day over the 20 h window is a flow budget of 5, above the floor of 3
-FLOW = {"state": "normal", "cap": 0, "depth_days": 4.2, "reason": "age 1.0h < 24h",
-        "completions_per_day": 6.0}
+#: 6 goals finished a day and a target of 2 days make a target of 12 ready goals: 7 were ready at
+#: 09:00, so the queue is 5 short, above the floor of 3
+FLOW = {"state": "normal", "depth_days": 1.2, "reason": "age 3.0h < 24h",
+        "completions_per_day": 6.0, "executable": 7, "computed_at": "2026-10-01T09:00:00",
+        "cfg": {"target_depth_days": 2.0}}
 
 
 def _goals(n, **kw):
@@ -329,33 +334,61 @@ def _goals(n, **kw):
              "goals": [_goal(f"g-200-0{i}", **kw) for i in range(1, n + 1)]}]
 
 
-def test_the_cap_rises_to_the_fleets_completions_over_the_window(daemon, monkeypatch):
+def test_the_cap_rises_to_what_the_queue_is_short_of(daemon, monkeypatch):
     _pressure(monkeypatch, FLOW)
     daemon(_goals(7, priority="MEDIUM"))
     assert [_promote(f"g-200-0{i}") for i in range(1, 8)] == [0] * 5 + [groom.RC_CAP] * 2
 
 
-def test_other_agents_promotes_spend_the_shared_flow_budget_down_to_the_floor():
-    since = NOW - datetime.timedelta(hours=20)
+def test_goals_filed_straight_into_the_queue_use_the_room_up():
+    """Until 2026-12-26 the cap was the completions alone: a queue the filings had already filled
+    still licensed a promote for every goal finished, which is growth by design."""
     cfg = dict(groom.SPEC_DEFAULTS)
-    flow = dict(FLOW, completions_per_day=12.0)  # a flow budget of 10
-    other = [{"verdict": "promote", "agent": "agent-b", "ts": "2026-10-01T11:00:00"}] * 4
-    mine = [{"verdict": "promote", "agent": AGENT, "ts": "2026-10-01T11:00:00"}] * 2
-    assert groom.flow_cap(cfg, flow, other + mine, AGENT, since) == (
-        6, {"completions_per_day": 12.0, "flow_budget": 10, "others_used": 4})
-    assert groom.flow_cap(cfg, flow, other * 3, AGENT, since)[0] == 3  # the floor holds
+    caps = [groom.flow_cap(cfg, dict(FLOW, executable=ready), [], 0)[0]
+            for ready in (0, 7, 9, 12, 900)]
+    assert caps == [12, 5, 3, 3, 3]                      # 3 is the floor
+    assert [groom.queue_short(dict(FLOW, executable=ready), []) for ready in (0, 7, 12, 900)] == [
+        12, 5, 0, 0]
+    # a faster fleet has a bigger target, so the same queue is shorter of it; a part of a goal is one
+    assert groom.queue_short(dict(FLOW, completions_per_day=60.0), []) == 113
+    assert groom.queue_short(dict(FLOW, completions_per_day=6.1), []) == 6
 
 
-@pytest.mark.parametrize("rate", [None, True, 0, -4.0, "70", float("nan"), float("inf")])
-def test_without_a_usable_completion_rate_the_floor_is_the_cap(rate):
-    since = NOW - datetime.timedelta(hours=20)
+def _made(n, ts, agent="agent-b", **evidence):
+    return [{"verdict": "promote", "agent": agent, "ts": ts, "evidence": evidence}] * n
+
+
+def test_a_promote_since_the_reading_closes_the_gap_and_an_older_one_is_already_counted():
+    """The first version subtracted a 20 h window of promotes from a reading that held most of
+    them, so a short queue read as full."""
     cfg = dict(groom.SPEC_DEFAULTS)
-    assert groom.flow_cap(cfg, dict(FLOW, completions_per_day=rate), [], AGENT, since) == (3, None)
-    assert groom.flow_cap(cfg, None, [], AGENT, since) == (3, None)
+    flow = dict(FLOW, completions_per_day=12.0, executable=14)  # 10 short of 24 at 09:00
+    before, at = _made(9, "2026-10-01T08:59:59"), _made(4, "2026-10-01T09:00:00")
+    assert groom.queue_short(flow, before) == 10
+    assert groom.queue_short(flow, before + at) == 6
+    # whoever made it, a promote is work in the queue; a time nobody can read counts (fails closed)
+    assert groom.queue_short(flow, _made(1, STAMP, promoted_by="starvation-failsafe")
+                             + _made(1, "not-a-time") + [{"verdict": "keep", "ts": STAMP}]) == 8
+    # the firing's own promotes are spent already, so what is left of the gap comes on top of them
+    assert groom.flow_cap(cfg, flow, before + at, 7) == (
+        13, {"completions_per_day": 12.0, "executable": 14, "short_of_target": 6})
+    assert groom.flow_cap(cfg, flow, at * 3, 0)[0] == 3         # the floor holds
+
+
+@pytest.mark.parametrize("reading", [
+    *({"completions_per_day": rate} for rate in (None, True, 0, -4.0, "70", float("nan"), float("inf"))),
+    *({"executable": ready} for ready in (None, True, "7", 7.5)),
+    *({"computed_at": at} for at in (None, "not-a-time")),
+])
+def test_without_a_usable_reading_the_floor_is_the_cap_and_the_queue_is_not_short(reading):
+    cfg = dict(groom.SPEC_DEFAULTS)
+    assert groom.queue_short(dict(FLOW, **reading), []) is None
+    assert groom.flow_cap(cfg, dict(FLOW, **reading), [], 0) == (3, None)
+    assert groom.flow_cap(cfg, None, [], 0) == (3, None)
 
 
 def test_pressure_still_holds_a_non_high_promote_whatever_the_flow(daemon, monkeypatch):
-    _pressure(monkeypatch, dict(PRESSURED, completions_per_day=500.0))
+    _pressure(monkeypatch, dict(PRESSURED, completions_per_day=500.0, executable=31450))
     daemon(_five(priority="MEDIUM"))
     assert _promote("g-200-01") == groom.RC_CAP
 
@@ -366,7 +399,7 @@ def test_the_bite_reports_the_flow_budget(daemon, monkeypatch, capsys):
     assert groom.main(["bite", "--roster", ROSTER]) == 0
     budget = json.loads(capsys.readouterr().out)["promote_budget"]
     assert (budget["cap"], budget["remaining"]) == (5, 5)
-    assert budget["flow"] == {"completions_per_day": 6.0, "flow_budget": 5, "others_used": 0}
+    assert budget["flow"] == {"completions_per_day": 6.0, "executable": 7, "short_of_target": 5}
 
 
 def test_pressure_holds_promotes_only(daemon, monkeypatch):
@@ -397,26 +430,27 @@ def test_the_bite_carries_no_pressure_key_without_pressure(daemon, monkeypatch, 
 def test_pressure_state_reads_the_shared_reading(daemon, monkeypatch, tmp_path):
     import intake_pressure as ip
     cfg = ip.parse_config({"pressure": {
-        "enabled": True, "enter_depth_days": 21, "exit_depth_days": 14, "recompute_hours": 6,
-        "stale_after_hours": 24, "park_origins": ["successor"],
-        "promote_cap_under_pressure": 0}}, {"age_days": 3})
+        "enabled": True, "target_depth_days": 21, "recompute_hours": 6,
+        "stale_after_hours": 24}}, {"age_days": 3})
     monkeypatch.setattr(groom.intake_pressure, "load_config", lambda root: cfg)
     assert groom.pressure_state(NOW)["state"] == "normal"          # no reading yet
     path = ip.reading_path(tmp_path)
     path.parent.mkdir(parents=True)
     path.write_text(json.dumps({"schema": ip.SCHEMA, "computed_at": STAMP, "controls_pass": True,
                                 "config": ip.meaning(cfg), "state": "pressured",
-                                "depth_days": 62.9}), encoding="utf-8")
+                                "depth_days": 62.9, "completions_per_day": 10.0,
+                                "executable": 629}), encoding="utf-8")
     st = groom.pressure_state(NOW)
-    assert (st["state"], st["cap"], st["depth_days"]) == ("pressured", 0, 62.9)
-    assert st["cfg"] is cfg                                       # relief reads its knobs from here
+    assert (st["state"], st["depth_days"]) == ("pressured", 62.9)
+    assert (st["completions_per_day"], st["executable"], st["computed_at"]) == (10.0, 629, STAMP)  # for queue_short
+    assert st["cfg"] is cfg                          # relief reads its knobs from here, and the target
     monkeypatch.setattr(groom.intake_pressure, "load_config", lambda root: dict(ip.OFF))
     assert groom.pressure_state(NOW) is None
 
 
 # --- (a2b) focus-lane relief lifts the pressure cap off a boosted lane () -------
 
-RELIEF_CFG = {"enter_depth_days": 21.0, "window_hours": 72.0,
+RELIEF_CFG = {"target_depth_days": 21.0, "window_hours": 72.0,
               "focus_lane_relief": {"enabled": True, "lane_floor": 3}}
 
 
@@ -470,7 +504,7 @@ def test_a_focus_lane_candidate_promotes_under_pressure_while_a_framework_one_is
     capsys.readouterr()
     assert _promote("g-200-01") == groom.RC_CAP
     assert _status(d, "g-200-01") == "candidate"
-    assert "intake pressure (62.9 days of work queued)" in _last_error(capsys)
+    assert f"{HELD} (62.9 days of work queued, target 21)" in _last_error(capsys)
     rows, _ = groom.read_ledger()
     assert [(r["goal_id"], r["verdict"]) for r in rows] == [("g-300-01", "promote")]
 
@@ -486,7 +520,7 @@ def test_a_focus_lane_that_is_full_and_deep_is_held_like_any_other(daemon, monke
     d = daemon([_lane(300, 2, pending=40, done=3)])               # 40 ready, 1 a day: 40 days
     assert _promote("g-300-01") == groom.RC_CAP
     assert not d.calls and _status(d, "g-300-01") == "candidate"
-    assert "intake pressure" in _last_error(capsys)
+    assert HELD in _last_error(capsys)
 
 
 def test_a_closing_lane_promotes_its_closing_work_and_holds_the_rest(daemon, monkeypatch, capsys):
@@ -495,7 +529,7 @@ def test_a_closing_lane_promotes_its_closing_work_and_holds_the_rest(daemon, mon
     lane["goals"][2]["description"] = "WHICH CLOSING-SET OUTCOME THIS UNBLOCKS: g-300-p0 outcome 1"
     d = daemon([lane])
     assert _promote("g-300-01") == groom.RC_CAP                  # not closing work: the cap holds
-    assert "intake pressure" in _last_error(capsys)
+    assert HELD in _last_error(capsys)
     assert _promote("g-300-03") == 0 and _status(d, "g-300-03") == "pending"
 
 
@@ -507,7 +541,7 @@ def test_a_high_candidate_never_asks_for_relief(daemon, monkeypatch):
     assert _status(d, "g-300-02") == "pending"
 
 
-@pytest.mark.parametrize("state", [None, {"state": "normal", "cap": 0, "depth_days": 9.0,
+@pytest.mark.parametrize("state", [None, {"state": "normal", "depth_days": 9.0,
                                           "reason": "age 1.0h < 24h", "cfg": RELIEF_CFG}])
 def test_without_pressure_relief_is_never_asked_and_the_firings_cap_is_unchanged(
         daemon, monkeypatch, state):
@@ -527,7 +561,7 @@ def test_a_starved_lane_is_topped_up_to_its_floor_and_then_held_again(daemon, mo
     d = daemon([_lane(300, 5, pending=1)])
     assert [_promote(f"g-300-0{i}") for i in range(1, 6)] == [
         0, 0, groom.RC_CAP, groom.RC_CAP, groom.RC_CAP]
-    assert "intake pressure" in _last_error(capsys)
+    assert HELD in _last_error(capsys)
     assert sorted(g["id"] for g in d.asps[0]["goals"] if g["status"] == "pending") == [
         "g-300-01", "g-300-02", "g-300-p0"]
 
@@ -538,7 +572,7 @@ def test_a_relieved_promote_still_meets_the_firings_own_cap(daemon, monkeypatch,
     assert [_promote(f"g-300-0{i}") for i in range(1, 6)] == [0, 0, 0, groom.RC_CAP, groom.RC_CAP]
     err = _last_error(capsys)
     assert "promote cap reached: 3/3" in err and "focus-lane relief (asp-300" in err
-    assert "only this firing's own cap binds" in err and "intake pressure" not in err
+    assert "only this firing's own cap binds" in err and HELD not in err
 
 
 def test_a_dry_run_promote_names_the_relief_it_was_admitted_on(daemon, monkeypatch, capsys):
@@ -630,7 +664,7 @@ def test_relief_that_cannot_be_computed_leaves_the_pressure_cap_in_force(
     assert _promote("g-300-01") == groom.RC_CAP
     err = capsys.readouterr().err
     assert "focus-lane relief unavailable (RuntimeError: daemon down)" in err
-    assert "intake pressure" in err and not d.calls
+    assert HELD in err and not d.calls
     assert groom.main(["bite", "--roster", ROSTER]) == 0
     out = json.loads(capsys.readouterr().out)
     assert "focus_lane_relief" not in out["promote_budget"]["pressure"]
@@ -1439,6 +1473,52 @@ def test_the_bite_carries_deferred_until_and_leaves_a_future_one_out_of_promote_
     assert out["promote_order"] == ["g-200-01", "g-300-01"]
 
 
+def _owing(**kw):
+    return {"from_goal": "g-100-07", "outcome_index": 1, "text": "the live run was read",
+            "deferred_at": "2026-09-30T10:00:00", "deferred_by": "agent-b", **kw}
+
+
+ANSWERED = _owing(outcome_index=2, disposition="met", evidence="seen 2026-09-30")
+
+
+def test_the_bite_shows_the_outcomes_a_goal_still_owes_to_other_goals(daemon, capsys):
+    """Such a goal holds a piece of another goal's work, and a judge who cannot see it closes that too."""
+    daemon([{"id": "asp-200", "status": "active", "goals": [
+        _goal("g-200-01", work_class="framework", deferred_outcomes=[_owing(), ANSWERED]),
+        _goal("g-200-02", work_class="framework", deferred_outcomes=[ANSWERED]),
+        _goal("g-200-03", work_class="framework", deferred_outcomes="prose")]}])
+    assert groom.main(["bite", "--roster", ROSTER]) == 0
+    rows = {r["goal_id"]: r for r in json.loads(capsys.readouterr().out)["bite"]}
+    assert rows["g-200-01"]["owes"] == ["g-100-07: the live run was read"]
+    assert "owes" not in rows["g-200-02"] and "owes" not in rows["g-200-03"]
+
+
+@pytest.mark.parametrize("held", [[], [_owing(text="the same outcome, handed over earlier")]])
+def test_a_merge_hands_what_the_candidate_owes_to_its_survivor(daemon, monkeypatch, capsys, held):
+    """The survivor then answers it at its own close, half an answer included. What is answered stays where
+    it was answered, and a survivor that already holds the outcome refuses it: the merge stands, and the
+    output says so."""
+    d = daemon([{"id": "asp-200", "status": "active", "goals": [
+        _goal("g-200-01", deferred_outcomes=[_owing(evidence="read half of it"), ANSWERED]),
+        _goal("g-200-02", deferred_outcomes=list(held))]}])
+    write = d.update_goal
+
+    def update(gid, field, value, source="world"):
+        if field == groom.deferred_outcomes.FIELD:  # the daemon's own rule for an append
+            value, problems = groom.deferred_outcomes.resolve_append(value, d.find(gid)[1].get(field))
+            if problems:
+                raise groom._rt.RtError("refused", status=400, body="; ".join(problems))
+        return write(gid, field, value, source)
+
+    monkeypatch.setattr(groom._rt, "aspirations_update_goal", update)
+    assert verdict("--goal", "g-200-01", "--verdict", "merge", "--survivor", "g-200-02",
+                   "--evidence", "same scope") == (groom.RC_PARTIAL if held else 0)
+    assert d.find("g-200-01")[1]["status"] == "superseded"
+    assert d.find("g-200-02")[1]["deferred_outcomes"] == (held or [_owing()])
+    warnings = json.loads(capsys.readouterr().out)["warnings"]
+    assert ["not handed to g-200-02" in w and "already holds" in w for w in warnings] == [True] * len(held)
+
+
 def test_invalid_arguments_are_refused_before_any_write(daemon, monkeypatch):
     d = daemon([{"id": "asp-200", "status": "active", "goals": [
         _goal("g-200-01"), _goal("g-200-02", status="completed"), _goal("g-200-03", status="pending")]}])
@@ -1868,17 +1948,42 @@ def test_a_promote_carries_its_necessity_on_the_goal_and_on_its_ledger_row(daemo
     assert rows[-1]["verdict"] == "promote" and line in rows[-1]["evidence"]["progress_note"]
 
 
-def test_a_blocker_promote_must_cite_a_live_open_goal(daemon):
+def test_a_blocker_promote_must_cite_a_live_goal_that_is_needed_now(daemon, capsys):
     world = _five()
-    world[0]["goals"].append(_goal("g-200-08", status="pending"))
-    world[0]["goals"].append(_goal("g-200-09", status="completed"))
+    world[0]["goals"] += [
+        _goal("g-200-06", status="pending", priority="HIGH", blocked_by=["g-200-01"]),
+        _goal("g-200-07", status="in-progress", priority="LOW", blocked_by=["g-200-02"]),
+        _goal("g-200-08", status="pending", priority="MEDIUM", blocked_by=["g-200-01"]),
+        _goal("g-200-09", status="completed", priority="HIGH", blocked_by=["g-200-01"])]
     d = daemon(world)
-    # a candidate, a finished goal and an unknown id are not work waiting on this one
-    for cite in ("g-200-02", "g-200-09", "g-999-01"):
+    # a candidate, a finished goal, an unknown id and an open goal that can wait itself: what
+    # those wait for can wait too
+    for cite in ("g-200-02", "g-200-09", "g-999-01", "g-200-08"):
         assert _raw_promote("g-200-01", "--necessity", "blocker", "--cites", cite) == groom.RC_INVALID
+        assert "HIGH or in progress" in _last_error(capsys)
     assert d.find("g-200-01")[1]["status"] == "candidate"
-    assert _raw_promote("g-200-01", "--necessity", "blocker", "--cites", "g-200-08") == 0
-    assert d.find("g-200-01")[1]["status"] == "pending"
+    for gid, cite in (("g-200-01", "g-200-06"), ("g-200-02", "g-200-07")):
+        assert _raw_promote(gid, "--necessity", "blocker", "--cites", cite) == 0
+        assert d.find(gid)[1]["status"] == "pending"
+
+
+def test_a_blocker_promote_is_refused_until_the_goal_it_cites_records_the_wait(daemon, capsys):
+    """2026-12-27: the claim was taken on trust, and of 8 blocker promotes whose two goals were both
+    still open, 1 was recorded. The refusal names the list the write replaces."""
+    world = _five()
+    world[0]["goals"] += [_goal("g-200-06", status="pending", priority="HIGH", blocked_by=["g-200-01"]),
+                          _goal("g-200-07", status="in-progress")]
+    d = daemon(world)
+    for cite, listed in (("g-200-06", '["g-200-01"]'), ("g-200-07", "[]")):
+        blocker = ("--necessity", "blocker", "--cites", cite)
+        assert _raw_promote("g-200-03", *blocker) == groom.RC_INVALID
+        why = _last_error(capsys)
+        assert f"{cite} does not record that it waits for g-200-03 (its blocked_by is {listed})" in why
+        assert "write that list with g-200-03 added (a write replaces it)" in why
+        assert d.find("g-200-03")[1]["status"] == "candidate" and d.calls == []
+    d.find("g-200-07")[1]["blocked_by"] = ["g-200-03"]
+    assert _raw_promote("g-200-03", *blocker) == 0
+    assert d.find("g-200-03")[1]["status"] == "pending"
 
 
 def test_a_closing_promote_must_cite_a_live_aspiration(daemon):
@@ -1991,6 +2096,7 @@ def test_a_demote_resume_refuses_a_parked_goal_whose_sentinel_is_another_markers
     ({"hypothesis_id": "2026-10-01_x"}, "resolve goal"),
     ({"origin_signal": "user_directive:keep it"}, "never parks"),
     ({"origin_signal": "alert-email:inbox"}, "never parks"),
+    ({"owner_ask_provenance": {"kind": "inherited", "reason": "a part or a leftover of g-1-1"}}, "the owner asked for"),
 ])
 def test_a_demote_refuses_what_the_routing_gate_would_never_park(daemon, tier_on, capsys, kw, why):
     d = daemon(_pending_world(**kw))
@@ -2213,7 +2319,7 @@ def test_the_lane_and_the_relief_follow_the_owned_redetection_knobs(daemon, monk
     assert [r["goal_id"] for r in out["bite"]] == ["g-300-01", "g-200-01"]   # the bite as it was
     assert not any("recheck_lift" in r for r in out["bite"])
     assert _promote("g-200-90") == groom.RC_CAP
-    assert "intake pressure" in _last_error(capsys)
+    assert HELD in _last_error(capsys)
 
 
 def test_a_repeat_detected_owner_promotes_under_pressure_where_the_same_goal_without_the_lift_is_held(
@@ -2226,7 +2332,7 @@ def test_a_repeat_detected_owner_promotes_under_pressure_where_the_same_goal_wit
         _goal("g-200-03")]}])
     # the controls first: one agent and no marker are held by the very cap the lift passes
     assert _promote("g-200-02") == groom.RC_CAP and _promote("g-200-03") == groom.RC_CAP
-    assert "intake pressure" in _last_error(capsys)
+    assert HELD in _last_error(capsys)
     assert verdict("--goal", "g-200-01", "--verdict", "promote", "--evidence", "real work",
                    "--dry-run") == 0
     budget = json.loads(capsys.readouterr().out)["promote_budget"]
@@ -2243,7 +2349,7 @@ def test_a_relieved_lift_promote_still_meets_the_firings_own_cap(daemon, monkeyp
     assert [_promote(f"g-200-0{i}") for i in range(1, 5)] == [0, 0, 0, groom.RC_CAP]
     err = _last_error(capsys)
     assert "promote cap reached: 3/3" in err and f"owned-redetection relief ({WHY_TWO})" in err
-    assert "only this firing's own cap binds" in err and "intake pressure" not in err
+    assert "only this firing's own cap binds" in err and HELD not in err
 
 
 def test_a_lift_promote_names_its_relief_on_the_goal_and_on_its_ledger_row(daemon, monkeypatch):
@@ -2370,7 +2476,7 @@ def _plain_focus(monkeypatch, lanes):
 
 
 def _held_world(waiter_status="pending", ratio=(9, 10), open_extra=0, tail=None, tail_asp=None,
-                **edge):
+                waiter_priority="HIGH", **edge):
     """asp-300 is the focus lane (OLD_BITE); asp-200 is young (2 of 10) and its candidate  is
     what g-200-p1 (agent-b's, so never in agent-a's bite) waits on, through `edge`; asp-250 is
     nearly done (`ratio`) and g-250-01 is its one candidate."""
@@ -2379,7 +2485,7 @@ def _held_world(waiter_status="pending", ratio=(9, 10), open_extra=0, tail=None,
         "id": "asp-200", "status": "active", "progress": {"total_goals": 10, "completed_goals": 2},
         "goals": [_goal("g-200-05", created="2026-09-20", intended_agent=AGENT),
                   _goal("g-200-p1", status=waiter_status, intended_agent="agent-b",
-                        **(edge or {"blocked_by": ["g-200-05"]}))]},
+                        priority=waiter_priority, **(edge or {"blocked_by": ["g-200-05"]}))]},
         dict({"id": "asp-250", "status": "active",
               "progress": {"total_goals": total, "completed_goals": done},
               "goals": ([_goal("g-250-01", created="2026-09-25", intended_agent=AGENT, **(tail or {}))]
@@ -2411,7 +2517,7 @@ def test_a_candidate_that_holds_other_work_leads_the_bite_and_displaces_no_row(d
     # the waited-on candidate, then the closing tail, then the old bite, every row in its order
     assert [r["goal_id"] for r in out["bite"]] == ["g-200-05", "g-250-01"] + OLD_BITE
     rows = {r["goal_id"]: r for r in out["bite"]}
-    assert rows["g-200-05"]["holds"] == {"waited_on_by": ["g-200-p1"]}
+    assert rows["g-200-05"]["holds"] == {"waited_on_by": ["g-200-p1"], "needed_by": ["g-200-p1"]}
     assert rows["g-250-01"]["holds"] == {"closing_tail": {"aspiration_ratio": 0.9, "open_goals": 1}}
     assert not any("holds" in rows[g] for g in OLD_BITE)
     assert out["holding_lane"] == {
@@ -2582,13 +2688,13 @@ def _pressured_holds(daemon, monkeypatch, world=None, focus=(), cfg=RELIEF_CFG):
 
 def test_a_waited_on_candidate_promotes_under_pressure_when_it_names_its_waiter(daemon, monkeypatch, capsys):
     d = _pressured_holds(daemon, monkeypatch)
-    # the controls, each held by the cap the relieved promote passes: the same candidate under a necessity
-    # its hold does not prove, and a candidate the lane does not flag under the very same cite
+    # the controls: the same candidate under a necessity its hold does not prove meets the cap the
+    # relieved promote passes, and one the cited goal does not wait for is no blocker at all
     assert _raw_promote("g-200-05", "--necessity", "owner", "--cites", "msg-20261001-110000-agent-b-1") \
         == groom.RC_CAP
-    assert "intake pressure" in _last_error(capsys)
-    assert _raw_promote("g-300-01", *BLOCKER) == groom.RC_CAP
-    assert "intake pressure" in _last_error(capsys)
+    assert HELD in _last_error(capsys)
+    assert _raw_promote("g-300-01", *BLOCKER) == groom.RC_INVALID
+    assert "g-200-71 does not record that it waits for g-300-01" in _last_error(capsys)
     assert d.calls == [] and _status(d, "g-200-05") == "candidate"
     assert _raw_promote("g-200-05", *BLOCKER) == 0
     assert _status(d, "g-200-05") == "pending"
@@ -2600,7 +2706,7 @@ def test_a_closing_tail_candidate_promotes_under_pressure_when_it_cites_its_aspi
     # the controls: the closing necessity citing a live aspiration that does not hold the candidate, a tail
     # candidate under the waiter's necessity, and a waited-on candidate under the closing one
     assert _raw_promote("g-250-01", "--necessity", "closing", "--cites", "asp-200") == groom.RC_CAP
-    assert _raw_promote("g-250-01", *BLOCKER) == groom.RC_CAP
+    assert _raw_promote("g-250-01", *BLOCKER) == groom.RC_INVALID      # nothing waits for it
     assert _raw_promote("g-200-05", *CLOSING) == groom.RC_CAP
     # citing the aspiration that holds it: the cap refuses it, since a waited-on candidate has no closing-tail
     # hold, and that is not a hold that could not be read
@@ -2611,13 +2717,30 @@ def test_a_closing_tail_candidate_promotes_under_pressure_when_it_cites_its_aspi
     assert _status(d, "g-250-01") == "pending"
 
 
+@pytest.mark.parametrize("status, priority, passes", [
+    ("pending", "HIGH", True), ("in-progress", "LOW", True), ("blocked", "HIGH", True),
+    ("pending", "MEDIUM", False), ("blocked", "LOW", False), ("pending", None, False)])
+def test_a_hold_lifts_the_cap_only_for_a_waiter_that_is_needed_now(
+        daemon, monkeypatch, capsys, status, priority, passes):
+    """Read again blind on 2026-12-26: both blocker promotes that were needed now held a HIGH goal,
+    and the five that could wait held a MEDIUM or a finished one."""
+    world = _held_world(waiter_status=status, waiter_priority=priority)
+    holds = groom.hold_reasons(world)[0]["g-200-05"]
+    assert holds["waited_on_by"] == ["g-200-p1"] and ("needed_by" in holds) is passes
+    d = _pressured_holds(daemon, monkeypatch, world)
+    rc = _raw_promote("g-200-05", *BLOCKER)
+    assert (rc, _status(d, "g-200-05")) == ((0, "pending") if passes else (groom.RC_INVALID, "candidate"))
+    # the waiting goal still counts for the demote refusal: work waits on it whatever its priority
+    assert groom.waiters(world) == {"g-200-05": ["g-200-p1"]}
+
+
 def test_a_blocker_cite_must_be_a_goal_that_waits_on_the_candidate(daemon, monkeypatch, capsys):
     world = _held_world()
-    world[1]["goals"].append(_goal("g-200-72", status="pending", intended_agent="agent-b"))
+    world[1]["goals"].append(_goal("g-200-72", status="pending", priority="HIGH", intended_agent="agent-b"))
     d = _pressured_holds(daemon, monkeypatch, world)
-    # a live open goal passes the necessity test, which takes the cite on trust, but it is no waiter
-    assert _raw_promote("g-200-05", "--necessity", "blocker", "--cites", "g-200-72") == groom.RC_CAP
-    assert "intake pressure" in _last_error(capsys)
+    # a live HIGH goal that records no wait is no waiter, pressure or not
+    assert _raw_promote("g-200-05", "--necessity", "blocker", "--cites", "g-200-72") == groom.RC_INVALID
+    assert "g-200-72 does not record that it waits for g-200-05" in _last_error(capsys)
     # one waiter among the cites is enough, and the sentence names only the waiter
     assert _raw_promote("g-200-05", "--necessity", "blocker", "--cites", "g-200-72,g-200-71") == 0
     assert "Holding-lane relief (waited on by g-200-71)." in d.find("g-200-05")[1]["progress_note"]
@@ -2647,11 +2770,12 @@ def test_a_relieved_holding_promote_still_meets_the_firings_own_cap(daemon, monk
     _pressure(monkeypatch, PRESSURED)
     daemon([{"id": "asp-200", "status": "active", "goals": [
         *(_goal(f"g-200-0{i}", intended_agent=AGENT) for i in range(1, 5)),
-        _goal("g-200-71", status="pending", blocked_by=[f"g-200-0{i}" for i in range(1, 5)])]}])
+        _goal("g-200-71", status="pending", priority="HIGH",
+              blocked_by=[f"g-200-0{i}" for i in range(1, 5)])]}])
     assert [_raw_promote(f"g-200-0{i}", *BLOCKER) for i in range(1, 5)] == [0, 0, 0, groom.RC_CAP]
     err = _last_error(capsys)
     assert "promote cap reached: 3/3" in err and "holding-lane relief (waited on by g-200-71)" in err
-    assert "only this firing's own cap binds" in err and "intake pressure" not in err
+    assert "only this firing's own cap binds" in err and HELD not in err
 
 
 def test_a_high_candidate_never_asks_for_the_holding_relief(daemon, monkeypatch):
@@ -2677,7 +2801,8 @@ def test_without_pressure_the_holding_relief_is_never_asked_and_the_firings_cap_
                         lambda *a, **k: pytest.fail("no pressure, no relief"), raising=False)
     d = daemon([{"id": "asp-200", "status": "active", "goals": [
         *(_goal(f"g-200-0{i}", intended_agent=AGENT) for i in range(1, 5)),
-        _goal("g-200-71", status="pending", blocked_by=[f"g-200-0{i}" for i in range(1, 5)])]}])
+        _goal("g-200-71", status="pending", priority="HIGH",
+              blocked_by=[f"g-200-0{i}" for i in range(1, 5)])]}])
     assert [_raw_promote(f"g-200-0{i}", *BLOCKER) for i in range(1, 5)] == [0, 0, 0, groom.RC_CAP]
     assert "Holding-lane relief" not in d.find("g-200-01")[1]["progress_note"]
 
@@ -2690,7 +2815,7 @@ def test_a_hold_that_cannot_be_read_leaves_the_pressure_cap_in_force(daemon, mon
     monkeypatch.setattr(groom, "hold_reasons", boom)
     assert _raw_promote("g-200-05", *BLOCKER) == groom.RC_CAP
     cap = capsys.readouterr()
-    assert "intake pressure" in json.loads(cap.err.strip().splitlines()[-1])["error"]
+    assert HELD in json.loads(cap.err.strip().splitlines()[-1])["error"]
     assert "holding-lane relief unavailable (RuntimeError: hold read failed)" in cap.err
     assert d.calls == [] and _status(d, "g-200-05") == "candidate"
 
@@ -2717,7 +2842,7 @@ def test_the_closing_tail_relief_goes_with_its_kind_and_the_waits_on_relief_need
             raise ImportError("no consolidation-health here")
         monkeypatch.setattr(groom, "_consolidation_health", boom)
     assert _raw_promote("g-250-01", *CLOSING) == groom.RC_CAP
-    assert "intake pressure" in _last_error(capsys)
+    assert HELD in _last_error(capsys)
     assert _raw_promote("g-200-05", *BLOCKER) == 0
     assert _status(d, "g-250-01") == "candidate" and _status(d, "g-200-05") == "pending"
 
@@ -2779,7 +2904,7 @@ def test_without_pressure_no_row_claims_the_holding_relief(daemon, monkeypatch, 
 # A closing-tail hold proves the candidate sits in a nearly done aspiration. It proves nothing about how much
 # that aspiration already queues, which is what the pressure cap bounds and what the focus-lane relief asks of
 # a lane on its own queue. So the closing half asks the holder the same question: it passes while the holder
-# holds fewer than lane_floor executable goals or is under enter_depth_days deep, and is held while the holder
+# holds fewer than lane_floor executable goals or is under target_depth_days deep, and is held while the holder
 # is full AND deep. Before it asked, hold_relief decided after candidate_relief had answered None for a lane
 # the focus-lane test had just held, and lifted the cap off that lane. Each control is a promote the relieved
 # ones must NOT pass, held by the very cap they pass (guard-5632).
@@ -2789,7 +2914,7 @@ def test_a_closing_tail_promote_is_held_while_its_aspirations_own_queue_is_full_
         daemon, monkeypatch, capsys):
     d = _pressured_holds(daemon, monkeypatch, _own_queue(_held_world(), pending=40))   # 40 ready, none done
     assert _raw_promote("g-250-01", *CLOSING) == groom.RC_CAP
-    assert "intake pressure" in _last_error(capsys)
+    assert HELD in _last_error(capsys)
     assert d.calls == [] and _status(d, "g-250-01") == "candidate"
     # the waits-on half asks nothing of a lane: its hold is the open goal that waits, whatever else is queued
     assert _raw_promote("g-200-05", *BLOCKER) == 0 and _status(d, "g-200-05") == "pending"
@@ -2814,7 +2939,7 @@ def test_a_focus_lane_the_candidate_tier_holds_is_held_for_its_closing_tail_too(
     closing relief, asked next, lifted the cap off the lane the test had just held."""
     d = _pressured_holds(daemon, monkeypatch, _own_queue(_held_world(), pending=40), focus=["asp-250"])
     assert _raw_promote("g-250-01", *CLOSING) == groom.RC_CAP
-    assert "intake pressure" in _last_error(capsys)
+    assert HELD in _last_error(capsys)
     assert d.calls == [] and _status(d, "g-250-01") == "candidate"
 
 
@@ -2829,7 +2954,7 @@ def test_a_closing_lane_holder_relieves_its_closing_work_and_nothing_else(
         assert ("closing lane (1 in its frozen set): its closing work promotes)."
                 in d.find("g-250-01")[1]["progress_note"])
     else:
-        assert "intake pressure" in _last_error(capsys) and _status(d, "g-250-01") == "candidate"
+        assert HELD in _last_error(capsys) and _status(d, "g-250-01") == "candidate"
 
 
 @pytest.mark.parametrize("what", ["focus_directive", "predicates"])
@@ -2842,7 +2967,7 @@ def test_a_reading_of_the_holders_queue_that_cannot_be_made_leaves_the_pressure_
     monkeypatch.setattr(groom if what == "focus_directive" else groom.intake_pressure, what, boom)
     assert _raw_promote("g-250-01", *CLOSING) == groom.RC_CAP
     cap = capsys.readouterr()
-    assert "intake pressure" in json.loads(cap.err.strip().splitlines()[-1])["error"]
+    assert HELD in json.loads(cap.err.strip().splitlines()[-1])["error"]
     assert "focus-lane relief unavailable (RuntimeError: no reading)" in cap.err
     assert d.calls == [] and _status(d, "g-250-01") == "candidate"
     assert _raw_promote("g-200-05", *BLOCKER) == 0      # the waits-on kind reads no lane: its relief stands
@@ -2856,7 +2981,7 @@ def test_with_focus_lane_relief_off_the_closing_half_is_off_and_the_waits_on_hal
         daemon, monkeypatch, capsys, cfg):
     d = _pressured_holds(daemon, monkeypatch, cfg=cfg)     # asp-250 is starved, but nothing asks the lane test
     assert _raw_promote("g-250-01", *CLOSING) == groom.RC_CAP
-    assert "intake pressure" in _last_error(capsys)
+    assert HELD in _last_error(capsys)
     assert _raw_promote("g-200-05", *BLOCKER) == 0
     assert _status(d, "g-250-01") == "candidate" and _status(d, "g-200-05") == "pending"
 
@@ -2902,7 +3027,8 @@ def test_the_necessity_table_covers_exactly_the_holds_the_lane_writes():
     closing = {"enabled": True, "threshold": 0.75, "max_open": 80,
                "ratio": groom._consolidation_health()._completion_ratio}
     holds, _tails = groom.hold_reasons(_held_world(blocked_by=["g-200-05", "g-250-01"]), closing)
-    assert set().union(*holds.values()) == set(groom.HOLD_NECESSITY)
+    # waited_on_by names every waiter; needed_by, the half a necessity proves, those needed now
+    assert set().union(*holds.values()) == set(groom.HOLD_NECESSITY) | {"waited_on_by"}
     assert set(groom.HOLD_NECESSITY.values()) <= set(groom.NECESSITY_CLASSES)
 
 
@@ -2912,8 +3038,8 @@ _NOW = datetime.datetime(2026, 12, 9, 14, 0, 0)
 _PARK = "msg-20261209-125710-agent-a-1529"   # 1 h 3 min before _NOW, posted by agent-a
 
 
-def _supply(goal, cites, now=_NOW):
-    return groom.check_necessity(goal, "supply", cites, [], now=now)
+def _supply(goal, cites, now=_NOW, short=False):
+    return groom.check_necessity(goal, "supply", cites, [], now=now, short=short)
 
 
 def test_a_supply_promote_cites_a_fresh_park_post_and_names_it():
@@ -2931,9 +3057,10 @@ def test_a_supply_promote_without_a_fresh_park_cite_is_refused(cites):
     assert e.value.rc == groom.RC_INVALID and "park post" in str(e.value)
 
 
-def test_a_supply_promote_of_a_reducer_only_goal_is_refused():
+@pytest.mark.parametrize("short", [False, True])
+def test_a_supply_promote_of_a_reducer_only_goal_is_refused(short):
     with pytest.raises(groom.GroomError) as e:
-        _supply({"id": "g-200-01", "executable_by_role": "reducer"}, _PARK)
+        _supply({"id": "g-200-01", "executable_by_role": "reducer"}, _PARK, short=short)
     assert "executable_by_role=reducer" in str(e.value)
 
 
@@ -2945,6 +3072,24 @@ def test_a_routed_supply_promote_needs_a_park_post_by_that_agent():
     assert "routed to agent-b" in str(e.value)
 
 
+def test_while_the_queue_is_short_a_supply_promote_needs_no_park_post(daemon, monkeypatch, capsys):
+    """A groomer fills the gap before a worker parks, and only the gap: the promote that closes it
+    is the last one without a park post. The cite still has to be an id."""
+    goal = {"id": "g-200-01", "priority": "MEDIUM", "intended_agent": "agent-b"}
+    assert _supply(goal, "asp-200", short=True) == "NECESSITY supply cites asp-200"
+    with pytest.raises(groom.GroomError) as e:
+        _supply(goal, "nothing in stock", short=True)
+    assert e.value.rc == groom.RC_INVALID
+    # through the verdict: one goal short of the target, on one reading for both promotes
+    _pressure(monkeypatch, dict(FLOW, executable=11))
+    d = daemon(_goals(2, priority="MEDIUM"))
+    assert _raw_promote("g-200-01", "--necessity", "supply", "--cites", "asp-200") == 0
+    assert _status(d, "g-200-01") == "pending"
+    assert _raw_promote("g-200-02", "--necessity", "supply", "--cites", "asp-200") == groom.RC_INVALID
+    assert "the queue is not short of ready work" in _last_error(capsys)
+    assert _status(d, "g-200-02") == "candidate"
+
+
 # --- a cite names a record that exists () -------------------------------------
 # check_necessity takes a resolve seam and the promote door gives it live_cite_resolver. The daemon
 # fixture swaps in a resolver that knows every id, so the tests below name their own.
@@ -2953,7 +3098,7 @@ _REAL_RESOLVER = groom.live_cite_resolver   # captured at import, before a fixtu
 _MADE_UP_GOAL = "g-999-99999"
 _MADE_UP_MSG = "msg-20261209-130000-agent-a-9999"   # 1 h before _NOW: inside the supply window
 _NEED_WORLD = [{"id": "asp-200", "status": "active",
-                "goals": [_goal("g-200-08", status="pending")]}]
+                "goals": [_goal("g-200-08", status="pending", priority="HIGH", blocked_by=["g-200-01"])]}]
 
 
 def _knows(*known):
@@ -2971,7 +3116,6 @@ def _need(necessity, cites, resolve, asps=(), now=None):
     ("blocker", "g-200-08"),
     ("defect", "rb-77"),
     ("closing", "asp-200"),
-    ("detection", "guard-12"),
     ("supply", _PARK),
 ])
 def test_a_cite_that_names_no_record_is_refused_in_every_class_and_named(necessity, real):

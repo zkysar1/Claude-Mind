@@ -78,24 +78,35 @@ The daemon serves them: `mind_api/src/endpoints/experience.py` (reads) and `expe
 - **What does not stop yet.** The list reads (`experience-read.sh --category / --goal / --type / --recent`) keep showing it from the live file until that sweep; `--id` finds it live or archived. A reader of the ARCHIVE added later (g-115-6084 widens retrieval to it) must skip a record that carries `retired_reason`, or the retire is undone there.
 - **Idempotent.** A record already flagged, or already in the archive, answers `already_archived` and is left as it was, so the first reason is kept. An unknown id exits 1.
 
-## Registering a Relayed Record (post-merge, g-115-11292)
+## Registering a Relayed Record (g-115-11292, g-399-08)
 
 A Body that does not hold an agent's live runner claim cannot append to that agent's
-`experience.jsonl` (`no_claim`: the write fence refuses it), so the record it writes reaches the
-claim-holder as an `.md` file through git and has no index row until something makes one.
-`experience-reconcile.py --post-merge` is that step, run by the integrate path rather than by a goal.
+`experience.jsonl` (`no_claim`: the write fence refuses it). The add endpoint then relays the record:
+it writes the row and the `.md` text to `world/experience-relay/<agent>/<id>.<sha8>.json`, pushes that
+file to the store and says so in its reply (`RELAYED`, or `NOT RELAYED` and why). The claim holder's
+daemon registers relayed items in its background pull cycle (`experience_relay.intake`): it writes the
+`.md`, appends the row (`reconciled_by: experience-relay`), skips an id already in either index, never
+overwrites a different `.md` and never deletes an item.
 
-**What the writing Body does.** It writes the `.md`, gets `no_claim` from `experience-add.sh`, and does no
-more than let the file travel with its commit: no relay goal and no add from another box, because the
-holder registers the file when that commit arrives. The front matter must carry `type` and `category`:
-the lane builds the row from them, examines an arrival once, and defers for good a file whose category it
-cannot recover (gate 3). Without a `category` line the lane takes the category of the goal a `goal_id:`
-line names, when it finds that goal in a queue; add that line too when the record served a goal.
-`experience-record.sh`, the writer `/respond` 6.1f and 7.5c, `/research-topic` and `/encode-session` 1.5 call, writes `type`,
-`category` and any `goal_id` into the front matter for this reason, exits 4 on `no_claim` with the
-`.md` kept, and `core/scripts/tests/test_experience_reconcile_respond_template.py` runs 7.5c's call through the lane.
+**What the writing Body does.** Nothing more: no retry, no relay goal, no add from another box. `NOT
+RELAYED YET` (the push failed) needs nothing either, as the sync sweep sends the item; only a
+`NOT RELAYED` that names an error asks for the add on the holder's box.
 `/respond` archives only an interaction that created an artifact: one that only strengthened existing
 artifacts is routine and gets no record. Read the row back later with `experience-read.sh --id <id>`.
+
+### Files that arrive through git (`experience-reconcile.py --post-merge`)
+
+Agents' `experience/` dirs are ignored by git (g-399-08), so this lane serves only a checkout that
+still tracks them: it registers an `.md` a merge adds. The front matter must carry `type` and
+`category`: the lane builds the row from them, examines an arrival once, and defers for good a file
+whose category it cannot recover (gate 3). Without a `category` line the lane takes the category of the
+goal a `goal_id:` line names, when it finds that goal in a queue; add that line too when the record
+served a goal. `experience-record.sh`, the writer `/respond` 6.1f and 7.5c, `/research-topic` and
+`/encode-session` 1.5 call, writes `type`, `category` and any `goal_id` into the front matter for this
+reason, exits 4 on `no_claim` with the `.md` kept, and
+`core/scripts/tests/test_experience_reconcile_respond_template.py` runs 7.5c's call through the lane.
+`/stop` step 1.5 b writes the two lines itself, in one shell call; `test_stop_save_flag.py` runs that
+call through the lane.
 
 **Trigger.** `iteration-push.sh` runs `experience-reconcile.py --post-merge --apply --repo <repo>
 --watermark <GITDIR>/iteration-push-experience-reconcile-watermark` right after the store-regression

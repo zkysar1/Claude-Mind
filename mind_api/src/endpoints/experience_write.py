@@ -441,12 +441,36 @@ def _parse_body(ctx) -> Tuple[Optional[dict], Optional["Response"]]:  # type: ig
 # POST /v1/experience/add
 # ---------------------------------------------------------------------------
 
+def _relay_refused_add(ctx, rec: dict, refusal: Exception):
+    """This box does not hold the agent's runner claim, so the row cannot be added
+    here. Copy the record and its .md to the world relay; the claim holder's daemon
+    registers it (core/scripts/experience_relay.py). Still 409 no_claim: nothing
+    was added to the index."""
+    from ..server import Response
+    try:
+        import experience_relay
+        agent = _agent_name(ctx)
+        md = (ctx.paths.project_root / rec["content_path"]).read_text(encoding="utf-8")
+        path, delivered = experience_relay.push(agent, rec, md, ctx.paths.world)
+        item = f"world/{experience_relay.DIR_NAME}/{agent}/{path.name}"
+        note = (f"RELAYED to {item}: the claim holder registers this record; do not "
+                f"retry or file it again."
+                if delivered else
+                f"NOT RELAYED YET: wrote {item}, but the push to the store failed; "
+                f"the sync sweep sends it.")
+    except Exception as e:  # noqa: BLE001 - the refusal must still reach the caller
+        note = (f"NOT RELAYED ({type(e).__name__}: {str(e)[:120]}): run this add on "
+                f"the claim holder's box.")
+    return Response.error(409, "no_claim", f"{note} {str(refusal)[:600]}")
+
+
 def add(ctx) -> "Response":  # type: ignore[name-defined]
     """POST /v1/experience/add  body: JSON experience record.
 
     Mirrors experience.py cmd_add: normalize -> stamp created -> validate
     (content_path on disk) -> locked dup-check(live+archive) -> append ->
-    _update_meta.
+    _update_meta. Off the claim-holding box the write is refused and the record
+    is relayed to the holder (_relay_refused_add).
     """
     from ..server import Response
 
@@ -509,6 +533,8 @@ def add(ctx) -> "Response":  # type: ignore[name-defined]
         refused = file_locks.locked_rmw(live, _cycle)
     except OSError as e:
         return Response.error(500, "write_failed", str(e))
+    except getattr(get_backend(), "no_claim_error", ()) as e:
+        return _relay_refused_add(ctx, rec, e)
     if refused is not None:
         return refused
 

@@ -46,13 +46,7 @@ Scripts: `session-mode-get.sh`, `session-mode-set.sh` (only /start and /stop may
 
 ### Cognitive Primitives
 
-Four goal types the agent can create anytime via `aspirations-add-goal.sh`:
-- **Unblock** (`"Unblock: ..."`, HIGH) — created by CREATE_BLOCKER protocol when a problem can't be fixed inline
-- **Investigate** (`"Investigate: ..."`, MEDIUM) — diagnostic, something seems off
-- **Idea** (`"Idea: ..."`, MEDIUM) — creative insight, improvement opportunity
-- **Maintain** (`"Maintain: ..."`, MEDIUM) — in-flight framework correction the agent JUST performed inline; filed with `status: completed` so the standard encoding pipeline fires
-
-Not mutually exclusive. A single event can spawn all four. See `aspirations-execute/SKILL.md` Cognitive Primitives section.
+A goal is for work that would otherwise be lost. A goal's steps (read, fixes, merge, check) are done in it, not filed. One event: one goal at most. `HIGH` means needed now: somebody outside the fleet is being hurt, money, security or data is at risk, the owner asked for it, or work in flight cannot finish without it. The fleet's own tools: only when they have stopped work. The rest is parked. Titles: Unblock (CREATE_BLOCKER), Investigate, Idea, Maintain (fix made, `completed`). More: `core/config/cognitive-primitives-digest.md`.
 
 ## Agent-dir Resolution
 
@@ -136,6 +130,8 @@ Run the tests after a code change, and do not call it done until they pass. In t
 
 **The two-file settings rule**: `.claude/settings.json` = **agent-editable** (hooks, env, permissions). `.claude/settings.local.json` = **agent-MUST-NOT-edit** constitutional anchor. Do NOT user-gate framework patches to `.claude/skills/**`, `.claude/rules/**`, `core/**`, or `CLAUDE.md` — the agent applies these itself; user-gating is a capability-routing violation (see `.claude/rules/capability-before-user.md`).
 
+**Framework changes start at the dev source** and reach staging, then production, only by the promotion train, one stage at a time: never edit framework files or file framework work there directly, and file no one-off "promote X" goal. Infrastructure changes inside already-authorized accounts need no sign-off; new recurring spend, a new paid account or a billing impact gets a heads-up, never a block. Read `.claude/rules/promotion-cycle.md` before promoting.
+
 **Mode-based capability gating**: Each skill has `minimum_mode` front matter (reader, assistant, autonomous). Skills check mode at entry and refuse if insufficient.
 
 ## Session Start Protocol
@@ -174,7 +170,7 @@ Reference bundles for agent-cognition grounding (distinct from retrieval escalat
 |-----|--------|--------------|
 | **Research-Analyst hub** | private; address and use: `world-cat.sh conventions/external-knowledge-hubs.md`. Agent design, perception, memory, planning, learning/adaptation | Improving self, framework, or agent design |
 
-Registered at dev source (Mind-Mind); flows downstream via promotion (why: `core/config/architecture-reference.md`).
+Registered at dev source; flows downstream via promotion (why: `core/config/architecture-reference.md`).
 
 ## User Control Commands
 

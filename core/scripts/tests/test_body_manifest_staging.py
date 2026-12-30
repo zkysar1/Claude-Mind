@@ -13,6 +13,8 @@ re-fire wedge remains. Every close-path case here asserts the sentinel state.
 """
 import importlib.util
 import sys
+import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -449,3 +451,39 @@ def test_relocate_is_a_noop_without_a_legacy_dir(tmp_path):
     _build(tmp_path)
     state_dir = tmp_path / "agents" / AGENT / "session"
     assert bm.relocate_legacy_staging(state_dir, SID) == []
+
+
+# ---------------------------------------------------------------- 
+
+def test_a_store_that_does_not_answer_still_closes_the_body(tmp_path, monkeypatch):
+    """The close runs inside the Stop hook, which is cancelled at 60 s. With the
+    store unreachable each upload can wait minutes, and the hook was cancelled
+    before the manifest was marked (g-306-934)."""
+    release = threading.Event()
+
+    class _HungBackend:
+        def write_bytes(self, path, content):
+            release.wait(8)
+
+    mod = type(sys)("storage_backend")
+    mod.get_backend = lambda: _HungBackend()
+    monkeypatch.setitem(sys.modules, "storage_backend", mod)
+    monkeypatch.setattr(bm, "_CLOSE_DELIVERY_SECONDS", 0.5)
+    sess, state = _build(tmp_path)
+    carrier = state / f"body-heartbeat-{SID}.json"
+    carrier.write_text('{"body_state": "active"}\n', encoding="utf-8")
+
+    started = time.monotonic()
+    try:
+        result = bm.close_body_on_genuine(SID, AGENT, tmp_path)
+        took = time.monotonic() - started
+    finally:
+        release.set()
+
+    assert took < 6, f"the close waited on the store for {took:.1f}s"
+    assert result == "marked-push-failed"
+    assert "closed-pending-merge" in (
+        sess / "body-manifest.yaml").read_text(encoding="utf-8")
+    assert "closed-pending-merge" in carrier.read_text(encoding="utf-8")
+    assert (_staged_dir(tmp_path) / f"{SID}-wm.yaml").is_file()
+    assert not (sess / "body-closing").exists()

@@ -972,3 +972,34 @@ def test_the_parked_valve_arms_the_re_poll_and_the_closed_valve_cancels_it(tmp_p
     assert "only on rc 0" in arm["prompt"] and "without SELECT" in arm["prompt"]
     assert "poll and SELECT" not in arm["prompt"]
     assert closed["wakeup"] == {"cancel": True}
+
+
+# ── : a closing turn keeps the hook's time for the close ────────────
+
+def _stub_sweep(tmp_path):
+    """A `mutate` for _drive: the stale-binding sweep becomes a marker writer."""
+    def mutate(src: str) -> str:
+        stub = tmp_path / "hookroot" / "core" / "scripts" / "cleanup-stale-bindings.sh"
+        assert stub.is_file()
+        stub.write_text('#!/usr/bin/env bash\n: > "$(dirname "$0")/../../swept"\n',
+                        encoding="utf-8", newline="\n")
+        return src
+    return mutate
+
+
+def test_a_closing_turn_logs_the_start_and_skips_the_sweep(tmp_path):
+    proc, _shard, root = _drive(tmp_path, mutate=_stub_sweep(tmp_path))
+    log = _hook_log(root)
+
+    assert proc.returncode == 0, proc.stderr[-2000:]
+    assert not (root / "swept").exists(), "the sweep ran ahead of a closing Body"
+    assert 0 <= log.find("BODY-CLOSE-START") < log.find("genuine-close result="), log
+
+
+def test_an_ordinary_turn_end_still_sweeps(tmp_path):
+    """Positive control for the test above: the stub does run."""
+    proc, _shard, root = _drive(tmp_path, closing=False, mutate=_stub_sweep(tmp_path))
+
+    assert proc.returncode == 0, proc.stderr[-2000:]
+    assert (root / "swept").exists()
+    assert "BODY-CLOSE-START" not in _hook_log(root)

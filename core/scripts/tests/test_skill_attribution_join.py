@@ -481,8 +481,11 @@ def test_open_origin_signals_collects_open_only():
         {"id": "g-1-3", "status": "in-progress", "origin_signal": "sig-open-2"},
         {"id": "g-1-4", "status": "pending"},                                   # no signal -> skipped
         {"id": "g-1-5", "status": "pending", "origin_signal": "sig-agent-open", "source": "agent"},
+        {"id": "g-1-6", "status": "candidate", "origin_signal": "sig-parked"},  # it parks at birth
+        {"id": "g-1-7", "status": "superseded", "origin_signal": "sig-merged"},                # closed
     ]
-    assert se.open_origin_signals(goals) == {"sig-open-1", "sig-open-2", "sig-agent-open"}
+    assert se.open_origin_signals(goals) == {
+        "sig-open-1", "sig-open-2", "sig-agent-open", "sig-parked"}
 
 
 def test_recent_closed_signals_windows_statuses_and_newest_wins():

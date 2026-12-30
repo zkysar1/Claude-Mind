@@ -326,9 +326,9 @@ def read_paths_conf(conf_path):
 def compute_allowed_roots(project_root, paths):
     """Return [(label, norm_root), ...] — every root this agent may write to.
 
-    Order is significant for the Edit-side hook's first-match-wins cruft
-    checks: PROJECT_ROOT, then WORLD_PATH, META_PATH, then each
-    AGENT_WRITE_PATH entry.
+    Listed as PROJECT_ROOT, then WORLD_PATH, META_PATH, then each
+    AGENT_WRITE_PATH entry. The roots can lie inside one another, so the first
+    match is not the owner: the Edit-side hook asks the innermost root first.
 
     `paths` is a read_paths_conf() result. AGENT_WRITE_PATH may name several
     roots separated by ';' (g-321-05 multi-root), each becoming an independent

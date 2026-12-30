@@ -66,7 +66,7 @@ def _seed(tmp: Path, others=(), agent_goals=(), **goal_over) -> None:
            [{"id": "asp-001", "title": "t", "status": "active", "goals": list(agent_goals)}])
 
 
-def _run(tmp: Path, field: str, value: str):
+def _run(tmp: Path, field: str, value: str, gid: str = GID):
     """Drive the real CLI update-goal. --override-uncommitted is not a workaround: the close
     path also runs gates.uncommitted_work, which inspects the REAL repo working tree and not this
     test's tmp world, so without it these cases pass or fail by whether the repo is dirty.
@@ -76,15 +76,15 @@ def _run(tmp: Path, field: str, value: str):
                 "MIND_META": str(tmp / "meta"), "MIND_AGENT": "alpha",
                 "MIND_AGENT_DIR": str(tmp / "agent")})
     return subprocess.run(
-        [sys.executable, str(ASP_PY), "--source", "world", "update-goal", GID, field, value,
+        [sys.executable, str(ASP_PY), "--source", "world", "update-goal", gid, field, value,
          "--override-uncommitted", "hermetic deferred-outcomes test; repo dirtiness is unrelated"],
         capture_output=True, text=True, env=env, cwd=str(PROJECT_ROOT), timeout=120)
 
 
-def _stored(tmp: Path) -> dict:
+def _stored(tmp: Path, gid: str = GID) -> dict:
     for line in (tmp / "world" / "aspirations.jsonl").read_text(encoding="utf-8").splitlines():
         for g in json.loads(line).get("goals", []):
-            if g["id"] == GID:
+            if g["id"] == gid:
                 return g
     raise AssertionError("goal vanished from the tmp world")
 
@@ -207,6 +207,70 @@ class TestRedeferralLiveness:
         _seed(control)
         _refused_by_the_gate(_run(control, "deferred_outcomes", json.dumps([_redeferred("g-115-91")])),
                              "names no goal", "readable queue")
+
+
+class TestTheOwnersMark:
+    """A close that hands an outcome on hands the owner's ask on with it (the CLI half)."""
+
+    REST, PARKED = "g-115-91", "g-115-92"
+    ROW = f"OUTCOME 1: NOT MET - nobody read the live run; deferred to {REST}"
+
+    def _close(self, tmp: Path, origin: str, note: str = ROW, **carrier_over) -> dict:
+        """Close GID with `note`, a parked goal beside the carrier; the carrier as it is then stored."""
+        _seed(tmp, others=[{**_rec(self.REST), **carrier_over}, _rec(self.PARKED, "candidate")],
+              origin_signal=origin, verification={"outcomes": ["the live run was read"]}, outcome_note=note)
+        res = _run(tmp, "status", "completed")
+        assert res.returncode == 0, _blob(res)[-1500:]
+        assert _stored(tmp)["status"] == "completed"
+        return _stored(tmp, self.REST)
+
+    def test_the_goal_that_holds_the_rest_of_the_owners_ask_is_marked(self, tmp_path):
+        carrier = self._close(tmp_path, "user_directive")
+        assert [e["from_goal"] for e in carrier["deferred_outcomes"]] == [GID]
+        mark = carrier["owner_ask_provenance"]
+        assert mark["kind"] == "inherited" and GID in mark["reason"]
+
+    def test_the_rest_of_the_fleets_own_goal_is_handed_on_without_a_mark(self, tmp_path):
+        carrier = self._close(tmp_path, "maintain:a fix")  # the control: the same close, no owner
+        assert [e["from_goal"] for e in carrier["deferred_outcomes"]] == [GID]
+        assert "owner_ask_provenance" not in carrier
+
+    def test_a_carrier_that_was_handed_the_entry_by_hand_is_marked_too(self, tmp_path):
+        held = _entry(from_goal=GID, outcome_index=1)
+        carrier = self._close(tmp_path, "user_directive", deferred_outcomes=[held])
+        assert carrier["deferred_outcomes"] == [held], "the entry it holds is neither doubled nor changed"
+        assert carrier["owner_ask_provenance"]["kind"] == "inherited"
+
+    def test_a_goal_that_a_plain_sentence_names_is_marked_too(self, tmp_path):
+        """No marker word in it, so nothing but the words "carried by" tells who holds the rest."""
+        carrier = self._close(tmp_path, "user_directive", f"Read part a. The rest is carried by {self.REST}.")
+        assert carrier["owner_ask_provenance"]["kind"] == "inherited"
+        assert "deferred_outcomes" not in carrier
+
+    def test_the_entry_and_the_mark_pass_over_a_goal_that_cannot_hold_them(self, tmp_path):
+        carrier = self._close(tmp_path, "user_directive", self.ROW + f", found with {self.PARKED}")
+        assert [e["from_goal"] for e in carrier["deferred_outcomes"]] == [GID]
+        assert carrier["owner_ask_provenance"]["kind"] == "inherited"
+        parked = _stored(tmp_path, self.PARKED)
+        assert "deferred_outcomes" not in parked and "owner_ask_provenance" not in parked
+
+    def test_the_owners_rest_is_not_left_with_a_parked_goal(self, tmp_path):
+        note = f"Read part a. The rest is carried by {self.PARKED}."
+        _seed(tmp_path, others=[_rec(self.PARKED, "candidate")], origin_signal="user_directive", outcome_note=note)
+        res = _run(tmp_path, "status", "completed")
+        _refused_by_the_gate(res, f"outcome_note leaves what the owner asked for with {self.PARKED}, which is parked",
+                             "the rest is parked")
+        assert f'The sentence: "The rest is carried by {self.PARKED}."' in _blob(res)
+        assert f"aspirations-update-goal.sh --source <its queue> {self.PARKED} priority HIGH" in _blob(res)
+        assert _stored(tmp_path)["status"] == "pending"
+        fleets = tmp_path / "control"  # the same close of the fleet's own goal
+        _seed(fleets, others=[_rec(self.PARKED, "candidate")], origin_signal="maintain:a fix", outcome_note=note)
+        assert _run(fleets, "status", "completed").returncode == 0
+        # The step the refusal names: raised, that goal is committed and the same close lands.
+        assert _run(tmp_path, "priority", "HIGH", gid=self.PARKED).returncode == 0
+        ok = _run(tmp_path, "status", "completed")
+        assert ok.returncode == 0, _blob(ok)[-1500:]
+        assert _stored(tmp_path, self.PARKED)["owner_ask_provenance"]["kind"] == "inherited"
 
 
 def _append(entry):

@@ -46,6 +46,6 @@ invoke /aspirations-evolve with: fired_triggers, aspiration state.
 
 1. Gap analysis (overlap check).
 2. Scope classification (sprint / project / initiative).
-3. Sprint: auto-generate 2-5 goals via /decompose. Project+: invoke
-   /create-aspiration --plan.
+3. Sprint: file the fewest goals that reach the purpose, often one.
+   Project+: invoke /create-aspiration --plan.
 4. Enforce cap. Log. Create via `aspirations-add.sh`.

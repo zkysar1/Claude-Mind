@@ -216,10 +216,9 @@ REAL_SHAPES = [
     "ops-ssh.sh returns rc=255 connecting to the operator box",
     "word " * 60,
 ]
-# The producers' shapes (2026-12-11): Layer-D, board sweep, drift and
-# reason-less audits, blocker filing, and the closure sweep's subject-first form.
+# The producers' shapes (2026-12-11): Layer-D, board sweep, the reason-less
+# audit, blocker filing, and the closure sweep's subject-first form.
 HEADS = [("Unblock: deploy", DASH, ""), ("Apply: implement", DASH, ""),
-         ("Investigate: defer date passed", DASH, ""),
          ("Investigate: 2 blocked goals name no blocker", DASH, ""), ("Unblock:", " ", ""),
          ("Investigate:", " ", " — stranded, PR unmerged")]
 

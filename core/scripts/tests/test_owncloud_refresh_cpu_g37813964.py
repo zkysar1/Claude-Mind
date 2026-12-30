@@ -8,8 +8,10 @@ case the cut must refuse), because an absence-shaped assertion is also what a de
 
   A. PEEK MEMO. _manifest_peek keeps the manifest parse, keyed on the identity of the base file and the
      journal. Every stamp appended a journal line, which moved the identity, so the next peek parsed 166,000
-     entries again (0.15 to 0.2 s). The append now carries the memo across itself, and only when it provably
-     changed nothing else. _overwrite_decision reads its baseline through the peek.
+     entries again (0.15 to 0.2 s). The next reader now carries the memo forward by the journal's new lines,
+     whoever wrote them, and only when nothing else can have changed (g-353-13867; until then the append did it,
+     for its own lines alone, and only the peek used the memo). _overwrite_decision reads its baseline through
+     the peek.
   B. JOINED MD5. A composite join proves md5(joined bytes) == the head's joined_md5 before it returns, so the
      baseline stamp takes that md5 and does not hash the same bytes again.
   C. ONE READ. _overwrite_decision reads and hashes the mirror; the composite join is handed those bytes and
@@ -18,18 +20,23 @@ case the cut must refuse), because an absence-shaped assertion is also what a de
 
 Pinned:
   A1  peeks over an unchanged manifest parse it once
-  A2  an own append leaves the memo exact: the next peek parses nothing, and the memo equals a fresh parse
+  A2  an own append leaves nothing to parse: the next peek applies its lines, and the memo equals a fresh parse
   A3  seeded random appends, removals, folds and another writer's lines: the memo always equals a fresh parse
-  A4  a line another writer appended since the memo was built is never lost by following our own append
-  A5  a journal that grew by more than our lines is not followed
+  A4  a line another writer appended since the memo was built is followed with our own, without a parse
+  A5  a fold between the look at the files and the journal read is not followed
   A6  a journal that is not the file the memo was built over is not followed
-  A7  a line the strict reader refuses retires the memo, and the next peek raises
+  A7  a line the strict reader refuses makes every peek raise until it is gone, and never becomes the memo
   A8  the first append over a base with no journal file is followed
-  A9  an append that drops a cut-short tail is not followed, and reads right
+  A9  an append that drops a cut-short tail is followed, and reads right
   A10 a fold retires the memo, and the next peek reads the same manifest
-  A11 following an append builds a new dict: the one a concurrent peek holds is not edited
+  A11 following the journal builds a new dict: the one a concurrent peek holds is not edited
   A12 a walk over many files reads each baseline through one parse; a manifest corrupted after a peek fails
       closed; a second waited refresh in one process parses no manifest
+  A13 _load_manifest_strict and the tail pull answer from the same parse, and the dict a caller gets is its own
+  A14 a fold rebuilds the base from the files: a wrong memo never reaches the disk
+  A15 while other processes append and fold, the memo equals a fresh parse at every look
+  A16 a journal line read before its line end was written is applied once the end is there
+  A17 threads that meet over a manifest nobody has parsed yet parse it once, not once each
   B1  joined_md5 names the md5 of the file a head joins to, and nothing for anything else
   B2  _baseline_entry takes a 32-character md5 as given and hashes anything else
   B3  a waited composite refresh stamps the md5 of the bytes it installed, also when the head moves during
@@ -51,7 +58,10 @@ import hashlib
 import json
 import os
 import random
+import subprocess
 import sys
+import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -107,15 +117,30 @@ def _foreign_append(k, v):
 
 
 def _count_parses(monkeypatch):
-    """The whole-manifest strict parses from here on, one entry each."""
+    """The whole-manifest reads from here on, one entry each."""
     calls = []
-    real = ocs._load_manifest_strict
+    real = ocs._read_manifest_whole
 
-    def counting():
+    def counting(strict):
         calls.append(1)
-        return real()
+        return real(strict)
 
-    monkeypatch.setattr(ocs, "_load_manifest_strict", counting)
+    monkeypatch.setattr(ocs, "_read_manifest_whole", counting)
+    return calls
+
+
+def _count_follows(monkeypatch):
+    """The memos carried forward by the journal from here on, one entry each."""
+    calls = []
+    real = ocs._follow_journal
+
+    def counting(cached, ident):
+        got = real(cached, ident)
+        if got is not None:
+            calls.append(1)
+        return got
+
+    monkeypatch.setattr(ocs, "_follow_journal", counting)
     return calls
 
 
@@ -124,7 +149,7 @@ def _fresh():
     return ocs._read_manifest_files(strict=True)
 
 
-# --- A. the peek memo follows this process's own appends ----------------------------------------------
+# --- A. the memo follows the journal -------------------------------------------------------------------
 def test_peeks_over_an_unchanged_manifest_parse_it_once(monkeypatch):
     ocs._save_manifest({"world/f%d.md" % i: E(i) for i in range(5)})
     parses = _count_parses(monkeypatch)
@@ -141,8 +166,8 @@ def test_an_own_append_leaves_the_memo_exact_so_the_next_peek_parses_nothing(mon
 
     _append({"world/a.md": E(3), "world/c.md": E(4), "world/b.md": None})
 
-    assert ocs._MANIFEST_PEEK[0] == ocs._peek_ident(), "the append did not carry the memo to the files' new identity"
     assert ocs._manifest_peek("world/a.md") == E(3)
+    assert ocs._MANIFEST_PEEK[0] == ocs._peek_ident(), "the peek did not carry the memo to the files' new identity"
     assert ocs._manifest_peek("world/c.md") == E(4)
     assert ocs._manifest_peek("world/b.md") is None  # a removal line is applied too
     assert len(parses) == 1, "the append retired the memo: the next peek parsed the whole manifest again"
@@ -152,6 +177,7 @@ def test_an_own_append_leaves_the_memo_exact_so_the_next_peek_parses_nothing(mon
 @pytest.mark.parametrize("seed", range(6))
 def test_the_memo_equals_a_fresh_parse_through_random_appends_folds_and_other_writers_lines(monkeypatch, seed):
     rng = random.Random(seed)
+    follows = _count_follows(monkeypatch)
     monkeypatch.setattr(ocs, "_JOURNAL_FOLD_BYTES", 700)  # the journal folds every few appends
     keys = ["world/f%d.md" % i for i in range(8)]
     ocs._save_manifest({k: E(i) for i, k in enumerate(keys[:4])})
@@ -166,70 +192,74 @@ def test_the_memo_equals_a_fresh_parse_through_random_appends_folds_and_other_wr
         for k in keys:
             assert ocs._manifest_peek(k) == want.get(k), (seed, step, k)
         assert ocs._MANIFEST_PEEK[1] == want, (seed, step)
+    assert len(follows) > 20, "the control: the memo was read afresh and not followed"
 
 
-def test_a_line_another_writer_appended_since_the_memo_was_built_is_never_lost():
+def test_a_line_another_writer_appended_since_the_memo_was_built_is_followed_with_our_own(monkeypatch):
     ocs._save_manifest({"world/a.md": E(1)})
     assert ocs._manifest_peek("world/a.md") == E(1)  # the memo is over the files as they are now
+    parses = _count_parses(monkeypatch)
     _foreign_append("world/x.md", E(7))  # another writer appends; the memo is not told
     _append({"world/a.md": E(3)})  # our append finds the journal already moved
 
     assert ocs._manifest_peek("world/x.md") == E(7), "following our append lost the other writer's line"
     assert ocs._manifest_peek("world/a.md") == E(3)
+    assert parses == [], "another writer's line cost a parse of the whole manifest"
     assert ocs._MANIFEST_PEEK[1] == _fresh()
 
 
-def test_a_journal_that_grew_by_more_than_our_lines_is_not_followed():
-    ocs._save_manifest({"world/a.md": E(1)})
-    ocs._manifest_peek("world/a.md")
-    before = ocs._peek_ident()
-    b = ocs._base_tag(before[1])
-    ours = (json.dumps({"k": "world/a.md", "v": E(3), "b": b}) + "\n").encode("utf-8")
-    theirs = (json.dumps({"k": "world/x.md", "v": E(7), "b": b}) + "\n").encode("utf-8")
-    with open(ocs._journal_path(), "ab") as f:  # ours lands, and so does another writer's line
-        f.write(ours + theirs)
+def test_a_fold_between_the_look_at_the_files_and_the_journal_read_is_not_followed(monkeypatch):
+    k = "world/k.md"
+    ocs._save_manifest({k: E(1)})
+    assert ocs._manifest_peek(k) == E(1)  # built over an empty journal, so any journal begins with its bytes
+    _append({k: E(2)})
+    real, fired = Path.read_bytes, []
 
-    ocs._peek_follow_append(before, b, ours, os.stat(ocs._journal_path()))
+    def fold_then_read(self):
+        if self == ocs._journal_path() and not fired:
+            fired.append(1)
+            with ocs._manifest_lock():  # another writer: the line goes into the base, and the journal is emptied
+                ocs._fold_manifest_journal()
+        return real(self)
 
-    assert ocs._MANIFEST_PEEK[0] == before, "followed an append that was not the only change to the journal"
-    assert ocs._manifest_peek("world/x.md") == E(7)
-    assert ocs._manifest_peek("world/a.md") == E(3)
+    monkeypatch.setattr(Path, "read_bytes", fold_then_read)
+    assert ocs._manifest_peek(k) == E(2), "the emptied journal was read as nothing new"
+    assert fired
 
 
-def test_a_journal_that_is_not_the_file_the_memo_was_built_over_is_not_followed():
+def test_a_journal_that_is_not_the_file_the_memo_was_built_over_is_not_followed(monkeypatch):
     ocs._save_manifest({"world/a.md": E(1)})
     _append({"world/z.md": E(9)})
     ocs._manifest_peek("world/a.md")
-    before = ocs._peek_ident()
-    b = ocs._base_tag(before[1])
-    ours = (json.dumps({"k": "world/a.md", "v": E(3), "b": b}) + "\n").encode("utf-8")
+    ours = (_line("world/a.md", E(3)) + "\n").encode("utf-8")
     # the journal was swapped for another file of the same size under us, and our line is on the new one
     replaced = ocs._journal_path().read_bytes().replace(b"world/z.md", b"world/y.md")
-    assert len(replaced) == before[2][2]
+    assert len(replaced) == ocs._peek_ident()[2][2]
     tmp = ocs._journal_path().with_name("journal.swap")
     tmp.write_bytes(replaced + ours)
     os.replace(tmp, ocs._journal_path())
+    parses = _count_parses(monkeypatch)
 
-    ocs._peek_follow_append(before, b, ours, os.stat(ocs._journal_path()))
-
-    assert ocs._MANIFEST_PEEK[0] == before, "followed an append over a journal the memo was not built from"
     assert ocs._manifest_peek("world/y.md") == E(9)
-    assert ocs._manifest_peek("world/z.md") is None
+    assert ocs._manifest_peek("world/z.md") is None, "followed a journal the memo was not built from"
+    assert ocs._manifest_peek("world/a.md") == E(3)
+    assert len(parses) == 1
 
 
-def test_a_line_the_strict_reader_refuses_retires_the_memo_and_the_next_peek_raises():
+def test_a_line_the_strict_reader_refuses_makes_every_peek_raise_until_it_is_gone():
     ocs._save_manifest({"world/a.md": E(1)})
+    _append({"world/b.md": E(2)})
     ocs._manifest_peek("world/a.md")
-    before = ocs._peek_ident()
-    bad = b"this is not a journal line\n"
+    good = ocs._journal_path().read_bytes()
     with open(ocs._journal_path(), "ab") as f:
-        f.write(bad)
+        f.write(b"this is not a journal line\n")
 
-    ocs._peek_follow_append(before, ocs._base_tag(before[1]), bad, os.stat(ocs._journal_path()))
+    for _ in range(2):  # the memo does not hide the line, and the failed read does not become the memo
+        with pytest.raises(ValueError):
+            ocs._manifest_peek("world/a.md")
 
-    assert ocs._MANIFEST_PEEK is None
-    with pytest.raises(ValueError):
-        ocs._manifest_peek("world/a.md")
+    ocs._journal_path().write_bytes(good)
+    assert ocs._manifest_peek("world/b.md") == E(2)
 
 
 def test_the_first_append_over_a_base_with_no_journal_file_is_followed(monkeypatch):
@@ -246,7 +276,7 @@ def test_the_first_append_over_a_base_with_no_journal_file_is_followed(monkeypat
     assert len(parses) == 1
 
 
-def test_an_append_that_drops_a_cut_short_tail_is_not_followed_and_reads_right(monkeypatch):
+def test_an_append_that_drops_a_cut_short_tail_is_followed_and_reads_right(monkeypatch):
     ocs._save_manifest({})
     ocs._journal_path().write_text(
         _line("world/a.md", {"md5": "a"}) + "\n" + _line("world/b.md", {"md5": "b"})[:30], encoding="utf-8")
@@ -258,7 +288,7 @@ def test_an_append_that_drops_a_cut_short_tail_is_not_followed_and_reads_right(m
     assert ocs._manifest_peek("world/c.md") == {"md5": "c"}
     assert ocs._manifest_peek("world/a.md") == {"md5": "a"}
     assert ocs._manifest_peek("world/b.md") is None  # the cut-short line is gone, as the strict reader says
-    assert len(parses) == 1  # the append changed more than its lines, so the memo was read again, once
+    assert parses == []  # the dropped line was never in the memo, so the new one still follows it
     assert ocs._MANIFEST_PEEK[1] == _fresh()
 
 
@@ -291,17 +321,149 @@ def test_a_fold_retires_the_memo_and_the_next_peek_reads_the_same_manifest(monke
     assert ocs._MANIFEST_PEEK[1] == want
 
 
-def test_following_an_append_builds_a_new_dict_and_leaves_the_one_a_concurrent_peek_holds():
+@pytest.mark.parametrize("memo_before", [True, False], ids=["met-by-following", "met-by-a-whole-read"])
+def test_a_line_whose_end_is_still_missing_is_applied_once_the_end_is_there(memo_before):
+    ocs._save_manifest({"world/a.md": E(1)})
+    if memo_before:
+        ocs._manifest_peek("world/a.md")
+    with open(ocs._journal_path(), "ab") as f:
+        f.write(_line("world/b.md", E(2)).encode("utf-8"))
+    assert ocs._manifest_peek("world/b.md") is None  # the control: without its end the strict reader skips it
+
+    with open(ocs._journal_path(), "ab") as f:
+        f.write(b"\n")
+
+    assert ocs._manifest_peek("world/b.md") == E(2), "the memo counted a line as applied that it had skipped"
+    assert ocs._MANIFEST_PEEK[1] == _fresh()
+
+
+@pytest.mark.parametrize("reader", ["_read_manifest_whole", "_follow_journal"])
+def test_a_line_that_lands_right_after_the_read_is_seen_by_the_next_peek(monkeypatch, reader):
+    ocs._save_manifest({"world/a.md": E(1)})
+    if reader == "_follow_journal":
+        ocs._manifest_peek("world/a.md")  # a memo to follow from
+        _append({"world/b.md": E(2)})
+    real, read = getattr(ocs, reader), []
+
+    def read_then_append(*args, **kw):
+        got = real(*args, **kw)
+        if not read:
+            read.append(got)
+            _foreign_append("world/late.md", E(9))
+        return got
+
+    monkeypatch.setattr(ocs, reader, read_then_append)
+    assert ocs._manifest_peek("world/late.md") is None  # the control: the line came after this read
+    assert read and read[0] is not None
+
+    assert ocs._manifest_peek("world/late.md") == E(9), "the older content was kept under the files' newer identity"
+
+
+def test_following_the_journal_builds_a_new_dict_and_leaves_the_one_a_concurrent_peek_holds():
     ocs._save_manifest({"world/a.md": E(1)})
     ocs._manifest_peek("world/a.md")
     held = ocs._MANIFEST_PEEK[1]
     snapshot = dict(held)
 
     _append({"world/a.md": E(3), "world/n.md": E(4)})
+    assert ocs._manifest_peek("world/n.md") == E(4)
 
-    assert held == snapshot, "the append edited the dict a concurrent peek may be reading"
+    assert held == snapshot, "the peek edited the dict a concurrent peek may be reading"
     assert ocs._MANIFEST_PEEK[1] is not held
     assert ocs._MANIFEST_PEEK[1] == _fresh()
+
+
+def test_every_strict_reader_shares_one_parse_and_gets_a_dict_of_its_own(monkeypatch):
+    ocs._save_manifest({"world/a.md": E(1), "world/b.md": E(2)})
+    parses = _count_parses(monkeypatch)
+    mine = ocs._load_manifest_strict()
+    assert mine == {"world/a.md": E(1), "world/b.md": E(2)}
+    mine["world/a.md"] = E(9)
+    del mine["world/b.md"]
+    mine["world/n.md"] = E(3)
+
+    assert ocs._load_manifest_strict() == {"world/a.md": E(1), "world/b.md": E(2)}, "a caller edited the memo"
+    assert ocs._manifest_peek("world/a.md") == E(1)
+    ocs._commit_manifest(mine, {"world/a.md": E(1), "world/b.md": E(2)})  # what a pass changed since its load
+    assert ocs._load_manifest_strict() == {"world/a.md": E(9), "world/n.md": E(3)}
+    assert len(parses) == 1
+
+
+def test_threads_that_meet_over_an_unread_manifest_parse_it_once(monkeypatch):
+    """At a daemon's start and after every fold: a parse of 68 MB holds 300 MB while it runs."""
+    ocs._save_manifest({"world/a.md": E(1)})
+    real, parses = ocs._read_manifest_whole, []
+
+    def slow(strict):
+        parses.append(strict)
+        time.sleep(0.3)  # long enough for every thread to arrive meanwhile
+        return real(strict)
+
+    monkeypatch.setattr(ocs, "_read_manifest_whole", slow)
+    start, got = threading.Barrier(6, timeout=20), []
+
+    def peek():
+        start.wait()
+        got.append(ocs._manifest_peek("world/a.md"))
+
+    threads = [threading.Thread(target=peek) for _ in range(6)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(30)
+    assert got == [E(1)] * 6
+    assert parses == [True]
+
+
+def test_a_fold_rebuilds_the_base_from_the_files_and_never_from_the_memo():
+    ocs._save_manifest({"world/a.md": E(1)})
+    _append({"world/b.md": E(2)})
+    ocs._manifest_peek("world/a.md")
+    ident, _m, raw = ocs._MANIFEST_PEEK
+    ocs._MANIFEST_PEEK = (ident, {"world/wrong.md": E(9)}, raw)  # a memo gone wrong, as no known path makes it
+    assert ocs._manifest_peek("world/wrong.md") == E(9)  # the control: it is what the readers are served
+
+    with ocs._manifest_lock():
+        ocs._fold_manifest_journal()
+
+    assert json.loads(ocs._manifest_path().read_text(encoding="utf-8")) == {"world/a.md": E(1), "world/b.md": E(2)}
+    assert ocs._load_manifest_strict() == {"world/a.md": E(1), "world/b.md": E(2)}
+
+
+_WRITER = """
+import random, sys, time
+sys.path.insert(0, sys.argv[1])
+import owncloud_sync as ocs
+ocs._JOURNAL_FOLD_BYTES = 1500
+rng = random.Random(int(sys.argv[2]))
+for n in range(60):
+    entry = rng.choice([None, {"mtime": n, "md5": "%032x" % rng.getrandbits(64)}])
+    with ocs._manifest_lock():
+        ocs._append_manifest_changes({"world/f%d.md" % rng.randrange(12): entry})
+    time.sleep(rng.random() / 100)  # or one process takes the lock all its turns in a row
+"""
+
+
+def test_while_other_processes_append_and_fold_the_memo_equals_a_fresh_parse_at_every_look(monkeypatch):
+    ocs._save_manifest({"world/f%d.md" % i: E(i) for i in range(6)})
+    ocs._manifest_peek("world/f1.md")
+    follows, bases = _count_follows(monkeypatch), set()
+    writers = [subprocess.Popen([sys.executable, "-c", _WRITER, str(SCRIPT_DIR), str(seed)]) for seed in range(3)]
+    looks = 0
+    try:
+        while any(w.poll() is None for w in writers):
+            before = _fresh()
+            got = ocs._load_manifest_strict()  # as every reader does it: no lock, a writer may be in the middle
+            bases.add(ocs._MANIFEST_PEEK[0][1])
+            if _fresh() == before:  # nobody was: what both fresh parses saw is the truth
+                assert got == before, looks
+                looks += 1
+    finally:
+        for w in writers:
+            w.kill()
+            w.wait()
+    assert [w.returncode for w in writers] == [0, 0, 0]
+    assert looks > 20 and len(follows) > 10 and len(bases) > 3, (looks, len(follows), len(bases))  # the controls
 
 
 # --- the S3 double and the backend -----------------------------------------------------------------
@@ -737,6 +899,30 @@ def test_a_plain_stores_tail_pull_runs_with_no_copy_of_the_mirror_held(cloud, tm
     assert held.after_verdict == {"raw": first, "md5": _md5(first)}, "the verdict did not hold the bytes: nothing to let go of"
     assert held.seen["_range_tail_pull"] == {}, "the mirror was held a second time while the tail was pulled"
     assert p.read_bytes() == grown
+
+
+def test_a_tail_pull_takes_its_baseline_from_the_shared_parse(cloud, tmp_path, monkeypatch):
+    be = _backend(tmp_path, cloud)
+    p = tmp_path / "world" / "board" / "general.jsonl"
+    key = be._s3_key(p)
+    first = b"".join(b'{"n": %d, "pad": "%s"}\n' % (n, b"x" * 200) for n in range(400))
+    grown = first + b"".join(b'{"n": %d, "pad": "%s"}\n' % (n, b"y" * 200) for n in range(400, 440))
+    cloud.put_object(Bucket=BUCKET, Key=key, Body=first)
+    be.refresh(p)
+    ocs._manifest_peek(be._rel(p))
+    cloud.put_object(Bucket=BUCKET, Key=key, Body=grown)
+    parses, tails, real = _count_parses(monkeypatch), [], be._range_tail_pull
+
+    def tail(*args, **kw):
+        tails.append(real(*args, **kw))
+        return tails[-1]
+
+    monkeypatch.setattr(be, "_range_tail_pull", tail)
+    be.refresh(p)
+
+    assert p.read_bytes() == grown
+    assert len(tails) == 1 and tails[0] is not None  # the control: the tail was pulled, not the whole object
+    assert parses == [], "the tail pull parsed the whole manifest for one entry"
 
 
 def test_a_composite_download_hands_the_mirror_bytes_to_the_join_and_lets_go_after_it(cloud, tmp_path, monkeypatch):

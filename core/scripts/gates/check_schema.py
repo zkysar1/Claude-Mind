@@ -182,6 +182,9 @@ SELF_PASSING_REASONS = (
     # Correct verdict is vacuous-with-warning (filing allowed, LLM verify still owes
     # the work) -- which is what classify() already produces without consulting this.
     "declared not machine-checkable",
+    # A stored wait that opens on its time limit (net_at, ). It belongs to
+    # verification.preconditions: the daemon takes the key off a completion check it stores.
+    "reached, the event was NOT seen:",
 )
 
 

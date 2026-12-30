@@ -14,7 +14,7 @@ These tests pin the ACCEPTANCE criteria from g-115-2201:
   - A framework-deep close that DID consult (performed=true) resets the streak.
   - Fail-open: bad input yields a no-op decision, never a spurious trip.
 
-Pattern: same importlib + sys.path shape as test_defer_drift_check.py (the
+Pattern: same importlib + sys.path shape as test_reason_less_blocked_check.py (the
 script name has hyphens, so it cannot be a plain `import`).
 """
 

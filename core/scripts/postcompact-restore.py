@@ -11,7 +11,7 @@ and reasoning snapshot. No aggressive truncation — fresh context has full budg
 That banner is the reducer's. A worker Body gets its own shorter one: its
 binding, the goal it holds, and the worker-loop re-entry (g-375-04). A
 game-character Mind gets three lines that send it back to its own loop
-(g-384-14), and the lines it kept. A resident (the Zak-Code harness: ZAKCODE_SESSION set, CLAUDECODE unset)
+(g-384-14), and the lines it kept, and so does a Mind that runs v2. A resident (the Zak-Code harness: ZAKCODE_SESSION set, CLAUDECODE unset)
 keeps the reducer's banner, but its IDENTITY and ACTION lines name the loop's entry
 scripts in place of "Re-enter /aspirations loop": a compaction has just discarded
 the loop skill, and re-entering it reloads the whole body (g-374-3030).
@@ -1021,7 +1021,8 @@ def _kept_lines():
     other Mind. Contract: core/config/conventions/body-manners.md."""
     try:
         import body_manners
-        return body_manners.kept_for(AGENT_DIR, WORLD_DIR)
+        # The home-files line rides with them: a compaction takes it out of the context as it takes the kept lines ().
+        return body_manners.home_files_for() + body_manners.kept_for(AGENT_DIR, WORLD_DIR)
     except Exception as exc:  # the banner goes on without them
         log(f"kept lines not read: {type(exc).__name__}: {exc}")
         return []
@@ -1101,6 +1102,18 @@ def main():
             *_small_loop_kept_lines(),
             "Your FIRST action: Skill('character-loop'), then run its loop: bash core/scripts/character-next.sh"
             " (Bash timeout 600000 ms)",
+            "===========================================",
+        ]))
+        return
+
+    if os.environ.get("LOOP_PROFILE") == "v2":
+        # The same for a Mind that runs v2: its round goes on in the background while its context is cut.
+        log("v2 restore")
+        print("\n".join([
+            "=== CONTEXT RESTORED (post-compaction, v2) ===",
+            "This Mind runs v2, not the aspirations loop.",
+            *_kept_lines(),
+            "Your FIRST action: Skill('v2-run'), then do what it says; a round that still runs gives way to the new one",
             "===========================================",
         ]))
         return

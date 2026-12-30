@@ -55,6 +55,7 @@ from pathlib import Path
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPT_DIR))
+from _claude_records import project_dirs  # noqa: E402
 from _xtrace_credential_predicate import offending, CheckIncomplete  # noqa: E402
 
 # Corpus files worth scanning: anything that can instruct a command.
@@ -82,14 +83,6 @@ def _search_dirs(project_root):
     if world:
         dirs.append(str(Path(world) / "scripts"))
     return dirs
-
-
-def _default_transcripts_dir(project_root):
-    """Claude Code transcripts dir. Same convention as
-    aspirations-rejection-audit.py: ~/.claude/projects/<dashified-path>."""
-    s = str(Path(project_root).resolve()).replace("\\", "/")
-    dashified = s.replace(":", "-").replace("/", "-")
-    return Path(os.path.expanduser("~/.claude/projects")) / dashified
 
 
 def _scripts_in(command, project_root, search_dirs):
@@ -150,14 +143,13 @@ def _bash_commands(record):
             yield cmd
 
 
-def scan_transcripts(transcripts_dir, since_hours, project_root, search_dirs):
+def scan_transcripts(dirs, since_hours, project_root, search_dirs):
     hits = []
-    tdir = Path(transcripts_dir)
-    if not tdir.is_dir():
-        return hits, "transcripts dir absent: {}".format(tdir)
+    if not any(d.is_dir() for d in dirs):
+        return hits, "transcripts dir absent: {}".format(", ".join(map(str, dirs)))
     cutoff = time.time() - since_hours * 3600
     scanned = 0
-    for path in sorted(tdir.glob("*.jsonl")):
+    for path in sorted(p for d in dirs for p in d.glob("*.jsonl")):
         try:
             if path.stat().st_mtime < cutoff:
                 continue
@@ -211,9 +203,10 @@ def main():
     corpus_hits = scan_corpus(root, search_dirs)
     runtime_hits, runtime_note = [], "runtime lane skipped (--corpus-only)"
     if not args.corpus_only:
-        tdir = args.transcripts_dir or _default_transcripts_dir(root)
+        dirs = ([args.transcripts_dir] if args.transcripts_dir
+                else project_dirs(args.project_root.resolve()))
         runtime_hits, runtime_note = scan_transcripts(
-            tdir, args.since_hours, root, search_dirs)
+            dirs, args.since_hours, root, search_dirs)
 
     hits = corpus_hits + runtime_hits
     # Only real (non-authoring) hits drive the exit code.

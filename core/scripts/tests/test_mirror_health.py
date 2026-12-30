@@ -3,7 +3,7 @@
 
 Covers the pure classifier (verdict boundaries), the file-reading probe
 (RUNTIME_DIR override, backend gate), and the watchdog MirrorWedgeProbe
-episode state machine (N-consecutive-ticks fire-once, cleared transition,
+episode state machine (fires once after the wait, cleared transition,
 unknown-holds-state). Goal filing is stubbed — no store writes.
 """
 
@@ -16,6 +16,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -121,15 +122,22 @@ def _mk_probe(wd, tmp_path, verdicts, filed_log):
     return probe, FakeMH
 
 
-def _run_ticks(probe, fake_mh, n):
-    real = sys.modules.get("mirror_health")
+_HOUR = [0.0]                                         # the watchdog's clock while ticks run
+
+
+def _run_ticks(probe, fake_mh, n, hours=None):
+    """n ticks, one every `hours`: by default the whole wait, so that the second wedged tick files."""
+    real, g = sys.modules.get("mirror_health"), type(probe).check.__globals__
     sys.modules["mirror_health"] = fake_mh
+    clock, g["time"] = g["time"], SimpleNamespace(time=lambda: _HOUR[0] * 3600)
     try:
         out = []
         for _ in range(n):
             out.append(probe.check())
+            _HOUR[0] += hours or type(probe).WEDGED_HOURS_TO_FILE
         return out
     finally:
+        g["time"] = clock
         if real is not None:
             sys.modules["mirror_health"] = real
 
@@ -139,14 +147,22 @@ H = {"verdict": "healthy", "wedged_count": 0, "files": {}}
 U = {"verdict": "unknown", "wedged_count": 0, "files": {}}
 
 
-def test_probe_fires_once_after_n_consecutive_wedged(wd, tmp_path):
+def test_probe_fires_once_when_the_wedge_has_lasted(wd, tmp_path):
     filed = []
     probe, fake = _mk_probe(wd, tmp_path, [W, W, W], filed)
     t1, t2, t3 = _run_ticks(probe, fake, 3)
-    assert t1 == []                                   # tick 1: below N=2
+    assert t1 == []                                   # tick 1: just begun
     assert len(t2) == 1 and t2[0].event == "mirror_wedged"
     assert t3 == []                                   # episode-deduped
     assert len(filed) == 1                            # goal filed exactly once
+
+
+def test_a_wedge_that_clears_by_itself_files_nothing(wd, tmp_path):
+    """All three wedge goals of 24 to 26 December 2026 were closed by this probe after 0.3 to 0.7 hours."""
+    filed = []
+    probe, fake = _mk_probe(wd, tmp_path, [W] * 11 + [H] + [W] * 13, filed)
+    ticks = _run_ticks(probe, fake, 25, hours=0.25)   # wedged for 2.5 h, clear, wedged again: the wait begins anew
+    assert [len(t) for t in ticks] == [0] * 24 + [1] and len(filed) == 1
 
 
 def test_unknown_holds_state_between_wedged_ticks(wd, tmp_path):
@@ -173,7 +189,7 @@ def test_state_roundtrip_tick_persistence(wd, tmp_path):
     _run_ticks(probe, fake, 1)
     state = probe.to_dict()
     probe2, fake2 = _mk_probe(wd, tmp_path, [W], filed)
-    probe2.from_dict(state)
+    probe2.from_dict(json.loads(json.dumps(state)))
     assert probe2.consecutive_wedged == 1
     t = _run_ticks(probe2, fake2, 1)
     assert len(t[0]) == 1 and t[0][0].event == "mirror_wedged"  # resumes episode
@@ -252,27 +268,21 @@ def test_filing_failure_retries_next_tick(wd, tmp_path):
         def probe():
             return W
 
-    # Run ticks individually (NOT _run_ticks, which runs all N before returning
-    # so probe.fired would read only the FINAL state) — the fired flag must be
-    # checked BETWEEN ticks. 5 ticks of a persistent wedge: tick1 below N; ticks
-    # 2-3 attempt filing and FAIL (fired stays False → retry); tick4 succeeds
-    # (fired=True); tick5 deduped. Exactly 3 filing attempts.
-    real = sys.modules.get("mirror_health")
-    sys.modules["mirror_health"] = FakeMH
-    try:
-        assert probe.check() == []                       # tick1: consecutive=1 < N
-        assert probe.fired is False
-        e2 = probe.check()                               # tick2: attempt#1 fails
-        assert len(e2) == 1 and e2[0].event == "mirror_wedged"
-        assert probe.fired is False                      # NOT marked fired on failure
-        e3 = probe.check()                               # tick3: attempt#2 fails
-        assert len(e3) == 1 and probe.fired is False
-        e4 = probe.check()                               # tick4: attempt#3 lands
-        assert len(e4) == 1 and probe.fired is True      # marked fired on success
-        assert probe.check() == []                       # tick5: deduped after success
-    finally:
-        if real is not None:
-            sys.modules["mirror_health"] = real
+    # One tick at a time, because the fired flag must be checked BETWEEN ticks:
+    # tick1 the wait begins; ticks 2-3 attempt filing and FAIL (fired stays False
+    # → retry); tick4 succeeds (fired=True); tick5 deduped. Exactly 3 attempts.
+    def tick():
+        return _run_ticks(probe, FakeMH, 1)[0]
+
+    assert tick() == [] and probe.fired is False
+    e2 = tick()                                          # tick2: attempt#1 fails
+    assert len(e2) == 1 and e2[0].event == "mirror_wedged"
+    assert probe.fired is False                          # NOT marked fired on failure
+    e3 = tick()                                          # tick3: attempt#2 fails
+    assert len(e3) == 1 and probe.fired is False
+    e4 = tick()                                          # tick4: attempt#3 lands
+    assert len(e4) == 1 and probe.fired is True          # marked fired on success
+    assert tick() == []                                  # tick5: deduped after success
     assert len(attempts) == 3
     assert probe.fired is True
 
@@ -300,18 +310,11 @@ def test_dedup_return_marks_fired_no_respam(wd, tmp_path):
         def probe():
             return W
 
-    real = sys.modules.get("mirror_health")
-    sys.modules["mirror_health"] = FakeMH
-    try:
-        assert probe.check() == []                       # tick1: consecutive=1 < N
-        e2 = probe.check()                               # tick2: attempt → dedup
-        assert len(e2) == 1 and e2[0].event == "mirror_wedged"
-        assert probe.fired is True                       # dedup counts as covered
-        assert probe.check() == []                       # tick3: deduped, no re-emit
-        assert probe.check() == []                       # tick4: still deduped
-    finally:
-        if real is not None:
-            sys.modules["mirror_health"] = real
+    t1, e2, t3, t4 = _run_ticks(probe, FakeMH, 4)
+    assert t1 == []                                      # the wait begins
+    assert len(e2) == 1 and e2[0].event == "mirror_wedged"
+    assert probe.fired is True                           # dedup counts as covered
+    assert t3 == [] and t4 == []                         # deduped, no re-emit
     assert len(attempts) == 1                            # filed once, no spam
 
 
@@ -334,7 +337,6 @@ def test_persistent_wedge_reopens_latch_and_refiles(wd, tmp_path):
     """
     filed = []
     N = wd.MirrorWedgeProbe.WEDGED_TICKS_TO_REVALIDATE
-    assert N > wd.MirrorWedgeProbe.WEDGED_TICKS_TO_FILE, "revalidation must outlast the fire threshold"
     probe, fake = _mk_probe(wd, tmp_path, [W] * (N + 5), filed)
 
     _run_ticks(probe, fake, N - 1)

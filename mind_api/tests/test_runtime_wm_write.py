@@ -89,6 +89,25 @@ def test_half_an_emoji_in_one_slot_leaves_the_others_readable(running_daemon):
     assert _get(port, "/v1/wm/read", {"slot": "active_strategy", "json": "1"}) == (200, '"depth-first"\n')
 
 
+@pytest.mark.parametrize("query, want", [
+    ({"slot": "domain_data", "json": "1"}, lambda body: json.loads(body)),
+    ({"json": "1"}, lambda body: json.loads(body)["slots"]["domain_data"]),
+    ({}, lambda body: yaml.safe_load(body)["slots"]["domain_data"]),
+], ids=["slot", "whole file", "whole file as yaml"])
+def test_half_an_emoji_is_answered_in_valid_utf8_and_reads_back(running_daemon, query, want):
+    """_get decodes strictly, as the scripts do: encoding-select.sh and wm-entry-check.sh died here."""
+    _, port = running_daemon
+    _post(port, "/v1/wm/set", {"slot": "domain_data"}, '"the player said hi \\ud83d"')
+    status, body = _get(port, "/v1/wm/read", query)
+    assert (status, want(body)) == (200, "the player said hi \ud83d")
+
+
+def test_half_an_emoji_in_a_plain_text_answer_is_its_escape(running_daemon):
+    _, port = running_daemon
+    _post(port, "/v1/wm/set", {"slot": "domain_data"}, '"hi \\ud83d"')
+    assert _get(port, "/v1/wm/read", {"slot": "domain_data"}) == (200, "hi \\ud83d\n")
+
+
 def test_set_top_level_roundtrip(running_daemon):
     project_root, port = running_daemon
     agent_dir = project_root / "agents" / "alpha"

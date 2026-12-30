@@ -82,7 +82,7 @@ sys.path.insert(0, str(SCRIPT_DIR))
 # No fallbacks on these imports (guard-391): one that fails crashes the gate
 # with rc 1, which do_verify reports as a fault and proceeds past.
 from gates.closure_evidence import (  # noqa: E402
-    advisory_text, evaluate, open_claim_text, open_claims, refusal_text, remedy_lines,
+    CARRIER_STATUSES, advisory_text, evaluate, open_claim_text, open_claims, refusal_text, remedy_lines,
     scratch_citations)
 from _paths import PROJECT_ROOT, WORLD_DIR, META_DIR, SESSIONS_DIRNAME, agents_root  # noqa: E402
 from _gate_log import log as _gate_log  # noqa: E402
@@ -163,9 +163,8 @@ def carrier_lookup(carriers_json: str | None, goal_json: str | None):
             if not isinstance(recs, list):
                 raise LookupError("no record list: a failed query, or an absence this box "
                                   "cannot verify")
-            from gates.residual_work import ACTIVE_STATUSES
             found = [r.get("status") for r in recs if isinstance(r, dict)]
-            cache[gid] = next((s for s in found if s in ACTIVE_STATUSES),
+            cache[gid] = next((s for s in CARRIER_STATUSES if s in found),
                               found[0] if found else None)
         return cache[gid]
     return from_store

@@ -275,6 +275,9 @@ def cmd_mode_get(args):
         return
     val = read_file(SESSION_DIR / "agent-mode")
     if val is None:
+        print("[agent-mode] not set yet: no mode is on disk for this agent, so the safe floor is shown. "
+              "A /start sets the mode from its own command: the word after --mode, or autonomous when it has none.",
+              file=sys.stderr)
         print(DEFAULT_MODE)
     else:
         print(val)

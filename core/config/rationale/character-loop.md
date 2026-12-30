@@ -535,7 +535,8 @@ its original by a test:
   goal to rank 1); `human_blocked:` and `member_paused:` never expire (pinned to
   `_NEVER_EXPIRING_DEFER_PREFIXES` by a test), and `member_paused:` matters most here, since it is
   a member pausing a goal from the Planned board; any other reason holds until its set time +
-  `defer_reason_timeout_hours` (120 h), and a reason with no set time, or a set time ahead of now
+  `defer_reason_timeout_hours` (120 h), or until `words_wait_ends_at` when that is sooner (the
+  selector's own function, g-353-13847), and a reason with no set time, or a set time ahead of now
   (`hours_since` reads a negative age as absent), fails open, as the fleet's does, rather than
   freezing a goal no sweep in this profile would ever reclaim (guard-5957). The
   selector reads no per-goal `defer_reason_timeout` (only `_wake_timers.py` does, for wake times,

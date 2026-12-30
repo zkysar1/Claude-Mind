@@ -113,6 +113,17 @@ those are named. The goal in the command stays a gap in each case, because words
 to cheer up the gardener shares its words with "Write a poem about the lamp by the gate", and a ready command for that goal would
 have made the lamp's entry close the poem (g-374-18035).
 
+## Why the asks show a whole title
+
+The asks named each goal by the first 40 characters of its title, with nothing to show that something was missing. A Mind read "Walk
+to a part of this place I have not ", put "been" behind it, walked, and closed the goal with its body's proof of the arrival. The
+title goes on "visited yet, note what it is for, and keep my map of this place up to date". Nothing the Mind read in that run said
+so, and it wrote no map. A Mind that got the same goal a day earlier read the whole title and began with the map (g-391-441).
+
+So the asks show a title whole, up to the longest one a character's work list takes, and one beyond that ends in dots. The small
+loop's first context keeps its 100 characters, because its picker hands out each goal with the whole title. A cut ends in dots there
+as well.
+
 ## Why the ask lists the keys
 
 In both runs whose aspire was refused, the Mind had aimed at the world's root, a key the body does not list, and then

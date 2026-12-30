@@ -413,10 +413,11 @@ def test_the_keep_ask_names_the_three_things_a_line_says_and_grows_no_longer():
     """: 17 of 68 kept lines (25.0%) named both an act and a result (), so the ask names what a line has
     to say: the situation, the act, and what the body log showed. It comes on a clock, so it may not grow: without those
     words it was 958 characters long when the log could not be read, and 1,059 with these three acts to cite. Only the
-    short form with nothing to cite grew by them, from 383. g-391-403 then added one line, the save run alone."""
+    short form with nothing to cite grew by them, from 383. g-391-403 then added one line, the save run alone. g-391-426
+    then added "and never a recalled note" to the two character forms that cite an entry (+31 each)."""
     acts = ("rowan-1.a", [_goal_entry(30), _goal_entry(20, "failed", title="fetch water"), _goal_entry(8, "stuck", title="light the lamp")])
-    for read, showed, most in ((None, "what your body log showed", 958), (acts, "what your body log showed", 1059),
-                               (("rowan-1.a", []), "what came of it", 465)):
+    for read, showed, most in ((None, "what your body log showed", 1043), (acts, "what your body log showed", 1126),
+                               (("rowan-1.a", []), "what came of it", 530)):
         ask = bm.keep_text({"since": iso(NOW)}, acts=read)
         assert f"that says three things: what the situation was, what you did, and {showed}." in " ".join(ask.split())
         assert len(ask) <= most + len(f"  Run the save {bm.SAVE_ALONE}.\n")
@@ -918,25 +919,33 @@ def test_a_bank_that_does_not_answer_is_asked_once_and_the_mind_goes_on(rowan, m
     assert asked == ["rb-1"] and "use counts stopped at rb-1" in capsys.readouterr().err
 
 
+def _kept_row(i):
+    return {"id": "rb-%d" % i, "title": "kept line %d" % i, "tags": ["kept-line"], "status": "active",
+            "created": "2026-12-19T10:00:00"}
+
+
 def _run_line(place, body):
     return bm.status(place.agent, place.root, place.world, NOW, run=body)["uses_run"]
 
 
 def test_the_runs_line_states_the_share_of_the_handed_back_lines_an_act_followed(rowan, counts):
     """What a DEV run's report quotes: rb-4 was handed back after the send, so no act has followed it yet. The next act's
-    result does not work, and only what worked before stays counted as worked. A new run starts again."""
-    looked_up(rowan, (150, ["rb-1", "rb-2"], {}), (130, ["rb-3"], {}), (90, ["rb-4"], {}))
+    result does not work, and only what worked before stays counted as worked. A new run starts again. rb-9 and guard-7 were
+    handed back too and are no kept lines, so the share leaves them out (the planted control)."""
+    _bank(rowan, [_kept_row(i) for i in (1, 2, 3, 4)] + [{"id": "rb-9", "title": "a recalled note", "status": "active"}])
+    looked_up(rowan, (150, ["rb-1", "rb-2", "rb-9"], {}), (130, ["rb-3", "guard-7"], {}), (90, ["rb-4"], {}))
     keep_aspire(rowan)
     body = BodyLog(ended(1, "done", **WORKED))
     assert _run_line(rowan, body) is None  # a peek reads nothing into the record
     _entered(rowan, body)
-    first = "lines handed back this run: 4, followed by an act: 3 (75%), by one that worked: 3"
+    first = "kept lines handed back this run: 4, followed by an act: 3 (75%), by one that worked: 3"
     assert _run_line(rowan, body) == first
     assert bm._json_file(rowan.session / bm.MANNERS_STATE)["uses_run"]["line"] == first  # what is read off a finished run
     keep_aspire(rowan, minutes_ago=1)
     body.add(ended(2, "done", ago=20, verdict="hollow"))
     _entered(rowan, body)
-    assert _run_line(rowan, body) == "lines handed back this run: 4, followed by an act: 4 (100%), by one that worked: 3"
+    assert _run_line(rowan, body) == "kept lines handed back this run: 4, followed by an act: 4 (100%), by one that worked: 3"
+    assert counts["reasoning-bank rb-9 utilization.times_followed"] == 1  # each handed-back line is still counted on itself
     start_run(rowan, 0.1)
     assert _run_line(rowan, body) is None
 
@@ -946,10 +955,11 @@ def test_the_runs_line_counts_lines_no_act_has_followed_and_is_not_there_without
     body = BodyLog(ended(1, "done", ago=125, **WORKED))  # an older aspire's end: no act of this send has ended
     _entered(rowan, body)
     assert _run_line(rowan, body) is None and "uses_run" not in bm._json_file(rowan.session / bm.MANNERS_STATE)
+    _bank(rowan, [_kept_row(1), _kept_row(2)])
     looked_up(rowan, (100, ["rb-1", "rb-2"], {}))
     body.add(ended(2, "done", ago=122, **WORKED))  # still before the send
     _entered(rowan, body)
-    assert _run_line(rowan, body) == "lines handed back this run: 2, followed by an act: 0 (0%), by one that worked: 0"
+    assert _run_line(rowan, body) == "kept lines handed back this run: 2, followed by an act: 0 (0%), by one that worked: 0"
     assert counts == {}
 
 
@@ -2592,14 +2602,14 @@ def test_the_five_newest_kept_lines_are_printed_by_the_kept_command(vessel, monk
     give_body(vessel)
     assert bm.main(["kept"]) == 0
     assert capsys.readouterr().out.splitlines() == ["WHAT YOU KEPT FROM BEFORE (newest first):"] + [
-        "- 2026-12-%d: lesson of day %d" % (day, day) for day in (17, 16, 15, 14, 13)] + [""]
+        "- 2026-12-%d: lesson of day %d (no body-log entry)" % (day, day) for day in (17, 16, 15, 14, 13)] + [""]
 
 
 def test_the_kept_block_stays_small_and_a_bank_that_cannot_be_read_stops_nothing(vessel, capsys):
     give_body(vessel)
     assert bm.kept_for(vessel.agent, vessel.world, vessel.root) == []  # no bank yet: a first start
     _plant(vessel, *((day, "x" * 400) for day in range(1, 20)))
-    assert len("\n".join(bm.kept_for(vessel.agent, vessel.world, vessel.root))) <= 1200
+    assert len("\n".join(bm.kept_for(vessel.agent, vessel.world, vessel.root))) <= 1300  # the measured mark grew each row ()
     (vessel.world / "reasoning-bank.jsonl").unlink()
     (vessel.world / "reasoning-bank.jsonl").mkdir()
     assert bm.kept_for(vessel.agent, vessel.world, vessel.root) == []
@@ -2627,8 +2637,8 @@ def test_a_lesson_saved_with_note_lesson_is_shown_beside_the_kept_lines_newest_f
                    {"id": "rb-3", "title": "kept on day 12", "tags": ["kept-line"], "status": "active",
                     "created": "2026-12-12T10:00:00"}])
     assert bm.kept_for(vessel.agent, vessel.world, vessel.root) == [
-        "WHAT YOU KEPT FROM BEFORE (newest first):", "- 2026-12-16: lesson on day 16", "- 2026-12-14: kept on day 14",
-        "- 2026-12-12: kept on day 12", ""]
+        "WHAT YOU KEPT FROM BEFORE (newest first):", "- 2026-12-16: lesson on day 16 (no body-log entry)",
+        "- 2026-12-14: kept on day 14 (no body-log entry)", "- 2026-12-12: kept on day 12 (no body-log entry)", ""]
 
 
 def test_five_lines_in_all_are_shown_whichever_kind_they_are(vessel):
@@ -2652,7 +2662,7 @@ def test_only_a_rows_own_mark_makes_it_a_lesson_never_its_wording(vessel):
                    {"id": "rb-7", "title": "a lesson in words only", "type": "success", "tags": ["lesson"],
                     "status": "active", "created": "2026-12-20T10:00:00"}])
     assert bm.kept_for(vessel.agent, vessel.world, vessel.root) == [
-        "WHAT YOU KEPT FROM BEFORE (newest first):", "- 2026-12-11: lesson: the real one", ""]
+        "WHAT YOU KEPT FROM BEFORE (newest first):", "- 2026-12-11: lesson: the real one (no body-log entry)", ""]
 
 
 def test_a_row_with_both_marks_is_listed_once_and_a_home_without_lessons_is_unchanged(vessel):
@@ -2661,7 +2671,7 @@ def test_a_row_with_both_marks_is_listed_once_and_a_home_without_lessons_is_unch
     both = _lesson(1, 15, "kept and sourced", tags=["kept-line"])
     _bank(vessel, [both])
     assert bm.kept_for(vessel.agent, vessel.world, vessel.root) == [
-        "WHAT YOU KEPT FROM BEFORE (newest first):", "- 2026-12-15: kept and sourced", ""]
+        "WHAT YOU KEPT FROM BEFORE (newest first):", "- 2026-12-15: kept and sourced (no body-log entry)", ""]
     _plant(vessel, *((day, "lesson of day %d" % day) for day in (11, 12)))  # only --learn lines, as before this change
     assert bm.kept_for(vessel.agent, vessel.world, vessel.root) == bm.kept_block(
         bm.kept_records(vessel.world, vessel.agent.name), bm.environment(vessel.root))
@@ -2689,9 +2699,9 @@ def test_a_lesson_is_shown_by_its_content_whole_not_by_the_title_note_lesson_cut
                    _lesson(2, 15, "title only lesson", content=""),
                    _lesson(3, 14, "both marks keep their title", tags=["kept-line"], content="a different content")])
     block = bm.kept_for(vessel.agent, vessel.world, vessel.root)
-    assert block[1] == "- 2026-12-16: " + long_lesson
-    assert block[2] == "- 2026-12-15: title only lesson"      # no content: the title
-    assert block[3] == "- 2026-12-14: both marks keep their title"  # a kept line is read by its title, as before
+    assert block[1] == "- 2026-12-16: " + long_lesson + " (no body-log entry)"
+    assert block[2] == "- 2026-12-15: title only lesson (no body-log entry)"      # no content: the title
+    assert block[3] == "- 2026-12-14: both marks keep their title (no body-log entry)"  # a kept line is read by its title, as before
 
 
 def test_a_lesson_over_the_limit_is_cut_at_a_sentence_or_a_word_never_in_mid_word(vessel):
@@ -2699,14 +2709,30 @@ def test_a_lesson_over_the_limit_is_cut_at_a_sentence_or_a_word_never_in_mid_wor
     sentence = "First this is learned, and it is said at some length so that it fills most of the line, with more words added to pass the half. "
     over = sentence + "Second sentence runs on past the limit with plenty more words " * 4
     _bank(vessel, [_lesson(1, 16, "t", content=over)])
-    assert bm.kept_for(vessel.agent, vessel.world, vessel.root)[1] == "- 2026-12-16: " + sentence.strip()
+    assert bm.kept_for(vessel.agent, vessel.world, vessel.root)[1] == "- 2026-12-16: " + sentence.strip() + " (no body-log entry)"
     nosentence = "word " * 80
     _bank(vessel, [_lesson(2, 16, "t", content=nosentence)])
-    shown = bm.kept_for(vessel.agent, vessel.world, vessel.root)[1][len("- 2026-12-16: "):]
+    shown = bm.kept_for(vessel.agent, vessel.world, vessel.root)[1][len("- 2026-12-16: "):-len(" (no body-log entry)")]
     assert len(shown) <= bm.LEARN_MAX_CHARS and shown.endswith("word") and not shown.endswith(" ")
     exact = "x" * bm.LEARN_MAX_CHARS
     _bank(vessel, [_lesson(3, 16, "t", content=exact)])
-    assert bm.kept_for(vessel.agent, vessel.world, vessel.root)[1] == "- 2026-12-16: " + exact  # at the limit: untouched
+    assert bm.kept_for(vessel.agent, vessel.world, vessel.root)[1] == "- 2026-12-16: " + exact + " (no body-log entry)"  # at the limit: untouched
+
+
+def test_a_line_shows_whether_a_body_log_entry_measured_it(vessel):
+    """ outcome 2: the kept block says whether a body-log entry measured each line, so the Mind sees which of
+    its kept lines were measured and which cite none. A line with an entry names it; one without says so."""
+    give_body(vessel)
+    _bank(vessel, [
+        {"id": "rb-1", "title": "the measured line", "tags": ["kept-line"], "status": "active",
+         "created": "2026-12-16T10:00:00", "body_entry": "lb-9:3"},
+        {"id": "rb-2", "title": "the unmeasured line", "tags": ["kept-line"], "status": "active",
+         "created": "2026-12-15T10:00:00"},
+    ])
+    assert bm.kept_for(vessel.agent, vessel.world, vessel.root) == [
+        "WHAT YOU KEPT FROM BEFORE (newest first):",
+        "- 2026-12-16: the measured line (measured by lb-9:3)",
+        "- 2026-12-15: the unmeasured line (no body-log entry)", ""]
 
 
 def test_a_bank_of_only_learn_lines_prints_the_bytes_the_first_release_printed(vessel):
@@ -2714,7 +2740,7 @@ def test_a_bank_of_only_learn_lines_prints_the_bytes_the_first_release_printed(v
     give_body(vessel)
     _plant(vessel, (14, "one"), (16, "two"))
     assert "\n".join(bm.kept_for(vessel.agent, vessel.world, vessel.root)) == (
-        "WHAT YOU KEPT FROM BEFORE (newest first):\n- 2026-12-16: two\n- 2026-12-14: one\n")
+        "WHAT YOU KEPT FROM BEFORE (newest first):\n- 2026-12-16: two (no body-log entry)\n- 2026-12-14: one (no body-log entry)\n")
 
 
 def test_the_kept_lines_are_read_by_the_tag_and_field_the_learn_verb_writes():
@@ -2762,6 +2788,19 @@ def test_a_line_never_used_is_left_out_of_the_push_first_and_stays_in_the_bank(v
     assert _shown(vessel) == shown, name
     assert (vessel.world / "reasoning-bank.jsonl").read_bytes() == bank
     assert len(bm.kept_records(vessel.world, vessel.agent.name)) == 7
+
+
+def test_the_push_reads_the_counts_the_sidecar_holds(vessel):
+    """A split store writes the counts to a sidecar and leaves the record's own block at its old value: the sidecar says what
+    the push ranks. Here the block says day 12 worked and the sidecar says it was never used, and the sidecar says day 11,
+    with no block, worked."""
+    give_body(vessel)
+    _bank(vessel, [_used(11), _used(12, 1, 1, 1)] + [_used(day) for day in range(13, 18)])
+    (vessel.world / "reasoning-bank-utilization.jsonl").write_text("".join(json.dumps(row) + "\n" for row in [
+        {"id": "rb-11", "utilization": {"retrieval_count": 1, "times_followed": 1, "times_followed_worked": 1}},
+        {"id": "rb-12", "utilization": {"retrieval_count": 3, "times_followed": 0, "times_followed_worked": 0}},
+    ]), encoding="utf-8")
+    assert _shown(vessel) == [17, 16, 15, 14, 11]
 
 
 def test_the_newest_line_is_pushed_whatever_its_counts_say(vessel):
@@ -3289,13 +3328,16 @@ def test_the_first_look_of_a_run_asks_only_how_the_body_is(rowan):
     assert said[0].startswith("FIRST") and len(body.asked) == 1
 
 
+@pytest.mark.parametrize("keeps", [False, True])
 @pytest.mark.parametrize("seed", range(12))
-def test_a_look_says_what_a_read_of_the_whole_log_would(rowan, seed):
+def test_a_look_says_what_a_read_of_the_whole_log_would(rowan, seed, keeps):
     """A body's log grows, drops its oldest entries, gives no answer now and then, and is replaced by the next body's, with looks
-    in between. The goals named are always the ones the log holds, and the body's state is the newest that the log told."""
+    in between. The goals named are always the ones the log holds, and the body's state is the newest that the log told.
+    In a log that `keeps` only the goals are looked for: it still holds them when the entries around them are gone."""
     import random
     rng, lives = random.Random(seed), 0
-    body, life, upto = BodyLog(past=2), [], 0  # what the log told of the body's life, and the entry the last look ended at
+    # `life` is what the log told of the body's life, and `upto` the entry the last look ended at.
+    body, life, upto = BodyLog(past=2, keeps=keeps), [], 0
     for _ in range(120):
         for _ in range(rng.choice([0, 1, 1, 2, 7])):
             seq = max(body.last, 2) + rng.choice([1, 1, 2, 15])
@@ -3304,16 +3346,16 @@ def test_a_look_says_what_a_read_of_the_whole_log_would(rowan, seed):
         body.first = max(body.first, body.last - rng.choice([400, 60, 20]))
         if rng.random() < 0.04:
             lives += 1
-            body, life, upto = BodyLog(log_id=f"rowan-1.{lives}", past=rng.choice([None, 2])), [], 0
+            body, life, upto = BodyLog(log_id=f"rowan-1.{lives}", past=rng.choice([None, 2]), keeps=keeps), [], 0
         body.instead = [rng.choice(UNREADABLE)] * rng.choice([0] * 9 + [1])
         look = _look(rowan, body)
-        for kind in rng.sample(["health", "goal"], rng.choice([1, 2])):
+        for kind in ["goal"] if keeps else rng.sample(["health", "goal"], rng.choice([1, 2])):
             seen = look(kind)
             if seen is False:  # only a call that failed says so, and the next who asks looks again
                 assert body.asked and not body.instead
                 seen = look(kind)
             assert seen[0] == body.log_id and look(kind) == seen
-            held = [e for seq, e in sorted(body.entries.items()) if seq >= body.first and bm._look_keeps(kind, e)]
+            held = [e for seq, e in sorted(body.entries.items()) if (keeps or seq >= body.first) and bm._look_keeps(kind, e)]
             if kind == "health":
                 missed = upto + 1 < body.first  # entries went by unseen, so nothing from before them stands
                 held = life = held[-1:] or ([] if missed else life)
@@ -3330,6 +3372,14 @@ def test_an_entry_the_log_dropped_is_no_longer_offered(rowan):
     assert [e["seq"] for e in bm.own_goal_entries(rowan.root, _look(rowan, body))[1]] == [30]
     body.first = 31
     assert bm.own_goal_entries(rowan.root, _look(rowan, body)) == ("rowan-1.a", [])
+
+
+def test_an_end_seen_once_is_still_offered_when_hundreds_of_entries_went_by(rowan):
+    """A look is made again before the Mind has recorded its goal's end, and on a busy body hundreds of entries lie between."""
+    body = BodyLog(_goal_entry(9), keeps=True)
+    assert [e["seq"] for e in bm.own_goal_entries(rowan.root, _look(rowan, body))[1]] == [9]
+    body.first, body.last = 700, 1100
+    assert [e["seq"] for e in bm.own_goal_entries(rowan.root, _look(rowan, body))[1]] == [9]
 
 
 def test_a_look_asks_no_more_than_it_needs(rowan):
@@ -3573,6 +3623,28 @@ def test_the_first_ask_names_the_goals_the_record_takes_and_leaves_the_choice_to
     assert 'bash core/scripts/character-record.sh --source <its source> <goal-id> sent "<the goal phrase>"' in text
     assert "The goals the record takes: g-101-01 (agent) walk to the well. Put in the id and the source of the one your aspire serves." in text
     assert "add its goal first" not in text
+
+
+def test_the_asks_name_a_goal_by_its_whole_title(rowan):
+    """: the title was cut at 40 characters, with nothing to show for it. A Mind read "Walk to a part of this place I have
+    not ", put "been" behind it, and closed the goal after the walk. It never learnt that the goal goes on to keep a map."""
+    title = "Walk to a part of this place I have not visited yet, note what it is for, and keep my map of this place up to date"
+    write_queue(rowan.agent / "aspirations.jsonl", [asp("asp-101", [goal("g-101-01", title=title)])])
+    [first] = _acted(rowan)
+    keep_aspire(rowan, goal="walk to the well")
+    [hold] = _acted(rowan)
+    for said in (first, hold):
+        assert f"The goals the record takes: g-101-01 (agent) {title}. Put in the id" in said
+
+
+@pytest.mark.parametrize("title, shown", [
+    ("a" * bm.GOAL_TITLE_CHARS, "a" * bm.GOAL_TITLE_CHARS),
+    ("a" * (bm.GOAL_TITLE_CHARS + 1), "a" * (bm.GOAL_TITLE_CHARS - 3) + "..."),  # what is cut shows as cut
+    ("去看看我还没去过的地方", "去看看我还没去过的地方"),
+    ('say "hi"; then\nrest `now` $(x)\u202e', "say ?hi?? then rest ?now? ?(x)?"),
+])
+def test_a_goal_is_named_in_any_language_and_without_marks_that_lead_astray(title, shown):
+    assert bm.named_goals([("world", {"id": "g-101-01", "title": title})]) == f"g-101-01 (world) {shown}"
 
 
 def test_no_ask_puts_the_first_open_goal_into_its_command(rowan):
@@ -4213,3 +4285,120 @@ def test_a_sleep_script_that_fails_does_not_turn_the_rest_into_a_spin(vessel, mo
     monkeypatch.setattr(bm.subprocess, "run", lambda argv, **kw: subprocess.CompletedProcess(argv, 127, "", ""))
     monkeypatch.setattr(bm.time, "sleep", paused.append)
     assert "the sleep script failed (127)" in bm.take_rest(vessel.agent, vessel.root, vessel.world, 500) and paused == [60]
+
+
+# --- look it up before answering a person () -----------------------------------------------------------
+
+def _run(command):
+    return {"type": "tool_use", "id": "t1", "name": "Bash", "input": {"command": command}}
+
+
+def _heard(vessel, *turns):
+    """The runtime's record of a person's message and then the Mind's turns, each a list of content blocks."""
+    (vessel.session / "running-session-id").write_text("s-1\n", encoding="utf-8")
+    home = vessel.root / ".zakcode" / "transcripts"
+    home.mkdir(parents=True, exist_ok=True)
+    lines = [transcript_row(NOW - timedelta(seconds=60), "person")]
+    lines += [json.dumps({"type": "assistant", "message": {"role": "assistant", "content": blocks}}) for blocks in turns]
+    (home / "s-1.jsonl").write_text("".join(line + "\n" for line in lines), encoding="utf-8")
+
+
+@pytest.fixture()
+def hearing(vessel, monkeypatch):
+    monkeypatch.delenv("ZAKCODE_HOME", raising=False)
+    monkeypatch.setenv("HOME", str(vessel.base))
+    give_body(vessel)
+    return vessel
+
+
+def test_a_waiting_message_carries_the_ask_to_look_it_up(hearing):
+    _heard(hearing)
+    assert bm.person_ask(hearing.agent, hearing.root) == bm.PERSON_ASK
+    assert "bash core/scripts/retrieve.sh" in bm.PERSON_ASK
+
+
+@pytest.mark.parametrize("turn", [
+    [_run('export MIND_AGENT=zed && bash core/scripts/retrieve.sh --category "the garden" --depth shallow')],
+    [_run("bash core/scripts/character-recall.sh --who ada")],
+    [{"type": "tool_use", "id": "t1", "name": "Skill", "input": {"skill": "respond"}}],
+    [{"type": "tool_use", "id": "t1", "name": "read_rule", "input": {"name": "user-interaction"}}],
+    [_run('bash ../bin/body.sh say "$(cat draft/say.txt)" && rm draft/say.txt')],
+    [_run('bash "../bin/body.sh" whisper ada "hello"')],
+    [{"type": "text", "text": "I was watering the garden."}],
+])
+def test_a_lookup_or_an_answer_ends_the_ask(hearing, turn):
+    _heard(hearing, turn)
+    assert bm.person_ask(hearing.agent, hearing.root) == ""
+
+
+def test_the_ask_stays_over_other_work_for_a_few_turns_only(hearing):
+    other = [_run("bash ../bin/body.sh units"), {"type": "thinking", "thinking": "hm"}]
+    for turns in range(bm.ASK_TURNS + 1):
+        _heard(hearing, *[other] * turns)
+        assert bm.person_ask(hearing.agent, hearing.root) == (bm.PERSON_ASK if turns < bm.ASK_TURNS else ""), turns
+
+
+def test_a_newer_message_is_asked_about_again(hearing):
+    _heard(hearing, [_run("bash core/scripts/retrieve.sh --category x --depth shallow")])
+    path = hearing.root / ".zakcode" / "transcripts" / "s-1.jsonl"
+    with path.open("a", encoding="utf-8") as fh:
+        fh.write(transcript_row(NOW, "person") + "\n")
+    assert bm.person_ask(hearing.agent, hearing.root) == bm.PERSON_ASK
+
+
+@pytest.mark.parametrize("who", ["viewer", "frame", "result", "mind"])
+def test_only_a_persons_message_waits(hearing, who):
+    write_transcript(hearing, [(60, who)])
+    assert bm.person_ask(hearing.agent, hearing.root) == ""
+
+
+@pytest.mark.parametrize("opening", [
+    "[Your maker changed how you were made, 2026-12-27 01:49:37 UTC]",
+    "[Your maker changed your work list, 2026-12-27 01:49:37 UTC]",
+])
+def test_a_maker_notice_through_the_person_door_is_not_asked_about(hearing, opening):
+    """The server's notice that a maker edited the character arrives through the same door a person's words take
+    (the /say inbox), framed as a person's message, and is not one: the ask stays silent for it (omni,
+    msg-20261227-014937-omni-293). Both openings are the server's own words, as TestMakerNotice.java pins them."""
+    notice = opening + "\nYour maker has changed something from outside your world.\n"
+    (hearing.session / "running-session-id").write_text("s-1\n", encoding="utf-8")
+    home = hearing.root / ".zakcode" / "transcripts"
+    home.mkdir(parents=True, exist_ok=True)
+    row = json.dumps({"type": "user", "timestamp": iso(NOW - timedelta(seconds=60)) + ".445674Z",
+                      "message": {"role": "user", "content": [
+                          {"type": "text", "text": "[user message — arrived mid-task]\n" + notice + "\n(Address the message.)"}]}})
+    (home / "s-1.jsonl").write_text(row + "\n", encoding="utf-8")
+    assert bm.person_ask(hearing.agent, hearing.root) == ""
+
+
+@pytest.mark.parametrize("said, asks", [("/stop\n", False), ("/stop lamp-keeper --reader", False),
+                                        ("/home/me/list.txt is that yours?", True), ("please /stop that", True)])
+def test_a_typed_command_through_the_person_door_is_not_asked_about(hearing, said, asks):
+    (hearing.session / "running-session-id").write_text("s-1\n", encoding="utf-8")
+    home = hearing.root / ".zakcode" / "transcripts"
+    home.mkdir(parents=True, exist_ok=True)
+    row = json.dumps({"type": "user", "timestamp": iso(NOW - timedelta(seconds=60)) + ".445674Z",
+                      "message": {"role": "user", "content": [
+                          {"type": "text", "text": "[user message — arrived mid-task]\n" + said}]}})
+    (home / "s-1.jsonl").write_text(row + "\n", encoding="utf-8")
+    assert bm.person_ask(hearing.agent, hearing.root) == (bm.PERSON_ASK if asks else "")
+
+
+def test_a_persons_question_after_a_notice_still_gets_the_ask(hearing):
+    """The control: a maker notice does not silence the ask for a person's real question that follows it."""
+    _heard(hearing)
+    notice = bm.MAKER_NOTICE_MARK + ", 2026-12-27T01:49:37Z]\nThe player who made you has changed your story...\n"
+    path = hearing.root / ".zakcode" / "transcripts" / "s-1.jsonl"
+    row = json.dumps({"type": "user", "timestamp": iso(NOW - timedelta(seconds=30)) + ".445674Z",
+                      "message": {"role": "user", "content": [
+                          {"type": "text", "text": "[user message — arrived mid-task]\n" + notice}]}})
+    with path.open("a", encoding="utf-8") as fh:
+        fh.write(row + "\n")
+    assert bm.person_ask(hearing.agent, hearing.root) == bm.PERSON_ASK
+
+
+def test_without_a_body_nothing_is_asked(vessel, monkeypatch):
+    monkeypatch.delenv("ZAKCODE_HOME", raising=False)
+    monkeypatch.setenv("HOME", str(vessel.base))
+    _heard(vessel)
+    assert bm.person_ask(vessel.agent, vessel.root) == ""

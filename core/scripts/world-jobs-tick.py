@@ -431,7 +431,7 @@ def _spawn(job_name: str, source: str) -> bool:
     kwargs: dict = {"stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL, "stdin": subprocess.DEVNULL,
                     "cwd": str(PROJECT_ROOT)}
     if os.name == "nt":
-        kwargs["creationflags"] = 0x00000008 | 0x00000200      # DETACHED | NEW_PROCESS_GROUP
+        kwargs["creationflags"] = 0x08000000 | 0x00000200      # NO_WINDOW | NEW_PROCESS_GROUP
     else:
         kwargs["start_new_session"] = True
     try:

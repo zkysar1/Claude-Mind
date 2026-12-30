@@ -432,6 +432,27 @@ _SNAPSHOT_BLACKLIST = {
         # append-only (merge class a), the file IS the history, and the changelog
         # records every write. New store, so no .history subtree exists to delete.
         "program-alignment-features.jsonl",
+        # Item 542: decision-rules-append.py's Phase 8e verdict features, added WITH
+        # its writer (the guard-2415 pair decision). One locked_append_jsonl_many call
+        # per call that reaches a verdict, so a snapshot per append would copy the
+        # whole file up to DEFAULT_SNAPSHOT_CAP times. Restore value is nil: strictly
+        # append-only (merge class a), the file IS the history, and the changelog
+        # records every write. New store, so no .history subtree exists to delete.
+        "decision-rule-features.jsonl",
+        # Item 556: self-assess-and-decide.sh's fresh-eyes signal features, added WITH
+        # its writer (the guard-2415 pair decision). One locked_append_jsonl_many call
+        # per targeted helper call, so a snapshot per append would copy the whole file
+        # up to DEFAULT_SNAPSHOT_CAP times. Restore value is nil: strictly append-only
+        # (merge class a), the file IS the history, and the changelog records every
+        # write. New store, so no .history subtree exists to delete.
+        "fresh-eyes-signal-features.jsonl",
+        # Item 587: fresh-eyes-code-io.py publish's findings features, added WITH its
+        # writer (the guard-2415 pair decision). One locked_append_jsonl_many call per
+        # publish that was not refused, so a snapshot per append would copy the whole
+        # file up to DEFAULT_SNAPSHOT_CAP times. Restore value is nil: strictly
+        # append-only (merge class a), the file IS the history, and the changelog
+        # records every write. New store, so no .history subtree exists to delete.
+        "fresh-eyes-code-features.jsonl",
     ),
 }
 

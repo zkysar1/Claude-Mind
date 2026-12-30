@@ -606,6 +606,27 @@ PYEOF
     assert len(data["findings"]) == 1 and "SyntaxError" in data["findings"][0]["reason"], out
 
 
+def test_same_line_closing_quote_echo_shape_is_not_unterminated(tmp_path):
+    """: the opener sits inside a double-quoted string whose closing
+    quote is the VERY NEXT character after the match — the shape that builds a
+    remote heredoc as text (`echo "python3 - <<'PYEOF'"; cat f.py; echo PYEOF`).
+    There is no local heredoc, so no body exists; the scanner used to run to EOF
+    and report "block never closes" (a standing false FAIL on
+    deleted-account-keys-look.sh and home-owner-name-look.sh, both bash -n clean).
+    The block is counted and reported uncompiled, never silent."""
+    f = write(tmp_path, "echo-shape.sh", """#!/usr/bin/env bash
+OUT=$({ echo "python3 - <<'PYEOF'"; cat "$HERE/look.py"; echo PYEOF; } | bash "$HERE/ssh.sh" 'bash -s' 2>&1 | tail -1)
+echo "$OUT"
+""")
+    assert bash_n(f) in (0, None), "fixture must itself be valid bash"
+    rc, out = run_audit(tmp_path)
+    assert rc == 0, out
+    data = json.loads(out)
+    assert data["findings"] == [], out
+    assert data["total_blocks"] == 1, out
+    assert data["nested_not_compiled"] == 1, out
+
+
 def test_nested_body_is_not_compiled_as_written(tmp_path):
     """The nested body is double-quote text: the local shell rewrites it (`$SID` is
     expanded, escaped quotes collapse) before the remote side sees it, so compiling

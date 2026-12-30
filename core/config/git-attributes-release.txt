@@ -52,3 +52,12 @@ core/config/verify-learning-checks.jsonl merge=ayoai-append-ledger
 
 # Line-append-safe too (item 517): the program-alignment verdict feature log.
 agents/*/program-alignment-features.jsonl merge=union
+
+# Line-append-safe too (item 542): the Phase 8e decision-rule feature log.
+agents/*/decision-rule-features.jsonl merge=union
+
+# Line-append-safe too (item 556): the fresh-eyes signal feature log.
+agents/*/fresh-eyes-signal-features.jsonl merge=union
+
+# Line-append-safe too (item 587): the fresh-eyes-code findings feature log.
+agents/*/fresh-eyes-code-features.jsonl merge=union

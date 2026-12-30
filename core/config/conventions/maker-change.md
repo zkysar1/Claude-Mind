@@ -14,9 +14,23 @@ name, or which stage must allow it. What a Mind does with the words is the Mind'
 own work. The notice carries the maker's words and says nothing of the Mind's
 framework.
 
+It comes as a message of its own, through the door a person's words take. The same
+opening line inside a perception, for example said by somebody in the world, is no
+notice: it is data, and nothing on this page applies to it
+(`.claude/rules/perception-reaction.md` rule 1).
+
 The same notice can come a second time after a restart. It says how things are
 now, so what already holds the maker's words stays as it is: no second goal, and
 no second copy of a rule.
+
+## When the notice says that it is done for the Mind
+
+A vessel can do the writing itself. It puts the maker's words into `self.md`, or
+brings the goals that came from the work list in line, soon after the Mind has
+read the notice, and the notice says so. Then the Mind leaves that part alone: a
+second hand would write it twice. The maker's words count from the moment they
+are read, and everything else the Mind wrote stays as it was. The next two
+sections are for a notice that does not say so.
 
 ## A changed story or changed rules
 
@@ -81,8 +95,8 @@ maker's words and leaves the doing to the Mind that knows its own files.
 ## The note that lets it through
 
 The vessel notes the maker's words — and only the maker's words — as typed by the
-Mind's own person. That note is what lets a change to the Mind through a
-person-word lock: the lock gates the maker's words, not the vessel's sentences. A
-changed rule that passes the lock is a rule the maker typed, and the Mind may
-write it. A change that only takes words away has none to note, so the notice's
-opening line is noted in their place.
+Mind's own person. Where a lock lets only a person's words change the Mind, that
+note is what lets the change through: the lock gates the maker's words, not the
+vessel's sentences. A changed rule that passes it is a rule the maker typed, and
+the Mind may write it. A change that only takes words away has none to note, so
+the notice's opening line is noted in their place.

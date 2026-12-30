@@ -782,22 +782,22 @@ def test_main_runs_check_outside_the_fail_open_net(monkeypatch, capsys):
 
 # ---- the finding must reach a selector ---------------------------------------
 
-def test_origin_signal_is_a_sanctioned_head_the_candidate_tier_exempts():
-    """An `investigate:` head is filed as `candidate`, which the selector never offers.
-
-    Measured 2026-10-29: 275 investigate-head goals sit at status candidate in this
-    world. The tick's own Investigate (stuck claim, failed verdict) shipped under
-    that head, so the one signal this lane exists to raise could park unseen. Pinned
-    against the live config rather than a literal, so a later edit that moves the
-    head into candidate_origins reddens this instead of silently re-parking it.
-    """
-    import yaml
-    from gates import origin_signal
-    cfg = yaml.safe_load((SCRIPTS.parent / "config" / "aspirations.yaml")
-                         .read_text(encoding="utf-8"))["candidate_tier"]
-    head = TICK.ORIGIN_SIGNAL.split(":", 1)[0]
-    assert head in cfg["exempt_origins"]
-    assert head not in cfg["candidate_origins"]
+def test_a_backup_that_did_not_land_is_queued_and_not_parked(monkeypatch):
+    """The selector never offers a parked goal, and a stuck claim or a failed verdict is the one
+    signal this lane exists to raise. Judged by the real door and the live config: the goal goes
+    in because it says data is at risk (HIGH), and the same goal below HIGH parks."""
+    from gates import intake_route, origin_signal
+    seen = {}
+    monkeypatch.setattr(TICK, "_recent_investigate_exists", lambda: False)
+    monkeypatch.setattr(TICK.subprocess, "run", lambda cmd, input=None, **kw: seen.update(
+        json.loads(input)) or subprocess.CompletedProcess(cmd, 0, "", ""))
+    TICK._file_investigate("a stuck claim", "dead after 3h")
+    config = intake_route.load_config(SCRIPTS.parent.parent)
+    assert config["enabled"]
+    route = lambda goal: intake_route.route_intake(  # noqa: E731
+        goal, config=config, user_context=False)
+    assert route(seen) == "pending"
+    assert route(dict(seen, priority="MEDIUM")) == "candidate"
     assert origin_signal.is_valid(TICK.ORIGIN_SIGNAL)
 
 

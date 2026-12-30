@@ -170,25 +170,30 @@ def _load_monitor_probe_stems():
     the `probe-*.sh` namespace, which repairs one instance and leaves the trap
     armed.
 
-    Returns an empty set when the registry is missing or malformed, so discovery
+    Two registries count, the framework's and the world's own
+    (world/config/monitor-probes.yaml, g-306-916): the scripts this glob finds are
+    the world's, so its registry is where they are listed.
+
+    Returns an empty set when both are missing or malformed, so discovery
     is unchanged wherever no monitor probe is registered. (g-249-48.)
     """
     registry = PROJECT_ROOT / "core" / "config" / "monitor-probes.yaml"
     try:
         import yaml
         with open(registry, encoding="utf-8") as fh:
-            data = yaml.safe_load(fh) or {}
+            data = yaml.safe_load(fh)
     except Exception:
-        return set()
-    if not isinstance(data, dict):
-        return set()
+        data = None
     stems = set()
-    for entry in data.get("probes") or []:
-        if not isinstance(entry, dict):
+    for source in (data, _load_world_config("monitor-probes", default={})):
+        if not isinstance(source, dict):
             continue
-        script = entry.get("script")
-        if isinstance(script, str) and script.strip():
-            stems.add(Path(script.strip()).stem)
+        for entry in source.get("probes") or []:
+            if not isinstance(entry, dict):
+                continue
+            script = entry.get("script")
+            if isinstance(script, str) and script.strip():
+                stems.add(Path(script.strip()).stem)
     return stems
 
 
@@ -208,8 +213,8 @@ def _discover_probe_components():
     with the name a probe script records under, so no shadow component is derived.
 
     SCOPED (g-249-48): the SSOT is the existence of an INFRA-HEALTH probe, not of
-    any file matching the glob. A script registered in core/config/monitor-probes.yaml
-    obeys the incompatible monitor-probe contract and is skipped here — see
+    any file matching the glob. A script registered in a monitor-probes.yaml (the
+    world's or the framework's) obeys the incompatible monitor-probe contract and is skipped here — see
     _load_monitor_probe_stems for why enrollment by filename recorded healthy
     components as failed. The overlay's probe_exclude list scopes the set the same
     way for scripts that answer a precondition contract instead (g-249-58, see

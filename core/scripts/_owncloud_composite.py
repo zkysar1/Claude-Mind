@@ -4,7 +4,7 @@ WHY THIS EXISTS. The world goal queue is one JSONL file that every goal mutation
 whole, so the object store receives the full file (tens of MB) per change. A composite
 layout stores a small HEAD and, per (aspiration, goal-id range), one SEGMENT of goals; a
 mutation then PUTs the head plus the one segment it touched. Measured on the live file
-(2026-10-02): 223,975 B head, 89 segments at span 250, 505,289 B per mutation at the median
+(g-358-202, 2026-10-02): 223,975 B head, 89 segments at span 250, 505,289 B per mutation at the median
 segment (64.5x smaller than the whole file) and 1,818,070 B at the largest (17.9x).
 
 THE SEAM. The LOCAL file stays one legacy file. Only the remote layout changes, so every
@@ -49,7 +49,7 @@ listing and the head cannot be trusted to agree. It deletes nothing itself. The 
 `OwnCloudBackend.composite_gc_enumerate`; the pass that deletes from its plan is `composite_gc_apply`, behind its
 own default-OFF flag (`should_gc`, OWNCLOUD_COMPOSITE_GC) and a grace floor (`gc_grace_ok`). It archives each object
 to an S3 prefix outside the governed roots (`gc_archive_key`) and reads the copy back BEFORE deleting it, writes a
-receipt there before the first delete, re-reads the head before each batch of single deletes, and afterwards puts back
+receipt there before the first delete, looks at the head again right before each single delete, and afterwards puts back
 from the archive any deleted object the head now names (`composite_gc_restore`, which also serves a later sweep):
 the writer treats a 412 on a segment PUT as 'already there', so a head can re-reference an object this pass is
 about to delete.
@@ -105,9 +105,8 @@ MIN_RAW_BYTES = 4 * 1024 * 1024  # a store under this goes whole: its PUT is alr
 FLAG_ENV = "OWNCLOUD_COMPOSITE_STORES"
 ALLOWLIST = ("world/aspirations.jsonl",)  # the measured churn leader (): one explicit file
 GC_GRACE_S = 14 * 24 * 3600  # my choice, not a measurement: at least the head key's noncurrent window (7 d on MinIO, 14 d on AWS, guard-6837), so an orphan outlives every retained head version that could name it
-GC_MAX_DELETE = 500  # my value, not a measurement: objects one pass may delete, so a pass stays bounded and its enumeration reviewable
+GC_MAX_DELETE = 2000  # measured 2026-12-25 (): orphans arrive at 4,350 a day on average and 7,706 at the peak, so the tick's 6 passes a day must collect more than that; at 500 a pass spent 19 to 87 s on archive copies and 6 to 27 s on deletes
 GC_FLAG_ENV = "OWNCLOUD_COMPOSITE_GC"  # the environment ids whose orphans a DELETE pass may collect: its own flag, never implied by FLAG_ENV (a writer flag does not license deletion)
-GC_DELETE_BATCH = 50  # my value, not a measurement: objects deleted between two re-reads of the head
 GC_ARCHIVE_DIR = "_composite-gc-archive"  # under the env prefix beside the governed roots (world, meta, agents), not inside one: the sync layer pulls only those roots, so it never mirrors an archive
 FRESHEN_MARGIN_S = 24 * 3600  # my choice, not a measurement: a writer re-PUTs a segment it finds present once it is within this much of collectable, so the margin only has to exceed the time between a write's first segment PUT and its head commit; a segment is re-PUT at most once per GC_GRACE_S - FRESHEN_MARGIN_S however many writes find it
 GC_MTIME_SLOP_S = 2.0  # a listing reports an object's last_modified to the millisecond and a HEAD to the second, so one unchanged object can read up to a second apart between them
@@ -115,7 +114,8 @@ _HEAD_PREFIX = ('{"composite": "%s"' % FORMAT).encode("ascii")
 _SAFE_ASP = re.compile(r"^[A-Za-z0-9_.-]+$")
 _NUM_TAIL = re.compile(r"-(\d+)$")
 _GOAL_RANGE = re.compile(r"(?:[0-9]+|x)\Z")  # the part of a segment key after the aspiration, as `goal_token` makes it
-_OBJECT_NAME = re.compile(r"^[A-Za-z0-9_.-]+/(?:[0-9]+|x)\.[0-9a-f]{32}\.jsonl$")  # what `segment_object_name` writes for a key `split` makes
+_CENSUS_RANGE = re.compile(r"census\Z")  # the census bucket of : one content-addressed segment per aspiration
+_OBJECT_NAME = re.compile(r"^[A-Za-z0-9_.-]+/(?:[0-9]+|x|census)\.[0-9a-f]{32}\.jsonl$")  # what `segment_object_name` writes for a key `split` makes; `census` is 's census bucket
 
 
 class CompositeError(Exception):
@@ -128,6 +128,18 @@ class NotSplittable(CompositeError):
 
 class IntegrityError(CompositeError):
     """The head and its segments disagree, or the bytes are not a composite head."""
+
+
+class PartialRestoreError(CompositeError):
+    """A restore that put SOME objects back and could not put others ( note 2b).
+
+    `restored` names what went back, `failures` maps each name it could not to why. The caller reports both and
+    keeps going: one bad copy must not keep the remaining names from being restored, forever."""
+
+    def __init__(self, message: str, restored=None, failures=None):
+        super().__init__(message)
+        self.restored = list(restored or [])
+        self.failures = dict(failures or {})
 
 
 class SegmentMissing(CompositeError):
@@ -211,6 +223,26 @@ _CARRIED: "OrderedDict[Tuple[str, int], Dict[str, bytes]]" = OrderedDict()
 _cache_cost = {"lines": 0, "segments": 0}
 _SENTINEL = "\x00composite-goals-" + uuid.uuid4().hex  # stands in for a record's goals while its shell is serialized
 _SENTINEL_JSON = json.dumps(_SENTINEL, ensure_ascii=True)
+# : stands in for a record's archived_census while its shell is serialized, so the census rides in its
+# own content-addressed segment instead of in every head. The census keeps its KEY in place in the head record (the
+# marker occupies it) so the joined bytes stay byte-exact.
+# FIXED, never per-process: the 2026-12-25 outages came from a uuid4().hex marker STORED in the head, which only the
+# writing process could read back. A constant every process and every restart computes the same way, so the head a
+# box writes is readable by every other box running this code. It still only reaches the store once
+# OWNCLOUD_COMPOSITE_LAYOUTS names segment:census (see `census_layout_on`): until then `split` keeps the census in
+# the head exactly as today, so no reader anywhere meets a shape it does not know.
+_CENSUS_MARKER = "\x00composite-census-v1"
+_CENSUS_MARKER_JSON = json.dumps(_CENSUS_MARKER, ensure_ascii=True)
+CENSUS_TOKEN = "census"  # the segment key bucket holding an aspiration's census: "<asp>/census"
+PARTS_ENV = "OWNCLOUD_COMPOSITE_LAYOUTS"  # the shared switch, named in .claude/settings.json (same name the layout guard reads)
+
+
+def census_layout_on(env: Optional[Mapping[str, str]] = None) -> bool:
+    """Is the census part switched on for THIS process? True only when OWNCLOUD_COMPOSITE_LAYOUTS names
+    `segment:census`. The writer half of g-374-17839: readers accept both shapes always, the writer emits the new
+    one only under this name. Pure: an env mapping may be passed for tests."""
+    raw = os.environ.get(PARTS_ENV, "") if env is None else env.get(PARTS_ENV, "")
+    return "segment:" + CENSUS_TOKEN in {part.strip() for part in raw.split(",")}
 
 
 class _Line(NamedTuple):
@@ -219,7 +251,9 @@ class _Line(NamedTuple):
     goals: Tuple[Tuple[str, str], ...]              # (goal id, goal text) in file order
     tail: Tuple[str, ...]                           # what _order_tail gives for those ids
     segments: Tuple[Tuple[str, bytes, str, int], ...]  # (key, body, md5, goal count), keys in sorted order
-    cost: int                                       # bytes this entry holds, roughly
+    census: Optional[dict] = None                  # the record's archived_census (); None when absent
+    cost: int = 0                                  # bytes this entry holds, roughly (LAST field: the cache
+                                                   # recovers cost from [-1], so nothing may follow it)
 
 
 def _cache_budget() -> int:
@@ -268,17 +302,29 @@ def _segments_budget() -> int:
     return _cache_budget() * 3 // 8
 
 
-def _assemble(shell: dict, texts: List[str]) -> Optional[str]:
+def _assemble(shell: dict, texts: List[str], census: Optional[dict] = None) -> Optional[str]:
     """The record line dumps(shell with these goals) gives, from the goals' own texts: the shell is serialized
     with a sentinel where its goals belong and the texts are spliced in, so no goal is parsed or re-dumped.
     Equal to the slow path's line because a nested value serializes exactly as it does alone (no indent,
     default separators). None if the sentinel does not appear exactly once. The pieces are joined once, so
-    the line is copied once (pairwise concatenation copied a 24 MB line four times)."""
+    the line is copied once (pairwise concatenation copied a 24 MB line four times).
+
+    `census` (g-374-17839) replaces a sentinel the shell already carries at archived_census with the census's
+    canonical dumps, so the census rides in its own segment while the joined line stays byte-exact. None keeps
+    the marker, which is what a shell without a census carries. The census must serialize exactly as it does
+    alone (a nested value), so the round trip proves it."""
     obj = dict(shell)
     obj["goals"] = _SENTINEL
     text = dumps(obj)
     if text.count(_SENTINEL_JSON) != 1:
         return None
+    if census is not None:
+        marker = _CENSUS_MARKER_JSON
+        if text.count(marker) != 1:
+            return None
+        at = text.find(marker)
+        census_text = dumps(census)
+        text = text[:at] + census_text + text[at + len(marker):]
     at = text.find(_SENTINEL_JSON)
     pieces = [text[:at], "["]
     for n, piece in enumerate(texts):
@@ -306,10 +352,16 @@ def _ordered(entries: List[Tuple[str, str]], tail: Any) -> Optional[List[Tuple[s
     return sorted((e for e in entries if e[0] not in tailed), key=lambda e: e[0]) + [by_id[i] for i in tail]
 
 
-def _line_record(asp: str, shell: str, goals: Tuple[Tuple[str, str], ...], span: int) -> Optional[_Line]:
+def _line_record(asp: str, shell: str, goals: Tuple[Tuple[str, str], ...], span: int,
+                 census: Optional[dict] = None) -> Optional[_Line]:
     """The parts `split` cuts one aspiration line into, from its goals in file order. None where `split`
     would refuse (a goal id repeated in a bucket) or where ordering the goals by `join`'s rule would not give
-    the file order back."""
+    the file order back.
+
+    `census` (g-374-17839) rides in the shell as a fixed marker (see `_CENSUS_MARKER`) and in a segment keyed
+    `<asp>/census` whose body is the census's canonical dumps plus a newline; with it absent the shell carries
+    nothing and no census segment is cut. The census is never part of the goal ordering: it is one value, not a
+    list, so no tail check applies to it."""
     buckets: Dict[str, Dict[str, str]] = {}
     for gid, text in goals:
         bucket = buckets.setdefault("%s/%s" % (asp, goal_token(gid, span)), {})
@@ -332,7 +384,18 @@ def _line_record(asp: str, shell: str, goals: Tuple[Tuple[str, str], ...], span:
             _cache_put(_SEGMENTS, "segments", md5, (items, body, 2 * len(body)), 2 * len(body), _segments_budget())
         segments.append((key, body, md5, len(items)))
         held += len(body)
-    return _Line(asp, shell, goals, tail, tuple(segments), held * 2 + len(shell))
+    if census is not None:
+        body = (dumps(census) + "\n").encode("ascii")
+        md5 = _md5(body)
+        known = _cache_get(_SEGMENTS, md5)
+        if known is not None and known[1] == body:
+            body = known[1]  # one object per body, so `_known_md5` recognizes it wherever it is passed
+        else:
+            _cache_put(_SEGMENTS, "segments", md5, ((), body, 2 * len(body)), 2 * len(body), _segments_budget())
+        segments.append(("%s/%s" % (asp, CENSUS_TOKEN), body, md5, 0))
+        held += len(body)
+    segments.sort(key=lambda entry: entry[0])
+    return _Line(asp, shell, goals, tail, tuple(segments), census, held * 2 + len(shell))
 
 
 def _parse_line(bline: bytes, span: int) -> Optional[_Line]:
@@ -346,7 +409,7 @@ def _parse_line(bline: bytes, span: int) -> Optional[_Line]:
         return None
     if "goals" not in obj:
         shell = dumps(obj)
-        return _Line(None, shell, (), (), (), len(shell)) if shell == text else None
+        return _Line(None, shell, (), (), (), None, len(shell)) if shell == text else None
     asp = obj.get("id")
     if not isinstance(asp, str) or not _SAFE_ASP.match(asp) or not isinstance(obj["goals"], list):
         return None
@@ -357,10 +420,19 @@ def _parse_line(bline: bytes, span: int) -> Optional[_Line]:
             return None
         goals.append((gid, dumps(g)))
     obj["goals"] = []
+    # : under the flag the census rides in its own segment behind the fixed marker, so it never
+    # rides in the head. Without the flag, or without a census, the line is cut exactly as before: the census
+    # stays in the shell, no marker, no census segment.
+    census = None
+    if census_layout_on() and "archived_census" in obj:
+        census = obj.pop("archived_census")
+        if not isinstance(census, dict):
+            return None
+        obj["archived_census"] = _CENSUS_MARKER
     shell = dumps(obj)
-    if _assemble(obj, [t for _gid, t in goals]) != text:  # not the canonical form: split refuses its round trip
+    if _assemble(obj, [t for _gid, t in goals], census) != text:  # not the canonical form: split refuses its round trip
         return None
-    return _line_record(asp, shell, tuple(goals), span)
+    return _line_record(asp, shell, tuple(goals), span, census)
 
 
 def _line_parts(bline, span: int) -> Optional[_Line]:
@@ -485,8 +557,25 @@ def _join_fast(head: bytes, segments: Mapping[str, bytes], remember: bool = True
             if "goals" not in shell:
                 lines.append(dumps(shell).encode("ascii"))
                 continue
+            # : under the flag the census rides behind the fixed marker in its own segment; the
+            # marker is restored here and the census segment is skipped below (it holds no goals).
+            census = None
+            if shell.get("archived_census") == _CENSUS_MARKER:
+                census_key = "%s/%s" % (shell.get("id"), CENSUS_TOKEN)
+                body = segments.get(census_key)
+                if body is None:
+                    return None
+                md5 = manifest[census_key]["md5"]
+                if verify and not _known_md5(body, md5) and _md5(body) != md5:
+                    return None
+                census_lines = body.decode("utf-8").split("\n")[:-1]
+                if len(census_lines) != 1 or dumps(json.loads(census_lines[0])) != census_lines[0]:
+                    return None  # not the canonical form the writer cut: the slow path decides
+                census = json.loads(census_lines[0])
             entries: List[Tuple[str, str]] = []
             for key in keys_of.get(shell.get("id"), ()):
+                if _CENSUS_RANGE.match(key.rpartition("/")[2]):
+                    continue  # the census segment is not a goal bucket
                 body = segments.get(key)
                 if body is None:
                     return None
@@ -500,12 +589,12 @@ def _join_fast(head: bytes, segments: Mapping[str, bytes], remember: bool = True
             ordered = _ordered(entries, tails.get(shell.get("id")))
             if ordered is None:
                 return None
-            text = _assemble(shell, [t for _gid, t in ordered])
+            text = _assemble(shell, [t for _gid, t in ordered], census)
             if text is None:
                 return None
             line = text.encode("ascii")
             lines.append(line)
-            pending.append((line, shell, ordered))
+            pending.append((line, shell, ordered, census))
         lines.append(b"")  # the file's last newline, in the same join: one copy of the file, not two
         raw = b"\n".join(lines)
         if verify and _md5(raw) != doc["joined_md5"]:
@@ -513,10 +602,10 @@ def _join_fast(head: bytes, segments: Mapping[str, bytes], remember: bool = True
     except Exception:  # noqa: BLE001 - any surprise means: let the slow path decide, and raise its own error
         return None
     if remember and isinstance(span, int) and span > 0:
-        for line, shell, ordered in pending:
+        for line, shell, ordered, census in pending:
             key = (_md5(line), span)
             if _cache_get(_LINES, key) is None and isinstance(shell.get("id"), str):
-                part = _line_record(shell["id"], dumps(shell), tuple(ordered), span)
+                part = _line_record(shell["id"], dumps(shell), tuple(ordered), span, census)
                 if part is not None:
                     _cache_put(_LINES, "lines", key, part, part.cost, _lines_budget())
     return raw
@@ -538,6 +627,7 @@ def _split_slow(raw: bytes, span: int = SEGMENT_SPAN) -> Split:
     shells: List[dict] = []
     buckets: Dict[str, Dict[str, dict]] = {}
     tails: Dict[str, List[str]] = {}
+    censuses: Dict[str, dict] = {}  # : asp -> census, for the segments cut below
     seen = set()
     for n, line in enumerate(lines, 1):
         try:
@@ -556,6 +646,15 @@ def _split_slow(raw: bytes, span: int = SEGMENT_SPAN) -> Split:
             if not isinstance(obj["goals"], list):
                 raise NotSplittable("%s: goals is not a list" % asp)
             goals, obj["goals"] = obj["goals"], []
+            # : under the flag the census rides in its own segment behind the fixed marker, so it
+            # never rides in the head. Without the flag, or without a census, the census stays in the shell.
+            census = None
+            if census_layout_on() and "archived_census" in obj:
+                census = obj.pop("archived_census")
+                if not isinstance(census, dict):
+                    raise NotSplittable("%s: archived_census is not an object" % asp)
+                censuses[asp] = census
+                obj["archived_census"] = _CENSUS_MARKER
             ids: List[str] = []
             for g in goals:
                 gid = g.get("id") if isinstance(g, dict) else None
@@ -576,6 +675,12 @@ def _split_slow(raw: bytes, span: int = SEGMENT_SPAN) -> Split:
         body = "".join(dumps(g) + "\n" for _gid, g in sorted(buckets[key].items())).encode("ascii")
         segments[key] = body
         manifest[key] = {"md5": _md5(body), "bytes": len(body), "goals": len(buckets[key])}
+    if census_layout_on():
+        for asp, census in sorted(censuses.items()):
+            census_key = "%s/%s" % (asp, CENSUS_TOKEN)
+            body = (dumps(census) + "\n").encode("ascii")
+            segments[census_key] = body
+            manifest[census_key] = {"md5": _md5(body), "bytes": len(body), "goals": 0}
     doc = {"composite": FORMAT, "span": span, "joined_md5": _md5(raw), "joined_bytes": len(raw),
            "aspirations": shells, "segments": manifest}
     if tails:
@@ -601,7 +706,10 @@ def _parse_head(head: bytes) -> dict:
         if field not in doc:
             raise IntegrityError("head has no %s" % field)
     # A part this code cannot place would end in a bare KeyError far from its cause (): name it here.
-    unknown = sorted(key for key in doc["segments"] if not _GOAL_RANGE.match(key.rpartition("/")[2]))
+    # `census` is 's known kind: one content-addressed segment per aspiration behind the fixed marker.
+    unknown = sorted(key for key in doc["segments"]
+                     if not (_GOAL_RANGE.match(key.rpartition("/")[2])
+                             or _CENSUS_RANGE.match(key.rpartition("/")[2])))
     if unknown:
         raise IntegrityError("the head has %d segments of a kind this reader does not know, first %s: a newer or "
                              "uncommitted layout wrote it" % (len(unknown), unknown[0]))
@@ -626,20 +734,50 @@ def _join_slow(head: bytes, segments: Mapping[str, bytes]) -> bytes:
     keys_of: Dict[str, List[str]] = {}
     for key in manifest:
         keys_of.setdefault(key.split("/", 1)[0], []).append(key)
+    used_census: set = set()  # census keys the records consumed; an unconsumed one is a shape this code cannot join
     out = []
     for shell in doc["aspirations"]:
         obj = dict(shell)
-        if "goals" in obj:
-            goals = []
-            for key in keys_of.get(obj.get("id"), ()):
-                body = segments.get(key)
-                if body is None:
-                    raise IntegrityError("segment %s is missing" % key)
-                if _md5(body) != manifest[key]["md5"]:
-                    raise IntegrityError("segment %s does not match the head's manifest" % key)
-                goals.extend(json.loads(ln) for ln in body.decode("utf-8").split("\n")[:-1])
-            obj["goals"] = _in_head_order(obj.get("id"), goals, tails.get(obj.get("id")))
+        if "goals" not in obj:
+            out.append(dumps(obj) + "\n")
+            continue
+        # : the census rides behind the fixed marker in its own segment, so it is restored here and
+        # never read out of the goal buckets (a census segment holds no goals; its manifest count is 0).
+        census = None
+        if obj.get("archived_census") == _CENSUS_MARKER:
+            census_key = "%s/%s" % (obj.get("id"), CENSUS_TOKEN)
+            used_census.add(census_key)
+            census_body = segments.get(census_key)
+            if census_body is None:
+                raise IntegrityError("segment %s is missing" % census_key)
+            if _md5(census_body) != manifest[census_key]["md5"]:
+                raise IntegrityError("segment %s does not match the head's manifest" % census_key)
+            census_lines = census_body.decode("utf-8").split("\n")[:-1]
+            if len(census_lines) != 1:
+                raise IntegrityError("segment %s holds %d lines, expected 1" % (census_key, len(census_lines)))
+            census = json.loads(census_lines[0])
+            if not isinstance(census, dict):
+                raise IntegrityError("segment %s does not hold a census object" % census_key)
+            obj["archived_census"] = census
+        goals = []
+        for key in keys_of.get(obj.get("id"), ()):
+            if _CENSUS_RANGE.match(key.rpartition("/")[2]):
+                continue  # the census segment is not a goal bucket
+            body = segments.get(key)
+            if body is None:
+                raise IntegrityError("segment %s is missing" % key)
+            if _md5(body) != manifest[key]["md5"]:
+                raise IntegrityError("segment %s does not match the head's manifest" % key)
+            goals.extend(json.loads(ln) for ln in body.decode("utf-8").split("\n")[:-1])
+        obj["goals"] = _in_head_order(obj.get("id"), goals, tails.get(obj.get("id")))
         out.append(dumps(obj) + "\n")
+    # : a census segment no record claims is a shape this code cannot join (the writer used a
+    # marker or field this reader does not know): name the part, not a digest mismatch far from its cause.
+    unused = sorted(key for key in manifest
+                    if _CENSUS_RANGE.match(key.rpartition("/")[2]) and key not in used_census)
+    if unused:
+        raise IntegrityError("the head has %d census segments no record of this head claims, first %s: a newer "
+                             "or uncommitted layout wrote it" % (len(unused), unused[0]))
     raw = "".join(out).encode("ascii")
     if _md5(raw) != doc["joined_md5"]:
         raise IntegrityError("joined bytes do not match the head's md5")
@@ -766,7 +904,7 @@ def read_whole(head: bytes, etag: Any, fetch_segment: Callable[[str], bytes],
     file. If a re-read finds the whole-object layout again (the writer was switched off), that whole
     file is returned as it is.
 
-    THE RETURNED ETAG IS THE FENCE TOKEN: it belongs to the head the bytes were joined from, so after
+    THE RETURNED ETAG IS THE FENCE TOKEN (g-358-202): it belongs to the head the bytes were joined from, so after
     a re-read it is the NEWER head's. Bytes older than their token would let a conditional write over
     a newer head succeed (a lost update); bytes newer than their token only make that write fail and
     retry."""
@@ -821,14 +959,16 @@ def _finite(value) -> bool:
 
 
 def plan_gc(listing, head: bytes, ledger: Mapping[str, float], now: float,
-            grace_s: float = GC_GRACE_S, max_delete: int = GC_MAX_DELETE) -> GcPlan:
+            grace_s: float = GC_GRACE_S, max_delete: int = GC_MAX_DELETE, also_named=frozenset()) -> GcPlan:
     """Which segment objects one garbage-collection pass may delete. PURE: no I/O, no clock.
 
     `listing` is (name, last_modified epoch, size) for every object under the store's segment directory,
     names relative to it; `head` is the head object as read for this pass; `ledger` maps a name to the epoch
-    an earlier pass first saw it unreferenced; `now` is the pass's epoch.
+    an earlier pass first saw it unreferenced; `now` is the pass's epoch. `also_named` holds the names a LATER read
+    of the head names: each counts as named. They need no listed check, as a part written during the listing can be
+    missing from it (g-374-18143).
 
-    An object is deleted only when ALL hold: it is not named by `head`; its name is exactly what
+    An object is deleted only when ALL hold: it is not named by `head` or in `also_named`; its name is exactly what
     `segment_object_name` writes (anything else is never touched, only reported); and it has been unreferenced
     for `grace_s`. The clock is max(first sighting in the ledger, the object's own last_modified), so an old
     object first seen today waits a full window and a young one never rides an old ledger entry. A name that
@@ -875,6 +1015,7 @@ def plan_gc(listing, head: bytes, ledger: Mapping[str, float], now: float,
             refused.append("head-names-unlisted-segments: %d" % len(unlisted))
         if seen and not referenced:
             refused.append("head-names-no-segments")
+        referenced = referenced | (frozenset(also_named) & seen.keys())
     if refused:
         return GcPlan([], dict(ledger), refused, [], {"listed": len(seen)})
     unknown: List[str] = []
@@ -1080,7 +1221,7 @@ def plan_archive_prune(listing, receipts: Mapping[str, Any], needed, now: float,
     even be previewed here), and when `needed` is None (without it nothing shows that the archive is not what a restore
     is waiting for).
 
-    WHAT THIS DOES NOT COVER. The plan says a run MAY be removed, not that its objects are still there and still what
+    WHAT THIS DOES NOT COVER (g-358-202). The plan says a run MAY be removed, not that its objects are still there and still what
     the receipt says. That is the delete pass's own re-check against the listing, each object's size and md5, and the
     recovery layer a versioned bucket gives a delete: none of them is read here. The rule and its reasons:
     core/config/rationale/aspirations-store-segmentation.md, "The archive pruning rule (U28)"."""

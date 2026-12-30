@@ -8,9 +8,8 @@ trip evidence in the description. The scan leaves the goal queue; the FINDING
 re-enters it -- but only when there is work, and only ONCE per open finding
 (guard-441 orphan-linkage answered; rb-428 dedup discipline).
 
-Modeled on the existing finding->goal converters this generalizes:
+Modeled on the finding->goal converters it generalizes:
   - g-115-105  (loop-stall warnings -> backlog goals)
-  - g-115-754 / insight-trigger-sweep.py (insight_triggers -> goals; the canonical conversion)
   - silent-gap-audit.py file_investigate() (the _rt daemon add-goal + Duplication-override pattern)
 
 DEDUP (the idempotency mechanism): before filing, scan OPEN goals (world+agent) for

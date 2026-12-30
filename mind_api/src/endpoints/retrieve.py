@@ -133,7 +133,7 @@ def _maybe_freshness_tick(world, agent):
                   "stdin": subprocess.DEVNULL, "env": env,
                   "cwd": str(_SCRIPTS_DIR.parent.parent)}
         if os.name == "nt":
-            kwargs["creationflags"] = 0x00000008 | 0x00000200
+            kwargs["creationflags"] = 0x08000000 | 0x00000200
         else:
             kwargs["start_new_session"] = True
         subprocess.Popen([sys.executable,

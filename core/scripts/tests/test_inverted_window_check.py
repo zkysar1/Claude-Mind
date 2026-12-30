@@ -13,7 +13,7 @@ folding `wide_gate` into `inverted` is the specific regression that would turn
 this detective into a false-alarm generator, and guard-3628 is why the two are
 reported apart rather than summed.
 
-Pattern: same importlib + sys.path shape as test_defer_drift_check.py (the
+Pattern: same importlib + sys.path shape as test_reason_less_blocked_check.py (the
 script name has hyphens, so it cannot be a plain `import`).
 """
 

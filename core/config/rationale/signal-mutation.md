@@ -1,7 +1,46 @@
 # Rationale: Phase 4.1 Signal Mutation
 
-Referenced from `core/config/aspirations-loop-digest.md` Phase 4.1. The digest
-holds the pseudocode; this file explains WHY the structure looks the way it does.
+Referenced from `core/config/aspirations-loop-digest.md` Phase 4.1. This file
+holds the pseudocode (§ Reference, moved from the digest) and explains WHY the
+structure looks the way it does.
+
+## Reference: Blocks A-D as the writers apply them
+
+Moved verbatim from `core/config/aspirations-loop-digest.md` Phase 4.1 at
+a48a7b31ec (lines 171-197, indentation kept). The LLM applies none of it:
+`recurring-loop-state-mutate.py` applies all four blocks on the recurring path,
+and `loop-state-bump-counters.py --recurring false` applies the non-recurring
+subset described under "Non-recurring path" below.
+
+```
+              # Block A — per-goal streak:
+              IF outcome_class == routine:
+                routine_streaks[goal.id] += 1
+                IF routine_streaks[goal.id] ≥ 5:
+                    outcome_class = deep    # FLIP — Block B sees this
+                    routine_streaks[goal.id] = 0
+              ELIF outcome_class == deep:
+                routine_streaks[goal.id] = 0
+              # Block B — session signals (re-reads outcome_class after Block A):
+              IF outcome_class == routine:
+                session_signals.routine_streak_global += 1
+                session_signals.routine_count_total += 1
+                session_signals.productive_streak = 0
+              ELSE:
+                session_signals.routine_streak_global = 0
+                session_signals.productive_streak += 1
+                # Rationale (WHY these resets): core/config/rationale/signal-mutation.md
+                session_signals.consecutive_blocked_sleeps = 0
+                # consecutive_goal_failures = 0 (if goal.id != last_failed): Phase 5.3 script
+              # Block C — global + ratio anti-drift (may flip again):
+              IF routine_streak_global ≥ recurring.routine_streak_global_ceiling
+                 (default 5; was 8 before 2026-05-12):
+                  outcome_class=deep; routine_streak_global=0
+              IF outcome_class==routine AND goals_completed ≥6
+                 AND (routine_count_total / goals_completed) > 0.80: outcome_class=deep
+              # Block D — count productive only AFTER all reclassification:
+              IF outcome_class == deep: productive_goals_this_session += 1
+```
 
 ## Why four separate blocks (A/B/C/D)
 

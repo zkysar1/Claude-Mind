@@ -1,5 +1,10 @@
 ---
 description: "Never git rebase a worker checkout, in any spelling: fold origin in with worker-own-merge.sh or a plain merge pull."
+paths:
+  - "core/scripts/git-pull-rebase-gate.*"
+  - "core/scripts/_git_pull_rebase_predicate.py"
+  - "core/scripts/worker-own-merge.sh"
+  - "core/scripts/tests/test_git_pull_rebase_gate.py"
 ---
 
 # Never Rebase — Use the Own-Merge Lane
@@ -30,10 +35,9 @@ every carrier push is refused — the publish wedge. Incidents: two Bodies,
      set by `-c`, `--config-env`, `GIT_CONFIG_*` or `git config` on the same line
    - any of these behind `env`/`sudo`/`timeout`/`nohup`/`xargs`/a group/`$( )`/`bash -c`/`sh -c`/`eval`/backticks
    
-   **NOT covered** (a command-text gate cannot see these): a config write in one
-   command and a pull in a later separate command (`git config pull.rebase true`
-   then later `git pull`); a config FILE edited directly; a script file that runs
-   a rebase; an alias saved in one call and run with the rebase flag in a later one.
+   **NOT covered** (a command-text gate cannot see these): a config FILE edited
+   directly; a script file that runs a rebase; an alias to a plain pull, saved in
+   one call and run with the rebase flag in a later one.
 
    Enforcement: `core/scripts/git-pull-rebase-gate.sh` (PreToolUse[Bash] hook,
    Layer A) + `Bash(git rebase*)`-family entries in `.claude/settings.json`
@@ -42,16 +46,13 @@ every carrier push is refused — the publish wedge. Incidents: two Bodies,
    `core/scripts/_git_pull_rebase_predicate.py`.
 
 3. **Repairing an already-wedged checkout**: if a rebase already happened and
-   HEAD sits mid-rebase, clear it with
-
-   ```bash
-   git rebase --quit   # keeps HEAD and the working tree exactly as they are
-   ```
+   HEAD sits mid-rebase, run the lane's `start` (rule 1). It runs
+   `git rebase --quit`, which keeps HEAD and the working tree as they are, then
+   goes on or names the switch back to the branch. By hand the deny list
+   refuses the quit, override or not.
 
    NEVER `git rebase --abort` on a carrier branch: it restores the pre-rebase
-   refs but discards working-tree state. (`--quit` is the documented exception
-   to rule 1 — it does not rewrite any commit; the gate's override hatch exists
-   for exactly this repair path.)
+   refs but discards working-tree state.
 
 4. **Genuine need**: the gate's escape hatch is
    `GIT_PULL_REBASE_OVERRIDE="<why>"` — the justification must be non-empty and

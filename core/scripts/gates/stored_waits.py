@@ -23,7 +23,15 @@ write path has no business evaluating one, and the selector already did. Never r
   * a box_local wait, whose verdict is one box's or agent's: a claim elsewhere proves nothing about
     it, so it is retired only by id (g-306-839);
   * a wait stored at or after the claim's start, i.e. DURING the claim being ended (a Body stores
-    its gate before it releases): it has not been crossed.
+    its gate before it releases): it has not been crossed. It stays one stored during the claim when
+    the session that holds the goal renews it: carry_over marks it carried_at (g-353-13847);
+  * a wait whose time limit (net_at, gates/net_backoff.py) had passed when the claim began: the claim
+    may rest on the limit alone, so the wait has not been crossed either (g-353-13847). It goes when
+    the claim stored a wait on an event itself (no pin, no plain clock, no guard with no_limit): the
+    claimer was told what nobody had seen, and the new wait takes its place, also that of one the goal
+    was filed with. Kept beside the new one it would hold the goal back when the new wait opens, and
+    every hand-back would add one more. A clock says only when to look again and a guard only what else
+    has to end, so the event waited for stays beside them.
 
 THE CAP (evaluate_cap). The config key stored_waits.max_per_goal bounds the LIVE entries, which is
 everything in preconditions that is not spent. It is INTRODUCED-ONLY, the shape gates.paid_probe
@@ -44,11 +52,13 @@ Public API:
     live_entries(verification, claimed_at) -> list
     cap_from_config(cfg) -> int | None
     evaluate_cap(old_verification, new_verification, cap, claimed_at=None, goal_id=None) -> dict
+    review_since(record, goal_id, waits_on) -> str | None
 """
 from __future__ import annotations
 
-import datetime
 from typing import Any, Dict, List, Optional, Tuple
+
+from gates.net_backoff import NET_AT, guard_reason, parse_ts, waits_on_event  # a wait's limit ()
 
 #: The key the writer sets on every wait it stores.
 STAMP = "stored_at"
@@ -62,22 +72,16 @@ STAMP = "stored_at"
 #: that compares what a caller gave ignores it (stored_at and held_since do the same).
 UNMET_AT_STORE = "unmet_at_store"
 
+#: The daemon's mark on a wait stored during a claim that the same session has renewed since: the start of the
+#: renewed claim. stored_at stays what it was: a review_verdict wait counts its answers from there.
+CARRIED_AT = "carried_at"
+
 #: Where the cap lives in core/config/aspirations.yaml.
 CONFIG_SECTION = "stored_waits"
 CONFIG_KEY = "max_per_goal"
 
 #: How many live ids a refusal spells out before it says "and N more".
 _LISTED_IDS = 8
-
-
-def parse_ts(value: Any) -> Optional[datetime.datetime]:
-    """A naive datetime from the first 19 chars of an ISO string, else None."""
-    if not isinstance(value, str):
-        return None
-    try:
-        return datetime.datetime.fromisoformat(value.strip()[:19])
-    except ValueError:
-        return None
 
 
 def stamp(entry: Dict[str, Any], now: str) -> Dict[str, Any]:
@@ -96,12 +100,22 @@ def _name(entry: Any) -> Optional[str]:
     return None
 
 
+def _stored(entry: Dict[str, Any]) -> Any:
+    """When the wait was stored, as a claim sees it: its stamp, or the renewal that carried it along."""
+    stored, carried = parse_ts(entry.get(STAMP)), parse_ts(entry.get(CARRIED_AT))
+    return max(stored, carried) if stored and carried else stored
+
+
 def is_crossed(entry: Any, claimed_at: Any) -> bool:
-    """True for a stamped, named wait stored strictly before the claim that is ending."""
+    """True for a stamped, named wait stored strictly before the claim that is ending, unless its time
+    limit had passed by then: that claim does not show that the wait held (g-353-13847)."""
     if _name(entry) is None or entry.get("selector_skip"):
         return False
-    stored, claimed = parse_ts(entry.get(STAMP)), parse_ts(claimed_at)
-    return stored is not None and claimed is not None and stored < claimed
+    stored, claimed = _stored(entry), parse_ts(claimed_at)
+    if stored is None or claimed is None or stored >= claimed:
+        return False
+    limit = parse_ts(entry.get(NET_AT))
+    return limit is None or limit > claimed
 
 
 def is_spent(entry: Any, claimed_at: Any) -> bool:
@@ -113,9 +127,41 @@ def is_spent(entry: Any, claimed_at: Any) -> bool:
     return is_crossed(entry, claimed_at) and entry.get("box_local") is not True
 
 
+def carry_over(verification: Any, claimed_at: Any, now: str) -> None:
+    """The session that holds the goal claims it again, so its claim now begins at now: mark (in place) each wait
+    stored during the claim so far, else the release would retire it as one stored before the claim."""
+    began = parse_ts(claimed_at)
+    for entry in _entries(verification):
+        stored = _stored(entry) if _name(entry) else None
+        if began is not None and stored is not None and stored >= began:
+            entry[CARRIED_AT] = now
+
+
+def review_since(record: Dict[str, Any], goal_id: str, waits_on: str) -> Optional[str]:
+    """From when a verdict answers the review wait that goal_id stores on the goal waits_on: the moment its own
+    review was asked for (close-review-gate.py stamps review_requested), else the start of its claim. A claim
+    that was renewed starts later than the request, and a verdict given in between was not counted (g-353-13854)."""
+    asked = record.get("review_requested") if waits_on == goal_id else None
+    return asked or record.get("claimed_at")
+
+
 def _entries(verification: Any) -> List[Any]:
     pcs = verification.get("preconditions") if isinstance(verification, dict) else None
     return list(pcs) if isinstance(pcs, list) else []
+
+
+def _split(verification: Any, claimed_at: Any) -> Tuple[List[Any], List[Any]]:
+    """(the entries the claim's end retires, the entries that stay). Retired: the spent waits, and the waits on
+    an event whose time limit had passed when the claim began, once the claim stored a wait on an event itself."""
+    entries, claimed = _entries(verification), parse_ts(claimed_at)
+    stored = [_stored(e) for e in entries if _name(e) and waits_on_event(e) and not guard_reason(e)]
+    replaced = claimed is not None and any(t is not None and t >= claimed for t in stored)
+
+    def goes(entry: Any) -> bool:
+        limit = parse_ts(entry.get(NET_AT)) if replaced and _name(entry) and waits_on_event(entry) else None
+        return is_spent(entry, claimed_at) or (limit is not None and limit <= claimed)
+
+    return [e for e in entries if goes(e)], [e for e in entries if not goes(e)]
 
 
 def retire_spent(verification: Any, claimed_at: Any) -> Tuple[Any, List[str]]:
@@ -125,18 +171,15 @@ def retire_spent(verification: Any, claimed_at: Any) -> Tuple[Any, List[str]]:
     write" from "wrote the same thing". The input is never mutated; every key beside
     preconditions, and every entry that stays, is carried over as it was.
     """
-    entries = _entries(verification)
-    spent = [e for e in entries if is_spent(e, claimed_at)]
+    spent, live = _split(verification, claimed_at)
     if not spent:
         return verification, []
-    new = dict(verification)
-    new["preconditions"] = [e for e in entries if not is_spent(e, claimed_at)]
-    return new, [e["id"] for e in spent]
+    return {**verification, "preconditions": live}, [e["id"] for e in spent]
 
 
 def live_entries(verification: Any, claimed_at: Any = None) -> List[Any]:
     """Every precondition entry that is not spent (a string entry counts: it takes room too)."""
-    return [e for e in _entries(verification) if not is_spent(e, claimed_at)]
+    return _split(verification, claimed_at)[1]
 
 
 def cap_from_config(cfg: Any) -> Optional[int]:

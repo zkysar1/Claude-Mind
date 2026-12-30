@@ -53,13 +53,13 @@ from _prefix_registry import PRIMITIVE_PREFIXES  # type: ignore
 from _goal_fields import NON_FAILURE_SKIP_KINDS  # type: ignore  ()
 from _dependency_graph import norm_blocked_by  # type: ignore  (guard-5479 SSOT)
 from _goal_census import effective_counts  # type: ignore  (B9-deep census-augmented counts)
-from gates.residual_work import ACTIVE_STATUSES  # type: ignore  (the closing side's own definition of a live goal, )
+from gates.closure_evidence import CARRIER_STATUSES  # type: ignore  (the closing side's own definition of a live goal, )
 from _drain_title import (  # type: ignore  ( owner-scope drain SSOT)
     _DRAIN_GOAL_TITLE_PREFIX, _DRAIN_GOAL_TITLE_INFIX, is_drain_action_title)
 from _deliberate_user_routing import (  # type: ignore  ( deliberate-routing SSOT)
     is_deliberate_user_goal)
 import temp_decisions  # type: ignore  (the temp/ review census, 2026-10-05)
-import intake_pressure  # type: ignore  (spec §3a pressure, per-worker park path, )
+import intake_pressure  # type: ignore  (spec §3a pressure, candidate-intake lane)
 
 try:
     from _yaml_load import safe_load as _safe_load  # type: ignore
@@ -613,13 +613,11 @@ def _worker_takeable(g, agent):
     return str(g.get("executable_by_role") or "").strip().lower() != "reducer"
 
 
-def _worker_pressure_pressured(now):
-    """True while the fleet's intake pressure reads PRESSURED (spec §3a).
+def _intake_pressured(now):
+    """True while the queue holds its target of ready work (intake_pressure.py, spec §3a).
 
-    The per-worker park trigger is NOT fleet starvation and does not inherit the
-    fleet-wide fail-safe's I1 exemption (g-353-13743 constraint 4): while
-    pressured, it promotes nothing non-HIGH. Fail open to False (pressure reads
-    normal) when the reading cannot be taken, matching intake_pressure's own I1.
+    Read by the candidate-intake lane only. Fail open to False when the reading
+    cannot be taken, matching intake_pressure's own I1.
     """
     try:
         pcfg = intake_pressure.load_config(PROJECT_ROOT)
@@ -669,15 +667,15 @@ def _promote_reasons(candidates):
     groomer's own vocabulary:
 
       PRIORITY HIGH                     a HIGH goal names no class
-      NECESSITY blocker cites <goals>   open goals wait on it
+      NECESSITY blocker cites <goals>   HIGH or in-progress goals wait on it
       NECESSITY closing cites <asp>     its aspiration is in its closing tail
 
     The last two are groom.hold_reasons (the bite's holding lane), read per
     source as the bite reads it, so the fail-safe and the groomer cannot
     disagree on what holds other work. A candidate with none of these stays a
-    candidate: whether it is a defect, a detection gap or the owner's is the
-    groomer's verdict, and supply is named only on a parked worker's own call
-    (_supply_pull). `error` names a read that failed; the reasons already found
+    candidate: whether it is a defect that hurts somebody now or the owner's
+    is the groomer's verdict, and supply is named only on a parked worker's own
+    call (_supply_pull). `error` names a read that failed; the reasons already found
     stand, so a failure promotes fewer goals, never more.
     """
     reasons = {}
@@ -700,7 +698,7 @@ def _promote_reasons(candidates):
                 key = (source, gid)
                 if key not in wanted:
                     continue
-                waits = [w for w in why.get("waited_on_by") or ()
+                waits = [w for w in why.get("needed_by") or ()
                          if groom.CITE_RE.match(str(w))][:BLOCKER_CITE_MAX]
                 asp_id = str(asp_of.get(gid) or "")
                 if waits:
@@ -859,18 +857,20 @@ def _pipeline_depth_tiered(args, ct, active, completed_ids, now, lwm):
 
       executable >= lwm                -> healthy, nothing promoted
       executable <  lwm, groomable > 0 -> promote the oldest promotable
-          candidates that name a need (_promote_reasons: HIGH, waited on by an
-          open goal, or the closing tail of a nearly done aspiration),
-          min(auto_promote_batch, lwm - executable) of them, and flag
+          candidates that name a need (_promote_reasons: HIGH, waited on by a
+          HIGH or in-progress goal, or the closing tail of a nearly done
+          aspiration), min(auto_promote_batch, lwm - executable) of them, and flag
           starvation_promoted (metric (e): sustained firing = bug). A
           candidate whose own deferral or dependency leaves it unexecutable is
           not promoted — promoting it cannot end the starvation.
           None names a need -> nothing promoted, the same reading as no ready
           candidate (still starvation_promoted, never thin_pipeline): the idle
           ladder's grooming bite judges them and a worker parks and posts
-          (g-353-13767). On a worker's own call (a fresh census, not pressured)
-          it pulls ONE of them instead, citing that Body's own park post:
-          NECESSITY supply, one pull per post (g-353-13772, _supply_pull).
+          (g-353-13767). A worker's own call (a fresh census) promotes ONE, all a
+          Body can work on: a candidate that names a need, else one it pulls citing
+          its own park post, NECESSITY supply, one pull per post (g-353-13772,
+          _supply_pull). It never reads intake pressure: days of work this Body's
+          walk could not take are no reason to leave it idle.
       executable <  lwm, groomable == 0 -> thin_pipeline (legacy generation)
 
     I1 (fail open toward life): when the live read fails, or every promotion
@@ -948,26 +948,11 @@ def _pipeline_depth_tiered(args, ct, active, completed_ids, now, lwm):
                              f"0 groomable candidates)")
         return result
 
-    k = min(batch, lwm - executable)
+    k = 1 if scope is not None else min(batch, lwm - executable)
     promotable = sorted(
         (g for g in live if _ready(g, completed_ids, now)),
         key=lambda g: (str(g.get("created_at") or ""),
                        str(g.get("goal_id") or g.get("id") or "")))
-    # §3a ( constraint 4): the per-worker park trigger is NOT fleet
-    # starvation and does not inherit the fleet-wide fail-safe's I1 exemption.
-    # While intake pressure reads pressured, promote nothing non-HIGH (HIGH is
-    # never parked, owner 2026-10-28). The fleet-wide path never reads pressure.
-    pressured = _worker_pressure_pressured(now) if scope is not None else False
-    if pressured:
-        promotable = [g for g in promotable
-                      if str(g.get("priority") or "").upper() == "HIGH"]
-        if not promotable:
-            result["flags"] = ["thin_pipeline"]
-            result["intake_pressure"] = "pressured"
-            result["summary"] = (f"pipeline-depth: starving ({executable} executable < {lwm}, "
-                                 f"{groomable} groomable) but intake is pressured and no HIGH "
-                                 f"candidate is takeable — nothing promoted (§3a)")
-            return result
     #  (owner 2026-12-18): a pull into the committed work names its
     # reason category and citations. Only a candidate the fail-safe can name a
     # need for is promoted; the rest stay for the groomer.
@@ -985,9 +970,9 @@ def _pipeline_depth_tiered(args, ct, active, completed_ids, now, lwm):
              for g in promotable[:k]]
     #  (owner 2026-12-18): a parked worker with no reasoned candidate
     # pulls ONE, citing its own park post (NECESSITY supply). Only on a worker's
-    # own call, never under §3a pressure, never on the fleet-wide path.
+    # own call, never on the fleet-wide path.
     supply_doc = None
-    if scope is not None and not pressured and not picks and ready:
+    if scope is not None and not picks and ready:
         pick, info, supply_doc = _supply_pull(
             [g for g in ready if _candidate_key(g) not in reasons],
             args.worker_census, scope["agent"])
@@ -1096,8 +1081,7 @@ def cmd_candidate_intake(args, config, compact):
     and promotes NOTHING (owner 2026-11-13). Ungated, it promoted 5 of the
     oldest candidates on every iteration of every agent: 301 promotes with no
     reason in the 24 h to 2026-12-18 (g-353-13767). Even where it runs, §3a
-    intake pressure binds it: while pressured it promotes nothing non-HIGH (the
-    same rule as the per-worker park trigger, g-353-13743 constraint 4 — this
+    intake pressure binds it: while pressured it promotes nothing non-HIGH (this
     lane has no starvation test and so inherits no I1 exemption). Every promote
     carries the INTAKE_TRIGGER_PREFIX line, so groom.py's cap, promote_check and
     goal-flow-report can split intake-lane firings from §4's.
@@ -1177,8 +1161,8 @@ def cmd_candidate_intake(args, config, compact):
 
     # §3a (): no starvation test, so no I1 exemption — while intake
     # pressure reads pressured, promote nothing non-HIGH (HIGH is never parked,
-    # owner 2026-10-28). Same rule as the per-worker park trigger.
-    pressured = _worker_pressure_pressured(now)
+    # owner 2026-10-28).
+    pressured = _intake_pressured(now)
     if pressured:
         promotable = [g for g in promotable
                       if str(g.get("priority") or "").upper() == "HIGH"]
@@ -2973,7 +2957,7 @@ def _scan_carrier_store(path, source, carriers, tally):
                     continue
                 if entries:
                     tally["holding_entries"] += 1
-                if len(entries) > _DEFERRED_OUTCOMES_OVERLOAD_ABOVE and g.get("status") in ACTIVE_STATUSES:
+                if len(entries) > _DEFERRED_OUTCOMES_OVERLOAD_ABOVE and g.get("status") in CARRIER_STATUSES:
                     carriers.append({
                         "goal_id": g.get("id"),
                         "asp_id": asp.get("id"),
@@ -2994,7 +2978,7 @@ def cmd_deferred_outcomes(args, config, compact):
     (measured 2026-11-24: 3,286 goals, 27 goal keys, deferred_outcomes not among them), so a lane built on
     it would report "none" on every box forever: the guard-2467 false-zero wearing the shape of health. It
     reads the two queues this box schedules from, raw and read-only: the world queue and this agent's own.
-    LIVE is ACTIVE_STATUSES, the closing side's own definition of a goal that can still answer an entry,
+    LIVE is CARRIER_STATUSES, the closing side's own definition of a goal that can still answer an entry,
     imported rather than restated.
     """
     carriers, read, absent, unreadable = [], [], [], []

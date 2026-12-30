@@ -1,6 +1,5 @@
 """test_audit_open_coverage.py — the shared per-flagged-id audit-coverage rule
-(g-115-11720), used by BOTH precheck filing lanes (defer-drift 0.5b.10 and
-reason-less-blocked 0.5b.11).
+(g-115-11720) of the precheck filing lane reason-less-blocked (0.5b.11).
 
 The module is pure (no I/O, no daemon), so these tests exercise it directly:
 
@@ -14,7 +13,7 @@ The module is pure (no I/O, no daemon), so these tests exercise it directly:
   * an unreadable (empty title AND description) surface is treated as
     covering — fail-closed: a cross-box duplicate never self-heals;
   * uncovered_ids returns exactly the flagged ids no open audit names
-    (the filing predicate for both lanes).
+    (the lane's filing predicate).
 
 Pattern: importlib load (the module name is plain, but the rest of this
 suite's siblings use the same loader shape for consistency).
@@ -27,7 +26,8 @@ from pathlib import Path
 
 SCRIPT = Path(__file__).resolve().parent.parent / "audit_open_coverage.py"
 
-KEY = "investigate:defer-drift-audit"
+KEY = "investigate:reason-less-blocked-audit"
+OTHER_KEY = "investigate:another-lane-audit"
 
 
 def _import():
@@ -60,7 +60,7 @@ def test_open_audits_filters_on_key_and_status():
         _audit("g-3", "completed"),      # terminal -> not open
         _audit("g-4", "skipped"),        # terminal -> not open
         {"id": "g-5", "status": "pending",
-         "origin_signal": "investigate:reason-less-blocked-audit"},  # other lane
+         "origin_signal": OTHER_KEY},  # other lane
         {"id": "g-6", "status": "pending"},  # no origin_signal
     ]
     ids = [a["id"] for a in mod.open_audits(goals, KEY)]
@@ -76,7 +76,7 @@ def test_open_audits_counts_candidate_tier_filings():
     goals = [
         _audit("g-1", "candidate"),
         _audit("g-2", "pending"),
-        _audit("g-3", "candidate", key="investigate:reason-less-blocked-audit"),
+        _audit("g-3", "candidate", key=OTHER_KEY),
     ]
     ids = [a["id"] for a in mod.open_audits(goals, KEY)]
     assert ids == ["g-1", "g-2"]
@@ -241,7 +241,7 @@ def test_uncovered_ids_other_lane_key_does_not_cover():
     never covers this lane's flagged ids."""
     mod = _import()
     goals = [
-        _audit("g-audit", key="investigate:reason-less-blocked-audit",
+        _audit("g-audit", key=OTHER_KEY,
                title="reconcile g-115-1"),
         {"id": "g-115-1", "status": "pending"},
     ]

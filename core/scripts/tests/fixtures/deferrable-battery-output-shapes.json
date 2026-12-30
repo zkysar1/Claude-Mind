@@ -29,11 +29,6 @@
    "would_clear_blockers": "list",
    "would_restamp_blockers": "list"
   },
-  "defer-drift-check": {
-   "drift_count": "int",
-   "drifted": "list",
-   "uncovered_ids": "list"
-  },
   "dependency-cycle-check": {
    "archive_degraded": "bool",
    "cycles": "list",

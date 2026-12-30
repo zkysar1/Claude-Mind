@@ -10,10 +10,6 @@ missing-CORPUS gap surfaced by the 4-way l1-skew dup cluster
 g-115-743/776/778/779). See the CLI wrapper docstring for the full
 failure-mode catalog and rb-NNN crosslinks.
 
-A detector's repeat finding is its own check, `detector_repeat` (g-353-13709,
-gates/detector_repeat.py). It runs first, and unlike the others it survives a
-generic override: only a justification that names the survivor id clears it.
-
 Public API:
     evaluate(goal, *, override_duplication, agent_name, world_dir,
              project_root) -> dict
@@ -113,17 +109,6 @@ from _target_state import (  # type: ignore
     probe_target_state,
 )
 from gates.origin_signal import ALLOWED_PREFIXES  # type: ignore
-# This module is imported by every goal filing, and mind_api's aspirations_write imports it at module level, so
-# an import-time defect in a gate that guards five detector families must not take the whole filing path with
-# it (foxtrot's note 5 on ddef8c804a, ). Fail open and say so: the check reports why it is off.
-try:
-    from gates import detector_repeat as _detector_repeat  # type: ignore  ()
-    _DETECTOR_REPEAT_IMPORT_ERROR = ""
-except Exception as _exc:  # noqa: BLE001 - any import-time failure, not only ImportError
-    _detector_repeat = None
-    _DETECTOR_REPEAT_IMPORT_ERROR = f"{type(_exc).__name__}: {_exc}"
-    print(f"[goal_duplication] detector_repeat unavailable ({_DETECTOR_REPEAT_IMPORT_ERROR}); "
-          "detector repeats will be filed, not folded", file=sys.stderr)
 
 
 # Default PROJECT_ROOT for callers that pass project_root=None.
@@ -307,16 +292,15 @@ _LANE_CONSTANT_ORIGINS = frozenset({
 # so the proposal carries a second discriminator at the task's own granularity
 # (guard-4368): `names_task`, a short phrase that must be non-empty and differ from
 # the title of every earlier goal on the post. Every prefix is in
-# origin_signal.ALLOWED_PREFIXES, and insight-trigger-sweep's _CONVERTED_ID_RE is
-# the other reader of this notion of "the id"; test_goal_duplication_gate_post_id_twin
-# pins all three together. review_request: (P4, 2026-11-29) is board_triage's label for
+# origin_signal.ALLOWED_PREFIXES; test_goal_duplication_gate_post_id_twin pins the
+# two together. review_request: (P4, 2026-11-29) is board_triage's label for
 # a typed review-request post, so a review ask and a board_post: goal on one post are twins.
 _POST_ID_ORIGIN_PREFIXES = ("board_post:", "review_request:", "insight_trigger:")
 
 
 def _post_id_of(origin) -> str:
     """The board-message id an origin_signal carries under any post prefix,
-    else "" -- everything after the prefix, as insight-trigger-sweep reads it."""
+    else "" -- everything after the prefix."""
     o = str(origin or "").strip()
     for pfx in _POST_ID_ORIGIN_PREFIXES:
         if o.startswith(pfx):
@@ -1956,8 +1940,7 @@ def _board_channel_records(world_dir: Optional[Path], channel: str,
     live file and silently losing the triggers that suppress duplicate filings.
 
     FAIL-OPEN, matching both call sites: an unreadable channel contributes
-    nothing rather than blocking a filing. That is deliberate here and is the
-    opposite of the choice `insight-trigger-gate` makes, because this gate
+    nothing rather than blocking a filing. That is deliberate: this gate
     REFUSES work on a hit -- a read fault must not manufacture a refusal.
 
     A truthy `type_filter` returns only the records of that "type"
@@ -3478,7 +3461,6 @@ def _override_scope(failing_checks: list, justification: str) -> dict:
 _STRONG_STRATEGIES = frozenset({
     "target_state", "structural_overlap", "title_exact",
     "origin_signal", "origin_signal_completed", "post_id_twin",
-    "detector_repeat",  # : a trim cannot clear a repeat finding; reading the survivor can
 })
 _GOAL_ID_HIT_RE = re.compile(r"\bg-\d{2,4}-\d+\b")  # seq is open-ended: guard-1161
 
@@ -3608,41 +3590,6 @@ def _refusal_remedy(failing: list) -> dict:
     }
 
 
-def _check_detector_repeat(goal, world_dir, project_root, agent_name=""):
-    """A detector's repeat finding (): refused when every subject it names is already
-    carried by an OPEN goal of its family that still holds it, in the world queue or the filer's own. The
-    decision and the families live in gates/detector_repeat.py; this wrapper only supplies the open goals,
-    scanning the same queue files _check_pending_queue does. Fail-open: it sits on every filing."""
-    if _detector_repeat is None:
-        return {"name": "detector_repeat", "passed": True, "matches": [],
-                "reason": f"skipped (detector_repeat unavailable: {_DETECTOR_REPEAT_IMPORT_ERROR})"}
-    name = _detector_repeat.CHECK_NAME
-    try:
-        if _detector_repeat.family_of(goal) is None:
-            return {"name": name, "passed": True, "reason": "not a detector family", "matches": []}
-        source_paths = []
-        if world_dir is not None:
-            source_paths.append(("world", world_dir / "aspirations.jsonl"))
-        if project_root is not None:
-            env_root = os.environ.get("MIND_AGENTS_ROOT", "").strip()
-            agents_root = Path(env_root) if env_root else _agents_root()
-            if agents_root.is_dir():
-                for agent_dir in sorted(agents_root.iterdir()):
-                    if agent_dir.is_dir():
-                        source_paths.append((f"agent:{agent_dir.name}", agent_dir / "aspirations.jsonl"))
-
-        def open_goals():
-            for label, jp in source_paths:
-                for _asp_id, g in _iter_pending_goals_from_jsonl(
-                        jp, goal.get("id") or "", statuses=_detector_repeat.OPEN_STATUSES):
-                    yield label, g
-
-        return _detector_repeat.check(goal, open_goals(), filer_agent=agent_name)
-    except Exception as exc:  # noqa: BLE001
-        return {"name": name, "passed": True,
-                "reason": f"skipped (error: {type(exc).__name__}: {exc})", "matches": []}
-
-
 def evaluate(goal: dict, *, override_duplication: Optional[str] = None,
              agent_name: str = "", world_dir: Optional[Path] = None,
              project_root: Optional[Path] = None) -> dict:
@@ -3672,7 +3619,6 @@ def evaluate(goal: dict, *, override_duplication: Optional[str] = None,
     expected_paths = _expected_coverage_paths(goal, self_agent, world_dir)
 
     checks = [
-        _check_detector_repeat(goal, world_dir, project_root, self_agent),
         _check_recent_completions(goal, file_paths, keywords, self_agent,
                                   source_name, world_dir, expected_paths),
         _check_partner_in_flight(goal, file_paths, keywords, self_agent,
@@ -3698,16 +3644,6 @@ def evaluate(goal: dict, *, override_duplication: Optional[str] = None,
         except Exception:
             override_scope = None
     if override_scope is not None and override_scope.get("blocks"):
-        would_block = True
-
-    # : a detector repeat is cleared only by a justification that names its survivor. The
-    # legacy mode above lets an override that names no goal id clear every check, and the filers that
-    # produce repeats carry exactly that (the sweep's --override-all, defer-drift-check's retry).
-    _named = _override_named_ids(override_duplication)
-    repeat_forced = bool(override_duplication) and _detector_repeat is not None and any(
-        c.get("name") == _detector_repeat.CHECK_NAME and c.get("survivor") not in _named
-        for c in failing)
-    if repeat_forced:
         would_block = True
 
     result = {
@@ -3772,7 +3708,7 @@ def evaluate(goal: dict, *, override_duplication: Optional[str] = None,
     if not failing:
         decision = "noop"
         trigger = None
-    elif override_duplication and not repeat_forced and not (
+    elif override_duplication and not (
             override_scope is not None and override_scope.get("blocks")):
         decision = "override"
         trigger = failing[0].get("name")

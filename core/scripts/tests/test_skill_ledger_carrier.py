@@ -191,6 +191,33 @@ def test_fold_dedups_a_row_already_in_the_ledger(tmp_path):
     assert got.count(row) == 1
 
 
+def test_a_local_only_row_survives_a_fold_the_store_copy_lacks(tmp_path):
+    """The hooks bare-append to the local ledger, so it can hold rows the sweep
+    has not pushed; a rewrite built from the store copy alone would drop them."""
+    world = tmp_path / "world"
+    pushed = _row(skill="seed", ts="2026-12-19T09:00:00")
+    local_only = _row(skill="reflect", ts="2026-12-19T09:30:00")
+    remote = _row(skill="tree", sid="remote-sid", ts="2026-12-19T10:00:01")
+    ledger = _mk_ledger(tmp_path, "alpha", [pushed, local_only])
+    slc.record_local("alpha", "remote-sid", remote, world_dir=world)
+    written = {}
+
+    class _StaleStore:
+        def read_authoritative_bytes(self, path):
+            if Path(path) == ledger:
+                return (pushed + "\n").encode("utf-8")
+            return Path(path).read_bytes()
+        def list_dir(self, path):
+            return [p.name for p in Path(path).iterdir()] if Path(path).is_dir() else []
+        def write_bytes(self, path, data):
+            written[str(path)] = data
+
+    summary = slc.fold("alpha", world_dir=world, agent_dir=str(ledger.parent),
+                       backend=_StaleStore())
+    assert summary["added"] == 1, summary
+    assert written[str(ledger)].decode().splitlines() == [pushed, local_only, remote]
+
+
 # ---------------------------------------------------------------------------
 # 3. per-machine keying: one sid, two boxes, no loss
 # ---------------------------------------------------------------------------

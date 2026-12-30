@@ -65,6 +65,7 @@ if hasattr(sys.stderr, "reconfigure"):
 
 _HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(_HERE))
+from _claude_records import find_records  # type: ignore
 from _paths import META_DIR, PROJECT_ROOT, agent_session_dir, agent_state_dir  # type: ignore
 from _fileops import locked_modify_yaml, locked_append_jsonl  # type: ignore
 
@@ -162,9 +163,7 @@ def _transcript_path(agent: str, explicit: str | None) -> Path | None:
             sid = sid_file.read_text(errors="replace").strip()
     if not sid:
         return None
-    slug = "-" + str(PROJECT_ROOT).lstrip("/").replace("/", "-")
-    p = Path.home() / ".claude" / "projects" / slug / f"{sid}.jsonl"
-    return p if p.exists() else None
+    return next(iter(find_records(sid)), None)
 
 
 def collect_dynamic(path: Path | None) -> dict:

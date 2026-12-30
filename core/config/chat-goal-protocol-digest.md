@@ -54,7 +54,18 @@ matched. Read them; when this goal is genuinely distinct, file again with
 
 It files the fixed shape (priority MEDIUM, participants `[agent]`, `goal_source:
 user`, `origin_signal: chat-goal:<slug of the title>`, status in-progress, the
-request plus the lane note, your criteria) and prints the goal id.
+request plus the lane note, your criteria) and prints the goal id and the status the
+writer gave it.
+
+A printed status of `candidate` means the goal was parked: its request holds none of the
+words the user typed in this session in the last 24 hours (a message under 24 characters
+is not recorded). When they did ask for it, promote it, because a parked goal cannot be
+closed as done, and then set it back to `in-progress`:
+
+```
+Bash: aspirations-update-goal.sh --source <world|agent> <goal-id> status pending \
+        --ledger-evidence '{"promoted_by": "owner"}'
+```
 
 **The two fields answer different questions, and getting them backwards is the
 defect this lane shipped with (g-306-342, corrected 2026-08-26).** `goal_source`

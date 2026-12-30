@@ -35,6 +35,11 @@
 #           platform reports that nothing serves it (LANDED_NOT_LIVE, below).
 #       3 = usage error
 #
+# REFUSED (). When the code host refuses REST calls for a rate limit,
+# the status is `unverified` with `refused`: "rest_rate_limit" and `retry_after`
+# (UTC, null when the host names no time), at once and without polling on. It is
+# never `failed`: nothing about the build was read.
+#
 # DEPLOY_SKIPPED (). A run's CONCLUSION is not a deploy verdict: a run
 # whose deploy step was skipped concludes success, identically to one that
 # deployed (guard-4038). Before a green PUSH run becomes `ok`, its jobs are read
@@ -74,7 +79,7 @@ DIR="."
 REPO=""
 SHA=""
 TIMEOUT_MINS=15
-POLL_SECS=20
+POLL_SECS=60   # every poll is a call on the login's shared hourly count ()
 GRACE_SECS=120
 
 while [ $# -gt 0 ]; do
@@ -113,6 +118,43 @@ GH="${GH_BIN-gh}"
 # unusable gh" path.
 { [ -f "$GH" ] || command -v "$GH" >/dev/null 2>&1; } \
     || { echo '{"status":"unverified","detail":"gh CLI not found"}'; exit 2; }
+
+# ── Refused for a rate limit () ──────────────────────────────────
+# A REST call that fails because the login's hourly count is used up is not a
+# build result, and asking again only adds to that count. So after a failed call
+# this asks the same path once with headers, and when that is refused too it ends
+# `unverified`, naming the time the refusal ends. An answered probe (the login has
+# two counts, rb-103560) returns, and the caller goes on as before.
+exit_if_refused() {  # $1 = the API path whose call just failed
+    local reply verdict
+    reply=$("$GH" api -i "$1" 2>/dev/null)   # apart from the pipe: gh exits 1 on a refusal
+    verdict=$(printf '%s' "$reply" | REPO="$REPO" SHA="$SHA" $PYLAUNCH -c '
+import json, os, sys
+from datetime import datetime, timedelta, timezone
+
+head, _, body = sys.stdin.read().replace("\r\n", "\n").partition("\n\n")
+lines = head.split("\n")
+status = (lines[0].split() + ["", ""])[1]
+h = {k.strip().lower(): v.strip() for k, _, v in (l.partition(":") for l in lines[1:])}
+used_up = h.get("x-ratelimit-remaining") == "0"
+if status not in ("403", "429") or not ("rate limit" in body.lower() or h.get("retry-after") or used_up):
+    raise SystemExit
+end = None
+if h.get("retry-after", "").isdigit():
+    end = datetime.now(timezone.utc) + timedelta(seconds=int(h["retry-after"]))
+elif used_up and h.get("x-ratelimit-reset", "").isdigit():
+    end = datetime.fromtimestamp(int(h["x-ratelimit-reset"]), timezone.utc)
+until = end.strftime("%Y-%m-%dT%H:%M:%SZ") if end else None
+print(json.dumps({"status": "unverified", "repo": os.environ["REPO"], "sha": os.environ["SHA"],
+                  "refused": "rest_rate_limit", "retry_after": until,
+                  "detail": "the code host refuses REST calls for a rate limit " + ("until " + until if until else "(no end time given)")
+                            + ": this is NOT a build result. Run this again then; gh pr checks, which asks another way, still answers."}))
+' 2>/dev/null) || verdict=""
+    [ -n "$verdict" ] || return 0
+    echo "$verdict"
+    echo "[deploy-verify] WARN: $REPO@${SHA:0:7}: REST refused for a rate limit: the build state was NOT read (unverified, exit 2)" >&2
+    exit 2
+}
 
 # ── Domain platform-build hook (Pattern B world-script slot) ────────────────
 # guard-119 names THIS script as the canonical post-push probe, and it read
@@ -455,6 +497,7 @@ fi
 # silently returns zero runs and would read as eternal "unverified".
 if [ "${#SHA}" -lt 40 ]; then
     full=$("$GH" api "repos/$REPO/commits/$SHA" -q .sha 2>/dev/null) || full=""
+    [ -n "$full" ] || exit_if_refused "repos/$REPO/commits/$SHA"
     [ -n "$full" ] && SHA="$full" || {
         echo "{\"status\":\"unverified\",\"repo\":\"$REPO\",\"sha\":\"$SHA\",\"detail\":\"short sha could not be resolved to full sha\"}"
         exit 2
@@ -466,6 +509,7 @@ fi
 active_count=$("$GH" api "repos/$REPO/actions/workflows?per_page=100" \
     -q '[.workflows[] | select(.state=="active")] | length' 2>/dev/null) || active_count=""
 if [ -z "$active_count" ]; then
+    exit_if_refused "repos/$REPO/actions/workflows?per_page=100"
     echo "{\"status\":\"unverified\",\"repo\":\"$REPO\",\"sha\":\"$SHA\",\"detail\":\"workflow list API error\"}"
     exit 2
 fi
@@ -549,6 +593,7 @@ grace_end=$(( $(date +%s) + GRACE_SECS ))
 while :; do
     runs_json=$("$GH" api "repos/$REPO/actions/runs?head_sha=$SHA&per_page=50" 2>/dev/null) || runs_json=""
     if [ -z "$runs_json" ]; then
+        exit_if_refused "repos/$REPO/actions/runs?head_sha=$SHA&per_page=50"
         now=$(date +%s)
         [ "$now" -ge "$deadline" ] && { echo "{\"status\":\"unverified\",\"repo\":\"$REPO\",\"sha\":\"$SHA\",\"detail\":\"runs API error until timeout\"}"; exit 2; }
         sleep "$POLL_SECS"; continue
@@ -606,7 +651,12 @@ DEPLOY_STEP = re.compile(r"^\s*deploy\b", re.I)
 NOTICE = re.compile(r"\bdeploy(?:ment)?\b[^\n]{0,24}?\bskipped\b", re.I)
 
 
+asked = ""
+
+
 def gh_json(path):
+    global asked
+    asked = path
     argv = [os.environ.get("GH_BIN") or "gh", "api", path]
     try:
         p = subprocess.run(argv, capture_output=True, text=True)
@@ -657,7 +707,7 @@ try:
             found.append(hit)
 except Exception as e:
     err = str(e)[:160] or "deploy-skip read failed"
-print(json.dumps({"skipped": found, "error": err}))
+print(json.dumps({"skipped": found, "error": err, "path": asked}))
 ' 2>/dev/null) || skip_json='{"skipped":[],"error":"deploy-skip read crashed"}'
             skip_err=$(printf '%s' "$skip_json" | $PYLAUNCH -c 'import json,sys; print(json.load(sys.stdin).get("error") or "")' 2>/dev/null) || skip_err="deploy-skip result unparseable"
             skip_n=$(printf '%s' "$skip_json" | $PYLAUNCH -c 'import json,sys; print(len(json.load(sys.stdin).get("skipped") or []))' 2>/dev/null) || skip_n="?"
@@ -666,6 +716,9 @@ print(json.dumps({"skipped": found, "error": err}))
                 # (rb-611). Retry like any API error, then end unverified - never a
                 # quiet ok, which is the defect this branch exists to remove.
                 state="deploy-read-error"
+                case "$skip_err" in *"rate limit"*)
+                    exit_if_refused "$(printf '%s' "$skip_json" | $PYLAUNCH -c 'import json,sys; print(json.load(sys.stdin).get("path") or "")' 2>/dev/null)" ;;
+                esac
                 if [ "$now" -ge "$deadline" ]; then
                     SERR="${skip_err:-deploy-skip result unparseable}" REPO="$REPO" SHA="$SHA" $PYLAUNCH -c '
 import json, os

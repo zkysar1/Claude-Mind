@@ -27,9 +27,11 @@ WHAT THESE TESTS PIN, and why each matters:
 from __future__ import annotations
 
 import ast
+import errno
 import http.server
 import inspect
 import os
+import random
 import socketserver
 import sys
 import textwrap
@@ -83,6 +85,7 @@ def _reset_stats():
     # The eviction throttle is module state too: without this reset the first test
     # that stores anything would silence every later test's eviction walk.
     _co._evict_last_start = float("-inf")
+    _co._walked, _co._net_stored = None, 0  # and so is the size it counts
     yield
 
 
@@ -429,6 +432,50 @@ def test_purge_leaves_a_concurrent_writers_tmp_file_alone(ctx_factory):
     assert _co._STATS["superseded_purged"] == 1  # v1 only, not the tmp
 
 
+# --- one version stored by many callers at once () -----------------
+#
+# Every box asks for a new version of a busy file within the same second, so many threads
+# miss it together. Found on 26 boxes on 2026-12-28: 20 empty copies of 13 file versions,
+# recorded under the right etag, so nothing ever fetched them again.
+
+def test_writers_of_one_version_each_stage_under_a_name_of_their_own(tmp_path, monkeypatch):
+    """With one shared name a writer publishes the file another has just opened anew."""
+    _co._evict_if_oversize(tmp_path)  # the first walk, so none runs beside the two stores and counts a staging file
+    staged, both = [], threading.Barrier(2, timeout=20)
+
+    def meet_before(publish):
+        def met(src, dst, **kw):
+            staged.append((str(src), os.stat(src).st_size))
+            both.wait()  # now both writers have staged and neither has published
+            return publish(src, dst, **kw)
+        return met
+
+    for name in ("link", "replace"):
+        monkeypatch.setattr(_co.os, name, meet_before(getattr(os, name)))
+    writers = [threading.Thread(target=_co._store, args=(tmp_path, KEY_A, "e", b"x" * 1000)) for _ in range(2)]
+    for w in writers:
+        w.start()
+    for w in writers:
+        w.join(30)
+
+    assert len(staged) == 2 and len({name for name, _size in staged}) == 2, staged
+    assert {size for _name, size in staged} == {1000}
+    entry = _co._entry_path(tmp_path, KEY_A, "e")
+    assert [p.name for p in entry.parent.iterdir()] == ["e"] and entry.read_bytes() == b"x" * 1000
+    assert _counted() == _on_disk(tmp_path) == 1000, "one entry on disk is counted once"
+
+
+def test_a_file_system_without_hard_links_keeps_the_entry_too(tmp_path, monkeypatch):
+    def refused(*_args, **_kw):
+        raise PermissionError(errno.EPERM, "no hard links here")
+
+    monkeypatch.setattr(_co.os, "link", refused)
+    _co._store(tmp_path, KEY_A, "e", b"abc")
+    entry = _co._entry_path(tmp_path, KEY_A, "e")
+    assert [p.name for p in entry.parent.iterdir()] == ["e"] and entry.read_bytes() == b"abc"
+    assert _counted() == 3
+
+
 def test_stats_expose_the_reclaim_separately_from_evictions(ctx_factory):
     """`evictions` means the cap was too small; `superseded_purged` means the
     entry was garbage. Folding them makes cap-thrash undiagnosable (guard-3992).
@@ -477,12 +524,10 @@ def test_a_second_call_inside_the_interval_does_not_walk_again(tmp_path, monkeyp
     monkeypatch.setattr(_co, "_MAX_BYTES", 250)
     _fill(tmp_path, [100, 100, 100, 100])
     _co._evict_if_oversize(tmp_path)
-    late = tmp_path / "zz" / "late"
-    late.parent.mkdir(parents=True)
-    late.write_bytes(b"y" * 300)  # over the cap again
-    os.utime(late, (500, 500))  # the oldest entry, so any walk evicts it first
 
-    _co._evict_if_oversize(tmp_path)
+    _co._store(tmp_path, KEY_A, "late", b"y" * 300)  # over the cap again
+    late = _co._entry_path(tmp_path, KEY_A, "late")
+    os.utime(late, (500, 500))  # the oldest entry, so any walk evicts it first
     assert late.exists(), "inside the interval the call must not walk"
     assert _co._STATS["evict_walks"] == 1 and _co._STATS["evict_skipped"] == 1
 
@@ -516,11 +561,197 @@ def test_a_walk_in_progress_is_never_waited_for(tmp_path, monkeypatch):
 def test_a_failed_walk_releases_the_lock(tmp_path, monkeypatch):
     """A lock left held would disable eviction for the life of the process and let
     the cache grow without bound, with no error to show for it."""
-    def boom(_root):
+    def boom(*_args, **_kw):
         raise RuntimeError("walk failed")
 
-    monkeypatch.setattr(_co, "_evict_walk", boom)
+    monkeypatch.setattr(_co, "_entries", boom)
     with pytest.raises(RuntimeError):
         _co._evict_if_oversize(tmp_path)
     assert _co._EVICT_LOCK.acquire(blocking=False), "a failed walk must not leave the lock held"
     _co._EVICT_LOCK.release()
+    assert _co._walked is None, "a walk that failed is still owed"
+
+# --- eviction: only when the counted size passes the cap () --------
+#
+# Throttled but not counted, the walk ran without pause: 227,134 emptied key folders
+# made one walk last longer than the interval, and every store asked for the next.
+
+def _counted():
+    root, left, began = _co._walked
+    return left + _co._net_stored - began
+
+
+def _on_disk(root):
+    return sum(p.stat().st_size for p in root.rglob("*") if p.is_file())
+
+
+def _interval_passed():
+    _co._evict_last_start = float("-inf")
+
+
+def test_no_walk_while_the_counted_size_is_under_the_cap(tmp_path, monkeypatch):
+    monkeypatch.setattr(_co, "_MAX_BYTES", 1000)
+    for i in range(10):
+        _interval_passed()
+        _co._store(tmp_path, f"key-{i}", "e", b"x" * 100)
+    # The first store after a start owes a walk (what is on disk is unknown); none after it.
+    assert (_co._STATS["evict_walks"], _co._STATS["evict_skipped"]) == (1, 9)
+
+    # Sensitivity control: one byte more passes the cap, and the same call walks.
+    _interval_passed()
+    _co._store(tmp_path, "key-10", "e", b"x")
+    assert _co._STATS["evict_walks"] == 2 and _co._STATS["evictions"] > 0
+
+
+def test_a_superseded_version_does_not_count_towards_the_cap(tmp_path, monkeypatch):
+    """The store that a key's next version replaces is gone from the disk, so a key that
+    changes all day must not bring the walk back."""
+    monkeypatch.setattr(_co, "_MAX_BYTES", 250)
+    for i in range(20):
+        _interval_passed()
+        _co._store(tmp_path, KEY_A, f"v{i}", b"x" * 200)
+    assert _co._STATS["evict_walks"] == 1 and _co._STATS["superseded_purged"] == 19
+
+    _interval_passed()
+    _co._store(tmp_path, KEY_B, "v", b"x" * 200)  # control: another key's 200 bytes do count
+    assert _co._STATS["evict_walks"] == 2
+
+
+def test_a_walk_leaves_room_for_more_than_one_store(tmp_path, monkeypatch):
+    """Evicting to the cap itself would make the very next store pass it again."""
+    monkeypatch.setattr(_co, "_MAX_BYTES", 1000)
+    paths = _fill(tmp_path, [50] * 21)  # 1,050 bytes: one eviction reaches the cap
+    _co._evict_if_oversize(tmp_path)
+    assert sum(p.exists() for p in paths) == 18 and _counted() == 900
+
+
+def test_the_walk_removes_folders_that_hold_nothing(tmp_path):
+    kept = _fill(tmp_path, [10])[0]
+    for i in range(3):
+        (tmp_path / "ab" / f"emptied-{i}").mkdir(parents=True)
+    staging = tmp_path / "cd" / "key" / "e.tmp1"
+    staging.parent.mkdir(parents=True)
+    staging.write_bytes(b"in flight")
+
+    _co._evict_if_oversize(tmp_path)
+
+    assert kept.exists() and staging.exists()
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["00", "cd"]
+
+
+def test_an_empty_cache_keeps_its_root(tmp_path):
+    _co._evict_if_oversize(tmp_path)
+    assert tmp_path.is_dir() and _co._STATS["evict_walks"] == 1
+
+
+def test_what_is_stored_during_a_walk_is_counted(tmp_path, monkeypatch):
+    """A listing never sees a file stored after it passed that folder."""
+    listing = _co._entries
+
+    def slow_listing(root, prune=False):
+        found = listing(root, prune)
+        _co._store(tmp_path, KEY_B, "during", b"x" * 70)
+        return found
+
+    monkeypatch.setattr(_co, "_entries", slow_listing)
+    _co._store(tmp_path, KEY_A, "before", b"x" * 30)
+    assert _counted() == _on_disk(tmp_path) == 100
+
+
+def test_each_root_is_owed_its_own_first_walk(tmp_path):
+    for name in ("one", "two"):
+        _interval_passed()
+        _co._store(tmp_path / name, KEY_A, "e", b"x")
+    assert _co._STATS["evict_walks"] == 2
+
+
+def test_the_count_equals_the_disk_through_any_sequence(tmp_path, monkeypatch):
+    monkeypatch.setattr(_co, "_MAX_BYTES", 5000)
+    rng = random.Random(13867)
+    walks_seen, newest = set(), {}
+    for step in range(600):
+        if rng.random() < 0.5:
+            _interval_passed()
+        key = f"key-{rng.randrange(40)}"
+        if key not in newest or rng.random() < 0.8:  # else the version stored last, once more
+            newest[key] = (f"e{step}", b"x" * rng.randrange(400))
+        _co._store(tmp_path, key, *newest[key])
+        assert _counted() == _on_disk(tmp_path), f"step {step}"
+        walks_seen.add(_co._STATS["evict_walks"])
+    # Not vacuous: it walked, evicted and purged, and most stores did not walk.
+    assert 5 < len(walks_seen) < 200
+    assert _co._STATS["evictions"] > 20 and _co._STATS["superseded_purged"] > 100
+
+
+@pytest.mark.parametrize("call, name", [("scandir", "01"), ("stat", "e1")])
+@pytest.mark.parametrize("error, counted, walks", [(errno.EMFILE, 900, 2), (errno.ENOENT, 200, 1)], ids=["unreadable", "vanished"])
+def test_a_walk_that_could_not_read_everything_counts_as_a_nearly_full_cache(tmp_path, monkeypatch, call, name, error, counted, walks):
+    """Its own low total would let the cache grow to twice the cap before the next walk; a
+    walk at every chance would never end for a folder that nobody can read. A name that
+    vanished while the walk ran is no gap."""
+    monkeypatch.setattr(_co, "_MAX_BYTES", 1000)
+    _fill(tmp_path, [100] * 3)
+    real = getattr(os, call)
+
+    def failing(path, *args, **kw):
+        if os.path.basename(os.fspath(path)) == name:
+            raise OSError(error, os.strerror(error))
+        return real(path, *args, **kw)
+
+    with monkeypatch.context() as m:
+        m.setattr(_co.os, call, failing)
+        _co._evict_if_oversize(tmp_path)
+    assert _counted() == counted
+
+    for n in range(2):  # 900 + 100 is not over the cap, 900 + 200 is
+        assert _co._STATS["evict_walks"] == 1
+        _interval_passed()
+        _co._store(tmp_path, f"more-{n}", "e", b"x" * 100)
+    assert _co._STATS["evict_walks"] == walks
+    assert _counted() == (_on_disk(tmp_path) if walks == 2 else 400)
+
+
+def test_an_unreadable_folder_does_not_stop_the_eviction_of_the_rest(tmp_path, monkeypatch):
+    monkeypatch.setattr(_co, "_MAX_BYTES", 250)
+    paths = _fill(tmp_path, [100] * 5)
+    real = os.scandir
+
+    def failing(path):
+        if os.path.basename(os.fspath(path)) == "04":
+            raise OSError(errno.EIO, "I/O error")
+        return real(path)
+
+    with monkeypatch.context() as m:
+        m.setattr(_co.os, "scandir", failing)
+        _co._evict_if_oversize(tmp_path)
+    assert [p.exists() for p in paths] == [False, False, True, True, True]
+
+
+def test_an_entry_that_could_not_be_removed_still_counts(tmp_path, monkeypatch):
+    monkeypatch.setattr(_co, "_MAX_BYTES", 250)
+    _fill(tmp_path, [100] * 4)
+
+    def refused(*_args, **_kw):
+        raise PermissionError(errno.EACCES, "refused")
+
+    with monkeypatch.context() as m:
+        m.setattr(_co.os, "unlink", refused)
+        _co._evict_if_oversize(tmp_path)
+    assert _counted() == _on_disk(tmp_path) == 400
+
+    _interval_passed()
+    _co._evict_if_oversize(tmp_path)  # so the cap is still passed, and the next walk clears it
+    assert _counted() == _on_disk(tmp_path) == 200
+
+
+def test_asking_for_the_stats_removes_nothing(ctx_factory):
+    import json as _json
+    ctx = ctx_factory()
+    root = _co._cache_root(ctx)
+    _co._store(root, KEY_A, "e", b"abc")
+    emptied = root / "ab" / "emptied"
+    emptied.mkdir(parents=True)
+
+    payload = _json.loads(_co.cache_stats(ctx).body)
+
+    assert (payload["entries"], payload["bytes_on_disk"]) == (1, 3) and emptied.is_dir()

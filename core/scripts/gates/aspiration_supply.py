@@ -1,8 +1,8 @@
 """Aspiration-supply gate — daemon-safe, aspiration-level ( / ).
 
 Refuses MANUFACTURED aspirations at the write chokepoint. The idle path
-(aspirations-all-blocked B2 → create-aspiration from-self, B6.7 blocker
-synthesis, aspirations-complete-review "replacement" generation) is the
+(aspirations-all-blocked B2 → create-aspiration from-self,
+aspirations-complete-review "replacement" generation) is the
 lane where an agent with nothing to do invents work. Its quality rules —
 "category labels are not evidence", "an empty pool is acceptable", the
 interestingness filter — lived only as prose inside a ~1,100-line skill,
@@ -659,7 +659,7 @@ def evaluate(asp: Dict[str, Any], *, existing: Iterable[Dict[str, Any]],
         })
 
     # 3. blocker-shaped motivation / gap. An `Unblock:` aspiration (the
-    # cognitive primitive, incl. B6.7 blocker-pattern synthesis) targets the
+    # cognitive primitive) targets the
     # blocker ITSELF, which is the opposite of manufacturing adjacent work —
     # it is exempt here and still owes real referents (the blocked goal ids).
     motivation = str(asp.get("motivation") or "")

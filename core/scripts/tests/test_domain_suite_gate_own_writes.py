@@ -401,6 +401,27 @@ def test_a_takeover_opens_the_window_at_the_takeover_moment(monkeypatch, tmp_pat
     assert not marker.exists(), "the suite ran for a write made before the take-over"
 
 
+def test_an_ended_claim_is_no_takeover_and_keeps_the_window(monkeypatch, tmp_path, capsys):
+    """: the same session released the goal and claimed it again. Its write
+    from before the release belongs to this unit, so the suite runs for it."""
+    monkeypatch.setenv("MIND_SID", SID)
+    marker = tmp_path / "ran.marker"
+    g = _gate(monkeypatch, tmp_path)
+    root, world, _scripts = _tree(tmp_path, marker)
+    now = datetime.now().replace(microsecond=0)
+    def ago(minutes):
+        return (now - timedelta(minutes=minutes)).strftime("%Y-%m-%dT%H:%M:%S")
+    g.claim_record = lambda goal, source: {
+        "id": goal, "started": ago(60), "claimed_at": ago(20),
+        "claimed_by_sid": SID, "executed_by_sid": SID,
+        "displaced_claims": [{"sid": SID, "claimed_at": ago(60), "ended": "release"}],
+    }
+    ledger = _ledger(tmp_path / "ledger.jsonl",
+                     [_row("pkg/config.py", SID, time.time() - 30 * 60)])
+    _evaluate(g, world, root, ledger, capsys, since=None)
+    assert marker.exists(), "a write made before the release was left out of the window"
+
+
 def test_a_takeover_counts_writes_the_taker_made_after_taking_over(monkeypatch, tmp_path, capsys):
     """The window opens at the take-over moment and INCLUDES the taker's own
     later writes: a row stamped after the take-over is this unit's, and the

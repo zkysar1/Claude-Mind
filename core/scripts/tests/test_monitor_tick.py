@@ -1010,3 +1010,79 @@ def test_subprocess_runner_live_echo_probe(tmp_path):
     assert rc == 0
     assert out == "ok"
     assert time.monotonic() - t0 < 5
+
+
+# ---- two registries: the framework's and the world's own () --------
+
+P_CORE = {**PROBE_P1, "id": "core-probe", "script": "core/scripts/a.sh"}
+P_WORLD = {**PROBE_P1, "id": "world-probe", "script": "world/scripts/b.sh"}
+WORLD_ROWS = {"enabled_probes": ["world-probe"], "probes": [P_WORLD]}
+
+
+def _ran(reg, state, overlay=None):
+    """The scripts one tick hands to the runner, in order."""
+    seen = []
+    TICK.run_tick(str(reg), str(state), overlay=overlay,
+                  probe_runner=lambda script, args: seen.append(Path(script).name) or (0, "ok"),
+                  on_trip_fn=lambda *a: {})
+    return seen
+
+
+def test_the_shipped_registry_names_only_scripts_that_ship_with_it():
+    """The framework's registry reaches every world. Two rows of one world's own stood in it, and every
+    other world filed a "detector dark" goal about each: it never had the scripts."""
+    import yaml
+    root = SCRIPTS.parent.parent
+
+    def strangers(rows):
+        return [r["id"] for r in rows
+                if not (str(r["script"]).startswith("core/") and (root / r["script"]).is_file())]
+
+    assert strangers([P_CORE, P_WORLD]) == ["core-probe", "world-probe"]      # the control: neither ships
+    data = yaml.safe_load((SCRIPTS.parent / "config" / "monitor-probes.yaml").read_text(encoding="utf-8"))
+    assert strangers(data["probes"]) == [], (
+        "these scripts do not ship with the framework: their rows belong in world/config/monitor-probes.yaml")
+    assert set(data["enabled_probes"]) <= {r["id"] for r in data["probes"]}
+
+
+def test_the_worlds_own_probes_run_beside_the_frameworks(tmp_path):
+    reg = _write_registry(tmp_path, enabled=["core-probe"], probes=[P_CORE])
+    assert _ran(reg, tmp_path / "a.json", WORLD_ROWS) == ["a.sh", "b.sh"]
+    assert _ran(reg, tmp_path / "b.json") == ["a.sh"]                         # without it, the file alone
+    assert _ran(reg, tmp_path / "c.json", {"probes": [P_WORLD]}) == ["a.sh"]  # a row not enabled does not run
+
+
+def test_an_id_that_both_registries_name_is_the_worlds_row_and_runs_once(tmp_path):
+    reg = _write_registry(tmp_path, enabled=["core-probe"], probes=[P_CORE])
+    world = {"enabled_probes": ["core-probe"], "probes": [{**P_WORLD, "id": "core-probe"}]}
+    assert _ran(reg, tmp_path / "state.json", world) == ["b.sh"]
+
+
+@pytest.mark.parametrize("text", [None, "probes: [oops\n", "- a list\n"])
+def test_a_framework_registry_that_cannot_be_used_does_not_stop_the_worlds_probes(tmp_path, text):
+    reg = tmp_path / "monitor-probes.yaml"
+    if text is not None:
+        reg.write_text(text, encoding="utf-8")
+    assert _ran(reg, tmp_path / "state.json", WORLD_ROWS) == ["b.sh"]
+
+
+def test_a_new_world_is_seeded_an_empty_registry_of_its_own():
+    import re
+    import yaml
+    text = (SCRIPTS / "init-world.sh").read_text(encoding="utf-8")
+    stub = re.search(r"seed_needed \"\$WORLD/config/monitor-probes\.yaml\"; then "
+                     r"cat > \"\$WORLD/config/monitor-probes\.yaml\" << 'EOF'\n(.*?)\nEOF\nfi\n", text, re.S)
+    assert stub, "init-world.sh no longer seeds config/monitor-probes.yaml"
+    assert yaml.safe_load(stub.group(1)) == {"enabled_probes": [], "probes": []}
+
+
+def test_main_reads_both_registries_unless_one_is_named(monkeypatch):
+    calls = []
+    monkeypatch.setattr(TICK, "load_world_config", lambda name, default=None: {"read": name})
+    monkeypatch.setattr(TICK, "run_tick", lambda registry, state, overlay=None:
+                        calls.append((Path(registry), overlay)) or {"inert": True})
+    for argv in (["--tick", "--state", "s.json"], ["--tick", "--state", "s.json", "--registry", "mine.yaml"]):
+        with pytest.raises(SystemExit):
+            TICK.main(argv)
+    assert calls == [(SCRIPTS.parent / "config" / "monitor-probes.yaml", {"read": "monitor-probes"}),
+                     (Path("mine.yaml"), None)]

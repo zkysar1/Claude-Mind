@@ -269,8 +269,10 @@ say "seed-preflight: PUBLISHABLE"
 # publishable?"; promotion-preflight answers "does the TARGET lead on anything
 # a mirror would clobber?" — both must pass. Runs for dry-run too (before the
 # dry-run stop). Exit 2 = DRIFT: hard-fail per the gate's contract; conscious
-# acceptance via PROMOTE_ALLOW_DRIFT=1 (loud warning, e.g. a first wired run
-# over known pre-existing divergence being reconciled separately).
+# acceptance via PROMOTE_ALLOW_DRIFT=1 PLUS PROMOTE_DRIFT_LEDGER=<file>, the
+# reconcile ledger. The switch alone is not acceptance: a caller can carry it in
+# every run and never see the verdict (v2.12.149). The ledger must name this
+# release, this source commit and this target commit, so last time's file fails.
 say "running promotion-preflight (reconcile-not-mirror drift gate)..."
 set +e
 bash "$SCRIPT_DIR/promotion-preflight.sh" --source "$PROJECT_ROOT" --target "$TARGET"
@@ -280,11 +282,16 @@ if [[ $PF_RC -eq 0 ]]; then
   say "promotion-preflight: CLEAN"
 elif [[ $PF_RC -eq 2 ]]; then
   if [[ "${PROMOTE_ALLOW_DRIFT:-0}" == "1" ]]; then
-    say "WARNING: promotion-preflight detected DRIFT — proceeding because PROMOTE_ALLOW_DRIFT=1 (drift consciously accepted; reconcile after)"
+    LEDGER="${PROMOTE_DRIFT_LEDGER:-}"
+    [[ -n "$LEDGER" && -s "$LEDGER" ]] || fail "promotion-preflight DRIFT — PROMOTE_ALLOW_DRIFT=1 needs PROMOTE_DRIFT_LEDGER=<file>, a written reconcile ledger that is not empty (promotion-runbook.md, Phase 1)"
+    for need in "v$LOCAL" "$(git -C "$PROJECT_ROOT" rev-parse HEAD)" "$(git -C "$TARGET" rev-parse HEAD)"; do
+      grep -qwF -- "$need" "$LEDGER" || fail "promotion-preflight DRIFT — the ledger $LEDGER does not name $need; it must name this release, the full source commit and the full target commit it judged"
+    done
+    say "WARNING: promotion-preflight detected DRIFT — proceeding with the reconcile ledger $LEDGER (put it in the PR body)"
   elif [[ $DRY -eq 1 ]]; then
-    say "[dry-run] note: promotion-preflight detected DRIFT (would FAIL a real promote — back-port/reconcile first, or PROMOTE_ALLOW_DRIFT=1 to consciously accept)"
+    say "[dry-run] note: promotion-preflight detected DRIFT (would FAIL a real promote — back-port/reconcile first, or PROMOTE_ALLOW_DRIFT=1 with a PROMOTE_DRIFT_LEDGER to consciously accept)"
   else
-    fail "promotion-preflight DRIFT — target leads on framework content or carries orphaned meta-strategy weights; back-port/reconcile before promoting (or PROMOTE_ALLOW_DRIFT=1 to consciously accept)"
+    fail "promotion-preflight DRIFT — target leads on framework content or carries orphaned meta-strategy weights; back-port/reconcile before promoting (or PROMOTE_ALLOW_DRIFT=1 with a PROMOTE_DRIFT_LEDGER to consciously accept)"
   fi
 else
   fail "promotion-preflight errored (exit $PF_RC) — cannot audit target drift; fix the gate invocation before promoting"

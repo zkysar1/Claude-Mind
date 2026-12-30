@@ -17,9 +17,9 @@ Usage:
                                              [--dry-run]
 
 Self-dedup: if an Investigate goal with title containing "inactivity"
-exists in the target aspiration with status pending or in-progress,
-the detector skips. Prevents flooding when the agent is genuinely idle
-and signals are accumulating.
+exists in the target aspiration and is not terminal (it parks at birth,
+and its title holds the hours), the detector skips. Prevents flooding
+when the agent is genuinely idle and signals are accumulating.
 """
 from __future__ import annotations
 
@@ -36,6 +36,7 @@ if hasattr(sys.stdout, "reconfigure"):
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
+from _goal_census import TERMINAL_STATUSES  # noqa: E402
 from _paths import CORE_ROOT, WORLD_DIR, AGENT_DIR  # noqa: E402
 import _rt  # canonical Python -> daemon client (post-cutover; see _rt.py)
 
@@ -145,8 +146,8 @@ def _latest_goal_completion() -> tuple[datetime | None, str | None]:
 
 
 def _existing_inactivity_investigate(asp_id: str) -> str | None:
-    """Return goal_id of any pending/in-progress Investigate referencing
-    inactivity in the target aspiration."""
+    """Return goal_id of any open Investigate referencing inactivity in the
+    target aspiration."""
     if WORLD_DIR is None:
         return None
     paths = [WORLD_DIR / "aspirations.jsonl"]
@@ -169,7 +170,7 @@ def _existing_inactivity_investigate(asp_id: str) -> str | None:
                 title = (g.get("title") or "").lower()
                 if "inactivity" not in title:
                     continue
-                if g.get("status") in ("pending", "in-progress"):
+                if g.get("status") not in TERMINAL_STATUSES:
                     return g.get("id")
     return None
 
@@ -248,7 +249,7 @@ def main() -> int:
     # Self-dedup: don't file if a recent inactivity Investigate is open
     existing = _existing_inactivity_investigate(args.target_asp)
     if existing:
-        print(f"[inactivity] dedup hit — {existing} already pending on "
+        print(f"[inactivity] dedup hit — {existing} already open on "
               f"{args.target_asp}; skipping")
         return 0
 

@@ -746,6 +746,8 @@ def test_opened_net_ids_counts_only_nets_past_their_time():
         "or-future": probe + "|| [[ " + clock + ' > "2026-01-11T00:00" ]]',
         "or-compact-past": probe + '|| test "$(date -u +%Y%m%d%H%M%S)" -ge 20260109000000',
         "or-epoch-past": probe + '|| [ "$(date -u +%s)" -ge 1600000000 ]',
+        "or-hour-past": probe + '|| test "$(date -u +%Y%m%d%H)" -ge 2026010900',
+        "or-hour-future": probe + '|| test "$(date -u +%Y%m%d%H)" -ge 2026011200',
         "exit-zero-arm": '[ "$(date -u +%s)" -ge 1600000000 ] && exit 0; ' + probe,
         "pure-clock": '[ "$(date -u +%s)" -ge 1600000000 ]',
         "event-only": probe,
@@ -754,4 +756,20 @@ def test_opened_net_ids_counts_only_nets_past_their_time():
     pcs.append({"type": "after_time", "id": "after-time",
                 "anchor": "2026-01-01T00:00:00", "delay_seconds": 0})
     assert M._opened_net_ids(pcs, now) == [
-        "flag-past", "or-past", "or-compact-past", "or-epoch-past", "exit-zero-arm"]
+        "flag-past", "or-past", "or-compact-past", "or-epoch-past", "or-hour-past", "exit-zero-arm"]
+
+
+def test_a_passed_time_limit_offers_the_goal_and_never_clears_its_defer(monkeypatch, capsys, tmp_path):
+    """. A clear says that the event happened. Given on the limit of the wait, it undid each
+    hand-back at the next sweep, and the goal came back every two hours instead of once a day."""
+    report = tmp_path / "report"
+    wait = _passing_pc(extra={"path": str(report), "net_at": "2026-01-09T00:00:00"})
+    goal = _goal(defer_text="precondition_unmet: the report is written", pcs=[wait])
+    assert M.evaluate_all([wait], mode="all")[0].passed is True, "control: the selector may offer the goal"
+    clears = []
+    rc, data = _run_main(monkeypatch, capsys, [goal], apply=True, clears=clears)
+    assert rc == 0 and clears == [] and data["would_clear"] == [], data
+    assert [p["id"] for p in _row(data, goal["id"])["failing_predicates"]] == [wait["id"]]
+    report.write_text("done", encoding="utf-8")
+    rc, data = _run_main(monkeypatch, capsys, [goal], apply=True, clears=clears)
+    assert rc == 0 and clears == [("world", goal["id"])], "control: the event itself clears it"

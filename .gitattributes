@@ -5,8 +5,7 @@
 # Without these explicit rules, `* text=auto` is heuristic-only and git's
 # enforcement is not guaranteed; charlie's 2026-05-16 rc=127 incident (CRLF
 # bash refusing to exec) reproduced because `_runtime.sh` was attr=text=auto,
-# not attr=text eol=lf. Sibling fix: g-115-868 routes insight-trigger-sweep
-# through _rt.py to bypass bash entirely.
+# not attr=text eol=lf.
 *.sh text eol=lf
 *.bash text eol=lf
 
@@ -262,3 +261,15 @@ core/config/verify-learning-checks.jsonl merge=ayoai-append-ledger
 # The program-alignment verdict feature log (item 517) is append-only, like the union block near
 # the top: one writer, one row per verdict, nothing rewrites or removes a row.
 agents/*/program-alignment-features.jsonl merge=union
+
+# The Phase 8e decision-rule feature log (item 542) is append-only the same way: one writer,
+# one row per call that reached a verdict, nothing rewrites or removes a row.
+agents/*/decision-rule-features.jsonl merge=union
+
+# The fresh-eyes signal feature log (item 556) is append-only the same way: one writer,
+# one row per targeted self-assess-and-decide.sh call, nothing rewrites or removes a row.
+agents/*/fresh-eyes-signal-features.jsonl merge=union
+
+# The fresh-eyes-code findings feature log (item 587) is append-only the same way: one writer,
+# one row per publish that was not refused, nothing rewrites or removes a row.
+agents/*/fresh-eyes-code-features.jsonl merge=union

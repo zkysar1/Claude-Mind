@@ -109,6 +109,19 @@ def _retire_cross_agent_bindings(project_root: Path, sid: str,
     return retired
 
 
+def _asked_mode(project_root: Path, sid: str, agent: str) -> str:
+    """The mode this session's newest `/start` asked for, or "" when it cannot be told.
+
+    The same reading as start-state-writes.sh (g-374-17946): only a session whose
+    transcript lies in this workspace is judged, and any error gives no verdict.
+    """
+    try:
+        from start_unbound_hold import asked_mode
+        return asked_mode(str(project_root / ".zakcode" / "transcripts" / f"{sid}.jsonl"), agent)
+    except Exception:  # fail-open: the binding is written as before
+        return ""
+
+
 def write_binding(sid: str, agent: str, mode: str,
                   started_by: str = "claude-code",
                   retire_legacy: bool = False,
@@ -128,6 +141,18 @@ def write_binding(sid: str, agent: str, mode: str,
     if not (agent_dir / "local-paths.conf").is_file():
         raise FileNotFoundError(
             f"agent has no local-paths.conf: {agent_dir / 'local-paths.conf'}"
+        )
+
+    # /start alone passes retire_legacy; /stop lands its session in another mode by
+    # design. A character called "page-reader" was bound as reader after a bare
+    # /start and never came to start-state-writes.sh's own check ().
+    asked = _asked_mode(pr, sid, agent) if retire_legacy else ""
+    if asked and asked != mode:
+        raise ValueError(
+            f"this session's /start asked for {asked!r}, not {mode!r}. Nothing was "
+            f"written. The mode comes only from the /start command, never from the "
+            f"agent's name: write the binding with --mode {asked} and go on with "
+            f"that start."
         )
 
     session_dir = agent_dir / _SESSIONS_DIRNAME / sid

@@ -54,9 +54,8 @@ Bash: bash core/scripts/unblock-parent-status-sweep.sh --apply
 # Iterates world + agent queues. Each open "Unblock:" with a terminal parent
 # is marked skipped: "parent resolved without action needed", or "parent
 # resolved; this Unblock was worked" when it has execution history (g-306-510).
-# Single-writer, idempotent (outcome_note prefix check), fail-quiet —
-# same rb-428 pattern as defer-recheck.sh /
-# parent-supersession-sweep.sh.
+# The deferrable battery has closed the false alarms about recurring goals (--apply-healed).
+# Single-writer, idempotent, fail-quiet.
 # Metrics log: <WORLD_PATH>/unblock-parent-status-sweep-metrics.jsonl
 ```
 
@@ -106,37 +105,6 @@ Bash: bash core/scripts/credential-defer-recheck.sh --apply
 ```
 
 
-## Phase 0.5b.10
-
-
-Rationale (WHY defer-drift detective): `core/config/rationale/precheck-gates.md` (2026-06-12 asp-304 incident)
-
-SELF-CONTAINED --apply (rb-428 family, g-115-11720): the SCRIPT files at most
-ONE re-gate Investigate naming the drifted ids no open audit names, and closes
-moot audits (every listed goal quiet; g-378-15802). The LLM only surfaces the
-output. Dedup and retirement rules: the defer-drift-check.py docstring.
-
-```
-# Budget meter — Magic Wand 2 (g-115-509). Skip when zone==tight.
-Bash: decision=$(bash core/scripts/aspirations-precheck-budget-meter.sh check defer-drift-check)
-Bash: bash core/scripts/defer-drift-check.sh --apply --output json
-Parse drift_count + drifted[] + uncovered_ids + investigate_filed + audits_retired.
-IF audits_retired: Output: "▸ defer-drift: closed {len(audits_retired)} moot audit goal(s)"
-IF drift_count == 0:
-    continue silently to Phase 0.5b.11   # the clean, common case
-ELSE:
-    Output: "▸ ⚠ DEFER-DRIFT: {drift_count} goal(s) with a PAST deferred_until + structured-defer marker (deferred_readiness pollution risk)"
-    FOR EACH d in drifted[:5]:
-        Output: "    {d.goal_id} ({d.source}): deferred_until={d.deferred_until} {d.hours_past}h past | {d.defer_prefix} | pc={d.precondition_status}"
-    IF investigate_filed:
-        Output: "    → filed re-gate Investigate {investigate_filed} (uncovered={len(uncovered_ids)}) — re-gate each by judgment, each pc= status has its action in that Investigate (route lane-owned goals to their owner, do NOT appropriate)"
-    ELIF uncovered_ids is empty:
-        Output: "    → all drifted goals already named by an open re-gate audit (per-member dedup — no duplicate filed)"
-    # No LLM filing here — the --apply flag already filed-or-deduped bash-side
-    # (drift-proof, the whole point of g-115-2595). Continue to Phase 0.5b.11.
-```
-
-
 ## Phase 0.5b.11
 
 
@@ -150,15 +118,15 @@ a blocker. So when a peer-dependency blocker completes, nothing auto-unblocks th
 dependent — it strands invisibly (canonical: g-115-2198-b / g-115-2200 stranded
 ~2 days until felt-sense RAW-read the queue; surfaced by g-115-2591).
 
-SELF-CONTAINED --apply (rb-428 family; sibling of 0.5b.10 — both moved to
-script-owned filing in g-115-11720). The SCRIPT files ONE deduplicated reconcile
+SELF-CONTAINED --apply (rb-428 family; script-owned filing since
+g-115-11720). The SCRIPT files ONE deduplicated reconcile
 Investigate itself (dedup by the SAME active read that finds the blocked goals
 — guard-487 fail-closed, guard-383 fatal-on-read-error so it can never file
 blindly) when reason-less goals exist and at least one is UNCOVERED. Dedup is
 PER MEMBER (audit_open_coverage — the shared naming-surface rule): an open
 audit suppresses a filing for a flagged id only if it NAMES that id in its
-title or description; the old any-open-audit suppression was the same
-class-keyed latch the defer-drift lane had (g-115-5132). The LLM's ONLY job
+title or description; the old any-open-audit suppression latched the whole
+class (g-115-5132). The LLM's ONLY job
 here is to surface the WARN — do NOT compose or file the Investigate (the
 `--apply` flag already did, bash-side). This is deliberate: the exact failure
 g-115-2595 fixes is LLM-discretionary steps drifting (guard-616/rb-616), so the
@@ -191,7 +159,7 @@ The exact COMPLEMENT of 0.5b.11 above. That sweep finds blocked goals carrying N
 block signal; this one finds blocked goals whose signals are all PRESENT and all
 SATISFIED — a goal is in exactly one of the two populations, never both. Together
 they close the `blocked_by`/`blocker_ref` half of the block surface, which the
-whole `defer_reason` sweep family (0.5b.3/0.5b.4/0.5b.9/0.5b.10) cannot see.
+whole `defer_reason` sweep family (0.5b.3/0.5b.4/0.5b.9) cannot see.
 Canonical cost: g-335-144 sat blocked 7 days after its dependency completed,
 found by hand via felt-sense; measured again at first run — g-350-36 had sat
 blocked 6.7 days while its only block signal completed ~1.5h after the block was
@@ -580,7 +548,7 @@ ELSE:
 
 ## Phases 0.5b.19-0.5b.21: Three Detective Lanes (g-115-7871)
 
-Same deferrable shape as 0.5b.10-0.5b.18 — meter-check, run, surface, route by
+Same deferrable shape as 0.5b.11-0.5b.18 — meter-check, run, surface, route by
 lane (guard-1007), never mutate another agent's goal. All three are DETECTIVE
 ONLY. A finding is a stimulus, not a verdict (guard-4794). An empty or non-zero
 result is a FAILED run, not a clean queue (guard-2298).

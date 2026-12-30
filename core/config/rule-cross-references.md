@@ -47,7 +47,7 @@ inline `Detail:` pointers.
 - Predicate (SSOT): `core/scripts/_git_pull_rebase_predicate.py`
 - Gate: `core/scripts/git-pull-rebase-gate.{py,sh}`; tests:
   `core/scripts/tests/test_git_pull_rebase_gate.py`
-- Lane: `core/scripts/worker-own-merge.sh` (refusals name `git rebase --quit`)
+- Lane: `core/scripts/worker-own-merge.sh` (`start` clears a leftover rebase with `git rebase --quit`)
 - Prior art: `core/scripts/git-hook-bypass-gate.py` (same triad shape)
 - Filed by: g-378-19153 (asp-378), family of g-378-18949 / g-378-19060
 

@@ -546,7 +546,7 @@ def test_the_record_is_read_again_only_for_a_wait_that_ends_on_a_landing(monkeyp
 
 def test_an_unchanged_wait_is_not_refused(monkeypatch, capsys):
     store = _OwnPrStore()
-    store.goal["verification"]["preconditions"].append(copy.deepcopy(OWN_PR_WAIT))
+    store.goal["verification"]["preconditions"].append(dict(OWN_PR_WAIT, net_at="2999-01-01T00:00:00"))
     rc, out, err = _main(monkeypatch, capsys, store, OWN_PR_WAIT)
     assert rc == 0, err
     assert json.loads(out)["action"] == "unchanged" and store.writes == []
@@ -886,3 +886,173 @@ def test_a_key_only_the_selector_reads_stays_on_the_stored_entry(monkeypatch, ca
     [kept] = [p for p in store.goal["verification"]["preconditions"] if p["id"] == entry["id"]]
     assert kept["deadline_after_pass_minutes"] == 30
     assert json.loads(out)["confirm_read"] == "agreed"
+
+
+# ── 12. the time limit of a wait with no end () ───────────────────
+# A wait that names no end of its own hid its goal for good when nobody made its event happen. This
+# writer now stamps `net_at` on it: the ladder of gates/net_backoff.py after now, this hand-back
+# counted. Which waits need one is pinned in test_net_backoff.py, and what a passed limit does in
+# test_wait_time_limit.py. Pinned here: what is stored, what is kept, and what the caller is told.
+
+REPLY = {"type": "command_succeeds", "id": "pc-reply", "command": "bash core/scripts/probe.sh --pattern DONE"}
+
+
+def _in(hours):
+    return (dt.datetime.now() + dt.timedelta(hours=hours)).isoformat(timespec="seconds")
+
+
+def _hours_to(stamp):
+    return (dt.datetime.fromisoformat(stamp) - dt.datetime.now()).total_seconds() / 3600
+
+
+def _holding(claimed_at=None, **marks):
+    """A goal that already holds REPLY, stored an hour ago, with these marks on it."""
+    store = _Store()
+    store.goal["verification"]["preconditions"] = [dict(REPLY, stored_at=_in(-1), held_since=_in(-1), **marks)]
+    if claimed_at:
+        store.goal["claimed_at"] = claimed_at
+    return store
+
+
+@pytest.mark.parametrize("n_neg, hours", [(0, 25), (2, 49), (5, 97)])
+def test_a_wait_with_no_end_is_stored_with_a_limit_and_the_caller_is_told(monkeypatch, capsys, n_neg, hours):
+    store = _net_store(n_neg) if n_neg else _Store()
+    rc, out, err = _main(monkeypatch, capsys, store, REPLY)
+    assert rc == 0, err
+    limit = _written_entry(store, "pc-reply")["net_at"]
+    assert hours - 0.1 < _hours_to(limit) <= hours
+    assert json.loads(out)["net_at"] == limit and json.loads(out)["confirm_read"] == "agreed"
+    assert "NOTE: time limit set on pc-reply at " + limit in err
+
+
+def test_a_dry_run_names_the_limit_and_writes_nothing(monkeypatch, capsys):
+    store = _Store()
+    rc, out, err = _main(monkeypatch, capsys, store, REPLY, "--dry-run")
+    assert rc == 0, err
+    assert 24.9 < _hours_to(json.loads(out)["net_at"]) <= 25 and store.writes == []
+
+
+@pytest.mark.parametrize("entry, recurring", [
+    (NET, False), (AFTER, False), (dict(OTHER, id="pc-host-b"), False), (dict(REPLY, box_local=True), False),
+    (dict(REPLY, no_limit="production is on hold, its owner ends it"), False), (REPLY, True)],
+    ids=["own-net", "clock", "host-pin", "box-pin", "guard", "recurring-goal"])
+def test_a_wait_that_needs_no_limit_gets_none(monkeypatch, capsys, entry, recurring):
+    store = _Store()
+    store.goal["recurring"] = recurring
+    rc, out, err = _main(monkeypatch, capsys, store, entry)
+    assert rc == 0, err
+    assert "net_at" not in _written_entry(store, entry["id"])
+    assert "net_at" not in json.loads(out) and "time limit" not in err
+
+
+@pytest.mark.parametrize("copied", [False, True], ids=["as-given", "copied-from-the-record"])
+def test_restating_a_wait_keeps_its_limit_and_writes_nothing(monkeypatch, capsys, copied):
+    store = _holding(net_at=_in(30), carried_at=_in(-1))  # carried_at: the daemon's mark at a renewed claim
+    held = copy.deepcopy(store.goal["verification"]["preconditions"][0])
+    rc, out, err = _main(monkeypatch, capsys, store, held if copied else REPLY)
+    assert rc == 0, err
+    assert json.loads(out)["action"] == "unchanged" and store.writes == []
+    assert json.loads(out)["net_at"] == held["net_at"] and "time limit" not in err
+
+
+@pytest.mark.parametrize("limit", [None, -3], ids=["no-end", "run-out"])
+def test_restating_a_wait_with_no_limit_ahead_gives_it_one_and_judges_nothing_else(monkeypatch, capsys, limit):
+    monkeypatch.setattr(PCS, "channel_file_verdict", lambda entry: ("block", "the channel has no file"))
+    fresh = _Store()
+    assert _main(monkeypatch, capsys, fresh, REPLY)[0] == PCS.RC_USAGE, "control: a NEW wait is refused here"
+    store = _holding(**({} if limit is None else {"net_at": _in(limit)}))
+    held = copy.deepcopy(store.goal["verification"]["preconditions"][0])
+    rc, out, err = _main(monkeypatch, capsys, store, held)
+    assert rc == 0, err
+    assert json.loads(out)["action"] == "refreshed"
+    written = _written_entry(store, "pc-reply")
+    assert 24.9 < _hours_to(written["net_at"]) <= 25 and written["held_since"] == held["held_since"]
+
+
+def test_a_filed_wait_stored_again_gets_a_limit_and_no_stamp(monkeypatch, capsys):
+    """The goal was filed with it, so it stands until its event comes. With a stamp the end of a later claim would
+    retire it as crossed (gates/stored_waits.py)."""
+    store = _Store()
+    store.goal["verification"]["preconditions"] = [dict(REPLY)]
+    rc, out, err = _main(monkeypatch, capsys, store, REPLY)
+    assert rc == 0, err
+    written = dict(_written_entry(store, "pc-reply"))
+    assert 24.9 < _hours_to(written.pop("net_at")) <= 25 and written == REPLY
+    assert json.loads(out)["action"] == "refreshed" and "stored_at" not in json.loads(out)
+
+
+GUARD = dict(REPLY, no_limit="production is on hold, its owner ends it")
+
+
+@pytest.mark.parametrize("marks", [{}, {"stored_at": _in(-200)}, {"stored_at": _in(-400), "confirmed_at": _in(-200)}],
+                         ids=["filed-with-the-goal", "stored", "confirmed-before"])
+def test_a_guard_given_again_is_confirmed(monkeypatch, capsys, marks):
+    """The daily stuck-goal list asks once a week whether its reason still holds; this is how somebody says yes. It
+    stays what it was: one the goal was filed with gets no stamp, which the end of a later claim would retire."""
+    store = _Store()
+    store.goal["verification"]["preconditions"] = [dict(GUARD, **marks)]
+    rc, out, err = _main(monkeypatch, capsys, store, GUARD)
+    assert rc == 0, err
+    written = dict(_written_entry(store, "pc-reply"))
+    assert -0.1 < _hours_to(written.pop("confirmed_at")) <= 0
+    assert ("stored_at" in written) == ("stored_at" in marks)
+    written.pop("stored_at", None)
+    assert written == GUARD and json.loads(out)["action"] == "refreshed"
+
+
+def test_a_wait_on_another_goal_gets_its_limit_without_a_note(monkeypatch, capsys):
+    """It holds past its limit while that goal is open (predicate.py), so "offered again then" would be untrue."""
+    store = _Store()
+    wait = {"type": "goal_completed_after", "id": "pc-goal", "goal_id": "g-1-7", "after_ref": "iso:2026-12-20T00:00:00"}
+    rc, out, err = _main(monkeypatch, capsys, store, wait)
+    assert rc == 0, err
+    assert 24.9 < _hours_to(_written_entry(store, "pc-goal")["net_at"]) <= 25 and "time limit" not in err
+
+
+def test_a_claim_that_crossed_the_wait_starts_a_new_limit(monkeypatch, capsys):
+    store = _holding(claimed_at=_in(-0.5), net_at=_in(3))
+    rc, out, err = _main(monkeypatch, capsys, store, REPLY)
+    assert rc == 0, err
+    assert 24.9 < _hours_to(_written_entry(store, "pc-reply")["net_at"]) <= 25
+
+
+@pytest.mark.parametrize("holding", [False, True], ids=["new-wait", "claim-crossed-the-old-one"])
+def test_a_limit_the_caller_chose_is_kept(monkeypatch, capsys, holding):
+    store = _holding(claimed_at=_in(-0.5), net_at=_in(3)) if holding else _Store()
+    chosen = _in(40)
+    rc, out, err = _main(monkeypatch, capsys, store, dict(REPLY, net_at=chosen))
+    assert rc == 0, err
+    assert _written_entry(store, "pc-reply")["net_at"] == chosen and "time limit" not in err
+
+
+@pytest.mark.parametrize("given", [-2, "soon"], ids=["past", "no-time"])
+def test_a_limit_that_would_open_the_wait_at_once_is_replaced(monkeypatch, capsys, given):
+    store = _Store()
+    rc, out, err = _main(monkeypatch, capsys, store, dict(REPLY, net_at=given if given == "soon" else _in(given)))
+    assert rc == 0, err
+    assert 24.9 < _hours_to(_written_entry(store, "pc-reply")["net_at"]) <= 25
+
+
+def test_a_chosen_limit_inside_the_backoff_is_refused(monkeypatch, capsys):
+    store = _net_store(1, negatives=[{"kind": "not-due", "at": _in(-1)}])
+    rc, out, err = _main(monkeypatch, capsys, store, dict(REPLY, net_at=_in(2)))
+    assert rc == PCS.RC_NET_BACKOFF and "net_at" in err, err
+    assert store.writes == [] and out == ""
+
+
+def test_an_edited_wait_is_not_judged_by_the_limit_it_already_had(monkeypatch, capsys):
+    """A hand-back after the wait was stored can leave its limit inside the backoff; the edit did not bring that limit."""
+    store = _holding(net_at=_in(3))
+    store.goal["release_negatives"] = [{"kind": "not-due", "at": _in(-0.5)}]
+    held = copy.deepcopy(store.goal["verification"]["preconditions"][0])
+    new = dict(REPLY, id="pc-another", net_at=held["net_at"])
+    assert _main(monkeypatch, capsys, store, new)[0] == PCS.RC_NET_BACKOFF, "control: a NEW wait with it is refused"
+    rc, out, err = _main(monkeypatch, capsys, store, dict(held, description="the reply names who sends the file"))
+    assert rc == 0, err
+    assert _written_entry(store, "pc-reply")["net_at"] == held["net_at"]
+
+
+def test_the_evaluation_asks_about_the_event_and_not_about_the_limit():
+    ev = PCS._evaluate({"type": "after_time", "id": "w", "anchor": "2999-01-01T00:00:00", "delay_seconds": 0,
+                        "net_at": "2026-12-01T00:00:00"})
+    assert ev["passed"] is False and ev["evaluable"] is True

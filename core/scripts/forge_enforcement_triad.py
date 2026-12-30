@@ -152,7 +152,7 @@ def settings_hook_entry(spec: Dict[str, str]) -> str:
         '  "hooks": [\n'
         '    {\n'
         '      "type": "command",\n'
-        f'      "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/{spec["name"]}-gate.sh"\n'
+        f'      "command": "bash \\"$CLAUDE_PROJECT_DIR\\"/core/scripts/{spec["name"]}-gate.sh"\n'
         '    }\n'
         '  ]\n'
         '}'

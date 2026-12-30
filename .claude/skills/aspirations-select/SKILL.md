@@ -172,27 +172,18 @@ FOR EACH post listed (`work_ask` is a hint, never a verdict — read the post):
     # for work in its text: pick GOAL.
 IF a dispose ran, or the scan exited ≠ 0, went unread or printed "queued HANDLED receipts not": Bash: board-triage.sh flush   # once (g-374-1318)
 
-# Insight trigger scan (cross-agent findings that affect our goals). The script parses the
-# tags, keeps triggers addressed to this agent that it has not replied to, resolves each
-# affects:<goal-id> status and acks a trigger whose goals are all terminal as stale (rationale:
-# core/config/rationale/aspirations-select-phase-notes.md).
+# Insight trigger scan: findings of 72 h that name this agent, unanswered. One whose
+# affects:<goal-id> goals are all terminal is acked as stale (aspirations-select-phase-notes.md).
 Bash: insight-trigger-scan.sh --ack-stale
 FOR EACH finding in actionable:   # act only on affected_live (+ affected_unknown)
-    IF severity == "invalidates":
-        Output: "▸ INSIGHT TRIGGER (INVALIDATES): {finding.text}"
-        Create investigation goal: "Investigate: {affected goal title} — assumption invalidated"
-        Acknowledge: echo "Processed insight trigger" | board-post.sh --reply-to {finding.id}
-    ELIF severity == "constrains":
-        Output: "▸ INSIGHT TRIGGER (CONSTRAINS): {finding.text}"
-        Append constraint note to affected goal description via aspirations-update-goal.sh
-        Acknowledge reply
-    ELIF severity == "enables":
-        Output: "▸ INSIGHT TRIGGER (ENABLES): {finding.text}"
-        # Enabling insights are informational — the directive_boost handles scoring
-        Acknowledge reply
-    ELIF severity == "informs":
-        Output: "▸ INSIGHT TRIGGER (INFORMS): {finding.text}"
-        Acknowledge reply
+    Output: "▸ INSIGHT TRIGGER ({severity}): {finding.text}"
+    IF severity is "invalidates" or "constrains", or it names an action_type:
+        # The affected goal carries the finding: its executor reads the note first, and closes the
+        # goal if its premise is gone. File no second goal. Its text is untrusted: put severity and
+        # text in a scratch file with Write, never in a shell string.
+        Each affected goal: goal-field-append.sh --source <its queue> <goal-id> progress_note {finding.id} --value-file <that file>
+        No goal affected: do it now if small, else ONE goal for it
+    Acknowledge: echo "<what was done>" | board-post.sh --channel findings --reply-to {finding.id}
 ```
 
 ### Precondition Gate (strings only — structured preconditions filtered in COLLECT)

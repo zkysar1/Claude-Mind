@@ -85,9 +85,10 @@ SEQUENTIAL_TOOL_ALIASES = {
     "ScheduleWakeup": ("schedule_wakeup",),
 }
 
-# A child command is `bash $CLAUDE_PROJECT_DIR/<path> [simple args]`: the one shape both harnesses
-# run the same way (one through a shell, one as an argv array). Anything richer is refused.
-_SIMPLE_COMMAND = re.compile(r"^bash \$CLAUDE_PROJECT_DIR/[\w./-]+( [\w./=:@+-]+)*$")
+# A child command is `bash $CLAUDE_PROJECT_DIR/<path> [simple args]`, the variable with or without double
+# quotes: the one shape both harnesses run the same way (one through a shell, one as an argv array).
+# Anything richer is refused. A command in settings.json needs the quotes, because a shell runs it.
+_SIMPLE_COMMAND = re.compile(r'^bash (?:"\$CLAUDE_PROJECT_DIR"|\$CLAUDE_PROJECT_DIR)/[\w./-]+( [\w./=:@+-]+)*$')
 
 
 def load_json(path):
@@ -143,17 +144,36 @@ def select_children(hooks_obj, event, tool_name, aliases=False):
     return out
 
 
-def command_argv(command, project_dir):
-    """The argv a child command runs as: ``$CLAUDE_PROJECT_DIR`` filled in, then split like a shell
-    would split a simple command. The same two steps the sequential harness takes, plus the one its
-    shell takes unasked: a bare ``bash`` becomes the bash a shell would find."""
+def command_words(command):
+    """The words of a simple command, as a shell reads them: quotes group and are dropped, wherever they stand in a word. On
+    Windows a backslash is a path separator and never an escape. The sequential harness splits by the same rule."""
     import shlex
 
-    text = command.replace("${CLAUDE_PROJECT_DIR}", project_dir).replace("$CLAUDE_PROJECT_DIR", project_dir)
-    argv = shlex.split(text, posix=os.name != "nt")
-    if os.name == "nt":
-        # The non-posix split keeps a Windows path's backslashes, and also a word's surrounding quotes, which a shell drops.
-        argv = [a[1:-1] if len(a) > 1 and a[0] == a[-1] and a[0] in "'\"" else a for a in argv]
+    if os.name != "nt":
+        return shlex.split(command)
+    lexer = shlex.shlex(command, posix=True)
+    lexer.whitespace_split = True
+    lexer.commenters = ""
+    lexer.escape = ""
+    return list(lexer)
+
+
+def command_key(command):
+    """What ``command`` runs, however it is quoted: two spellings of one command have the same key. A command that cannot be
+    split is its own key."""
+    try:
+        return tuple(command_words(command or ""))
+    except ValueError:
+        return (command,)
+
+
+def command_argv(command, project_dir):
+    """The argv a child command runs as: split like a shell would split a simple command, then
+    ``$CLAUDE_PROJECT_DIR`` filled in. In this order a project folder with a space in its path stays
+    one word, quoted or not. The same two steps the sequential harness takes, plus the one its shell
+    takes unasked: a bare ``bash`` becomes the bash a shell would find."""
+    argv = [word.replace("${CLAUDE_PROJECT_DIR}", project_dir).replace("$CLAUDE_PROJECT_DIR", project_dir)
+            for word in command_words(command)]
     if os.name == "nt" and argv and argv[0] == "bash":
         # Popen(["bash", ...]) lets CreateProcess search System32 before PATH and start the WSL
         # launcher, which can block forever (guard-580). Every registry command starts this way.
@@ -340,19 +360,15 @@ def _lacks_needle(needles, payload):
 def _lacks_path_needle(path_needles, payload, tool_name=None):
     """True only when ``payload`` is a JSON document whose ``tool_input`` path field is a non-empty string of at most PATH_LIMIT
     characters that, with every backslash read as a slash, matches none of ``path_needles``. The path field is ``file_path`` for
-    most tools and ``path`` for Grep/Glob (measured 2026-12-09, g-378-17410). The path is decoded as the hooks' own python line
-    decodes it and matched as the bytes bash would hold (UTF-8, read as latin-1), as the raw needles are."""
+    most tools and ``path`` for Grep, Glob and LS (measured 2026-12-09, g-378-17410; LS: g-391-424). The path is decoded as the
+    hooks' own python line decodes it and matched as the bytes bash would hold (UTF-8, read as latin-1), as the raw needles are."""
     patterns = compile_needles(path_needles)
     if patterns is None or not isinstance(payload, (bytes, bytearray)) or not payload:
         return False
     document = json.loads(payload)
     tool_input = document.get("tool_input") if isinstance(document, dict) else None
-    if tool_name == "Grep":
-        path = tool_input.get("path") if isinstance(tool_input, dict) else None
-    elif tool_name == "Glob":
-        path = tool_input.get("path") if isinstance(tool_input, dict) else None
-    else:
-        path = tool_input.get("file_path") if isinstance(tool_input, dict) else None
+    field = "path" if tool_name in ("Grep", "Glob", "LS") else "file_path"
+    path = tool_input.get(field) if isinstance(tool_input, dict) else None
     if not isinstance(path, str) or not path or len(path) > PATH_LIMIT:
         return False
     # Canonicalise first (): the same literal folding tree_write_fence.in_scope and the
@@ -440,7 +456,7 @@ def dispatcher_slot(registry, event):
         "matcher": "*",
         "hooks": [{
             "type": "command",
-            "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/%s %s" % (
+            "command": 'bash "$CLAUDE_PROJECT_DIR"/core/scripts/%s %s' % (
                 DISPATCHER_SCRIPT, "pre" if event == "PreToolUse" else "post"),
             "timeout": worst_case_seconds(registry, event) + 10,
         }],

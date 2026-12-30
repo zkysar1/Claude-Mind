@@ -209,6 +209,9 @@ reader|assistant)
     got="$(_cw session-persona-get.sh)"
     [ "$got" = "true" ] || _fail 3 "persona-active" "read-back mismatch: want 'true', got '$got'"
     echo "[start-state-writes] persona-active <- true (read-back ok)"
+    # A reader or assistant session never runs start-handoff.sh, which prints the home-files line, so it is printed
+    # here (); nothing without a body.
+    _cw body-manners.sh home-files || true
     _tidy
     echo "[start-state-writes] DONE: $AGENT -> $MODE (observer-class: no runner claim, no state flip)"
     exit 0

@@ -17,7 +17,6 @@ predict from the feature description:
 """
 import importlib.util
 import json
-import os
 import sys
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -342,14 +341,6 @@ def test_direction_is_not_the_guard_3802_shape(tmp_path):
             for i, m in enumerate([0, 30, 59, 61, 120, 600])]
     assert seen == [True, True, True, False, False, False]
     assert not any(seen[i + 1] and not seen[i] for i in range(len(seen) - 1))
-
-
-# --- transcripts dir resolution ------------------------------------------
-
-def test_default_transcripts_dir_dashifies_project_root():
-    d = atf.default_transcripts_dir(Path("/opt/acme-mind"))
-    assert d.name == "-opt-acme-mind"
-    assert d.parent == Path(os.path.expanduser("~/.claude/projects"))
 
 
 # --- zakcode runner: a different transcript store on THIS box (2026-08-30) ------

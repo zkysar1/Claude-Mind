@@ -520,7 +520,7 @@ def test_spawn_is_detached_with_no_inherited_stdio(monkeypatch):
         assert kwargs[stream] is TICK.subprocess.DEVNULL
     assert kwargs["cwd"] == str(TICK.PROJECT_ROOT)
     if os.name == "nt":
-        assert kwargs["creationflags"] & 0x00000008
+        assert kwargs["creationflags"] == 0x08000000 | 0x00000200       # a console with no window, never none
     else:
         assert kwargs["start_new_session"] is True
 

@@ -407,7 +407,7 @@ G4 = {"id": "g-9-22", "priority": "HIGH", "category": "infra", "verification": {
 ROWS_1_2 = ("OUTCOME 1: MET - build 42 green, sha 1a2b3c4d.\n"
             "OUTCOME 2: MET - probe answered 200 in 41 ms.\n")
 STATUS = {"g-9-6": "completed", "g-9-30": "pending", "g-9-31": "in-progress",
-          "g-9-40": "blocked", "g-9-99": None}
+          "g-9-40": "blocked", "g-9-41": "candidate", "g-9-99": None}
 
 
 def _status(table=None):
@@ -431,8 +431,8 @@ def test_each_not_met_row_needs_its_own_live_carrier():
     r = _eval(note, goal=G4, carrier_status=_status())
     assert r["decision"] == "block"
     assert r["problems"] == ["OUTCOME 3 (NOT MET): it defers to g-9-6 (completed), and none of them "
-                             "is live (pending or in-progress), so nothing owns this gap. Name a "
-                             "live goal that does"]
+                             "is live (still open; parked counts), so nothing owns this gap. "
+                             "Name a live goal that does"]
     assert r["fix"] == [{"n": 3, "status": "NOT MET", "needs_carrier": True}]
     # Controls: a live carrier on outcome 3 passes, and a caller that passes no
     # lookup (the pure path) looks nothing up.
@@ -441,10 +441,10 @@ def test_each_not_met_row_needs_its_own_live_carrier():
     assert _eval(note, goal=G4)["decision"] == "pass"
 
 
-def test_a_carrier_that_is_missing_blocked_or_the_goal_itself_is_not_live():
+def test_a_carrier_that_is_missing_finished_or_the_goal_itself_is_not_live():
     base = (ROWS_1_2 + "OUTCOME 3: NOT MET - reprovision blocked; deferred to {}\n"
             "OUTCOME 4: NOT MET - soak not run; deferred to g-9-30")
-    for carrier, said in (("g-9-99", "g-9-99 (not found)"), ("g-9-40", "g-9-40 (blocked)"),
+    for carrier, said in (("g-9-99", "g-9-99 (not found)"), ("g-9-6", "g-9-6 (completed)"),
                           ("g-9-22", "g-9-22 (this goal)")):
         look = _status()
         r = _eval(base.format(carrier), goal=G4, carrier_status=look)
@@ -456,6 +456,36 @@ def test_a_carrier_that_is_missing_blocked_or_the_goal_itself_is_not_live():
     r = _eval(base.format("g-9-22"), goal={**G4, "id": "G-9-22"}, carrier_status=look)
     assert r["decision"] == "block" and "g-9-22" not in look.calls
 
+
+def _owner_goal(goal, **stamp):
+    """`goal` as the owner's own filing: the head, and the stamp only the add path writes."""
+    return {**goal, "origin_signal": "user_directive",
+            "owner_ask_provenance": {"kind": "interactive", "session": "s-1", "quotes_owner": True, **stamp}}
+
+
+@pytest.mark.parametrize("carrier,status", [("g-9-30", "pending"), ("g-9-31", "in-progress"),
+                                            ("g-9-40", "blocked"), ("g-9-41", "candidate")])
+def test_any_open_goal_holds_a_not_met_outcome_and_a_parked_one_is_open(carrier, status):
+    """Until 2026-12-26 only the first two counted, so every leftover had to be committed work at once."""
+    note = (ROWS_1_2 + f"OUTCOME 3: NOT MET - reprovision blocked; deferred to {carrier}\n"
+            "OUTCOME 4: NOT MET - soak not run; deferred to g-9-30")
+    r = _eval(note, goal=G4, carrier_status=_status())
+    assert STATUS[carrier] == status
+    assert (r["decision"], r["problems"], r["fix"]) == ("pass", [], [])
+
+
+def test_whose_ask_it_was_is_refused_in_one_place():
+    """An open goal answers a row here whoever asked. That the rest of the owner's ask is not left with
+    a parked goal is gates/residual_work.py's to refuse, for rows and sentences alike."""
+    note = (ROWS_1_2 + "OUTCOME 3: NOT MET - reprovision blocked; deferred to g-9-41\n"
+            "OUTCOME 4: NOT MET - soak not run; deferred to g-9-30")
+    for goal, parked in ((_owner_goal(G4), ["g-9-41"]), (G4, [])):
+        r = _eval(note, goal=goal, carrier_status=_status())
+        assert (r["decision"], r["problems"]) == ("pass", [])
+        queue = [{"id": "asp-9", "goals": [{**goal, "id": "g-9-22"}, *({"id": g, "status": STATUS[g]}
+                                                                       for g in ("g-9-41", "g-9-30"))]}]
+        r = residual_work.evaluate("g-9-22", note, None, queue, None, None)
+        assert (r["parked_holders"], r["would_block"]) == (parked, bool(parked))
 
 def test_any_live_carrier_on_the_row_counts_and_a_lettered_child_is_looked_up_as_itself():
     """guard-2414: a pattern that drops "-b" looks up the parent, here a completed goal."""
@@ -533,23 +563,29 @@ def test_the_refusal_hands_over_the_carrier_filing_and_the_one_append_that_fixes
     lines = remedy_lines("g-9-22", r, goal=G4, note=STORED_ZC, stored=True, source="world")
     text = refusal_text("g-9-22", r, "the record's outcome_note", remedy=lines, stored=True)
     assert len(text.encode("utf-8")) <= 2048, len(text.encode("utf-8"))
-    # The filing: its body is JSON that intake files as pending, so the carrier is live.
+    # The filing: its body is JSON that parks, and a parked goal holds the rest.
     i = lines.index("bash core/scripts/aspirations-add-goal.sh --source world asp-9 <<'GOAL'")
     body = json.loads(lines[i + 1])
     assert lines[i + 2] == "GOAL"
-    assert (body["priority"], body["category"], body["participants"]) == ("HIGH", "infra", ["agent"])
+    # MEDIUM although the finished goal is HIGH: copying it made 69 of 134 leftovers HIGH.
+    assert G4["priority"] == "HIGH"
+    assert (body["priority"], body["category"], body["participants"]) == ("MEDIUM", "infra", ["agent"])
     assert origin_signal.is_valid(body["origin_signal"])
-    # rb-102237: the residual-work gate's own carrier label, the one its successor dedup reads first.
-    # It was decomposition:<goal>, which read every carrier as an HTN child and an exempt filing.
+    assert body["title"] == "Residual: <what is missing>"    # goal-titles.md: no ids; the label names the parent
+    # rb-102237: the label the residual-work gate reads as this goal's own provenance. It was
+    # decomposition:<goal>, which read every carrier as an HTN child and an exempt filing.
     assert body["origin_signal"] == "residual:g-9-22"
-    carrier = dict(body, id="g-9-30", status="pending")
-    assert residual_work.find_existing_successor(
-        [{"id": "asp-9", "goals": [carrier]}], "g-9-22")["_match_strategy"] == "origin_signal"
+    # : a goal filed with no outcome closes with nothing to answer for.
+    assert body["verification"]["outcomes"] == ["<each outcome of g-9-22 it still has to meet>"]
     # : the carrier's description names the parent's notes and holds a slot for its design cautions.
     assert "Read g-9-22 progress_note and outcome_note before designing." in body["description"]
     assert "DESIGN CAUTIONS carried from g-9-22: <copy each caution" in body["description"]
     assert intake_route.route_intake(body, config=intake_route.load_config(PROJECT_ROOT),
-                                     user_context=False) == "pending"
+                                     user_context=False) == "candidate"
+    # The two answers that need no new goal come before the filing.
+    at = [lines[i - 1].index(s) for s in ("Finish it here if you can", "An open goal holds it?",
+                                          "Neither? File it", "It parks and holds the rest")]
+    assert at == sorted(at)
     # The append: one corrected row per failing outcome, then the closing word.
     j = lines.index("bash core/scripts/goal-field-append.sh --source world g-9-22 outcome_note "
                     "closure-fix-1 --value-stdin <<'ROWS'")
@@ -563,6 +599,22 @@ def test_the_refusal_hands_over_the_carrier_filing_and_the_one_append_that_fixes
                  carrier_status=_status())["decision"] == "pass"
     # The rows stand in for the format; the full rewrite stays on offer.
     assert "Format:" not in text and "as it was. Or rewrite the whole note" in text
+
+
+@pytest.mark.parametrize("owners", [True, False], ids=["the owner's", "the fleet's"])
+def test_the_printed_filing_commits_the_rest_of_the_owners_ask_and_parks_the_fleets(owners, tmp_path):
+    goal = {**G4, "priority": "LOW"}
+    goal = _owner_goal(goal) if owners else goal
+    lines = remedy_lines("g-9-22", _eval(STORED_ZC, goal=goal, carrier_status=_status()), goal=goal)
+    i = lines.index("bash core/scripts/aspirations-add-goal.sh --source world asp-9 <<'GOAL'")
+    body = json.loads(lines[i + 1])
+    assert body["priority"] == "MEDIUM"
+    assert lines[i - 1].endswith("It parks and holds the rest; for the owner's ask it commits:")
+    # Filed as printed, through the door, with the goal it is left over from in the queue.
+    (tmp_path / "aspirations.jsonl").write_text(json.dumps({"id": "asp-9", "goals": [goal]}) + "\n", encoding="utf-8")
+    config = {**intake_route.load_config(PROJECT_ROOT), "world_dir": str(tmp_path)}
+    assert intake_route.apply(body, config=config, source="world", agent_name="alpha") == (
+        "pending" if owners else "candidate")
 
 
 def test_the_printed_commands_run_as_shell(tmp_path):
@@ -738,8 +790,8 @@ def test_a_row_past_the_declared_outcomes_needs_a_live_carrier_of_its_own():
     assert dead["decision"] == "block"
     assert dead["problems"] == [
         "OUTCOME 2 (NOT MET, matches none of the 1 declared outcome(s)): it defers to g-382-111 "
-        "(completed), and none of them is live (pending or in-progress), so nothing owns this "
-        "gap. Name a live goal that does"]
+        "(completed), and none of them is live (still open; parked counts), so nothing "
+        "owns this gap. Name a live goal that does"]
     # A carrier the lookup cannot answer is a warning, never a refusal.
     unknown = _eval(G382_59_FIXED, goal=G382_59, carrier_status=_status({}))
     assert unknown["decision"] == "pass"
@@ -778,8 +830,8 @@ def test_a_met_row_or_an_agent_leg_close_past_the_declared_outcomes_stays_a_warn
            "OUTCOME 2: NOT MET — the owner has not read it.")
     r = _eval(leg, goal=goal)
     assert (r["decision"], r["field"]) == ("pass", "outcomes_agent_leg")
-    # Not checked past the table when the goal declares no outcome at all: a gate-filed carrier
-    # is given its outcome where it is minted (test_residual_work_gate.py, ).
+    # Not checked past the table when the goal declares no outcome at all: the filing the refusal
+    # prints has a place for the outcomes instead ().
     assert _eval("OUTCOME 1: NOT MET - x.", goal={"id": "g-1-1", "verification": {"outcomes": []}}
                  )["decision"] == "noop"
 

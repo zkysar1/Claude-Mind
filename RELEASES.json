@@ -1,5 +1,16 @@
 [
   {
+    "version": "2.12.153",
+    "previous_version": "2.12.152",
+    "date": "2026-12-30",
+    "breaking": false,
+    "cross_world": false,
+    "summary": "Release v2.12.152 plus about three days of work. A Mind files far fewer goals: a new one is parked unless it is needed now, and one event makes one goal at most. After a rest it raises fewer false alarms. A goal that is handed back names what ends its wait; a hold written only in words ends after 24, 48 and then 96 hours. A person who may be in danger in a Mind's picture of the world comes before the goal in hand; it still passes over some of them. A Mind does not tell one person what another told it. While a typed question waits, a model call carries one line that asks the Mind to look up what it knows, on at most three turns: put in by decision of the owner; on the usual model 0.46 cents a line with it and 0.50 without over 20 lines each way; NOT measured on Claude models, which is done before anybody can choose Claude for a whole home. Holds that end sooner cost about 0.5 cents per 1,000 answers on the usual model and 8 on Claude on average, about 10 and 160 in the highest home, upper figures. An answer to a typed line was still said aloud once in 60 lines (twice with v2.12.152), so none aloud is not reached. Typed messages of 24 characters or more are kept in full for the owner check in every mode, and go after 24 hours while the session folder is in use. Agent files are delivered by the shared store and no longer by git, and a scheduled pull of other agents' files is on (OWNCLOUD_SCHEDULED_AGENT_PULL=0 turns it off). Correction of v2.12.151: a Mind may not open the page about its maker's changes. Not included: a change that makes a Mind's rounds faster. Known faults: with two waits on one goal a refused hand-back can print commands that would release the goal; the daily check of goals that wait for their own pull request names a target and a script that only its authors' installation has. Repaired: null-device-guard.sh with an empty last option, and the check of waiting goals on a machine without gh. Before an update: stop the agents, commit, copy agents/ if your git tracks it, and update all machines that share a store together. 231 of the changed files were not read in full; all 119 that delete or rewrite something were. Tests: The whole suite ran on the last commit but one of the changes, set up like a new home: the four planted faults were red in each of 12 parts, 74,027 tests, 11 red in 2 files. All eleven are red on v2.12.152 too: ten need a bare checkout, one needs the Python package numpy, which the test machine does not have. After the full run one comment in a test changed and no line of code; that test file and four neighbours were run again, none red. One more test (test_daemon_in_a_pid_namespace_of_its_own.py) was red in an earlier full run, because a service was not ready within ten seconds on a busy machine; it was green in this one.",
+    "upgrade_recipe": null,
+    "rollback_recipe": null,
+    "min_source": null
+  },
+  {
     "version": "2.12.152",
     "previous_version": "2.12.151",
     "date": "2026-12-29",

@@ -8,6 +8,8 @@ import importlib.util
 import json
 from pathlib import Path
 
+import pytest
+
 _SPEC = importlib.util.spec_from_file_location(
     "phantom_goal_audit", Path(__file__).resolve().parents[1] / "phantom-goal-audit.py")
 pga = importlib.util.module_from_spec(_SPEC)
@@ -87,3 +89,22 @@ def test_live_vs_terminal_phantom_severity(tmp_path):
     r = pga.audit(world_dir=world)
     assert len(r["phantoms"]) == 2
     assert r["live_phantoms"] == 1  # only the pending one counts as live
+
+
+@pytest.mark.parametrize("status,open_", [
+    ("candidate", True), ("pending", True), ("in-progress", True), ("blocked", True),
+    ("completed", False), ("skipped", False), ("expired", False), ("superseded", False)])
+def test_an_open_finding_on_any_tier_stops_a_second_one(tmp_path, status, open_):
+    """The finding parks at birth and its title holds a count, so the door's title
+    match does not catch the next one: this check has to see the parked goal."""
+    world = _write_world(tmp_path, [
+        {"id": "asp-1", "goals": [
+            {"id": "g-1-1", "title": "Investigate: 1 phantom goal(s)", "status": status,
+             "created_at": "2026-07-19T00:00:00", "filed_by_agent": "bravo",
+             "goal_source": "agent-self", "origin_signal": "phantom-goal-audit:1-phantoms"},
+            {"id": "g-1-2", "title": "phantom", "status": "pending",
+             "created_at": None, "filed_by_agent": None, "goal_source": None},
+        ]},
+    ])
+    r = pga.audit(world_dir=world)
+    assert r["already_filed_open_investigate"] is open_

@@ -2351,18 +2351,18 @@ def test_a_real_battery_fingerprint_collapses_across_clock_drift_and_not_across_
 
 
 _K_CLAIMS = "deferrable-battery/abandoned-claim-check"
-_K_DRIFT = "deferrable-battery/defer-drift-check"
+_K_BLOCKED = "deferrable-battery/reason-less-blocked-check"
 
 
-def _real_deferrable_reply(capsys, tmp_path, claims, drift):
+def _real_deferrable_reply(capsys, tmp_path, claims, blocked):
     """The REAL deferrable battery, restricted to two lanes whose output is stubbed, as the
-    deferrable stage's reply (g-115-14266). `claims` and `drift` are those lanes' stdout. As
+    deferrable stage's reply (g-115-14266). `claims` and `blocked` are those lanes' stdout. As
     with the always-run battery, `fp` is a contract between two scripts and this crosses it."""
     spec = importlib.util.spec_from_file_location(
         "deferrable_battery_for_ledger", SCRIPTS / "precheck-deferrable-battery.py")
     bat = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(bat)
-    outputs = {"abandoned-claim-check.sh": claims, "defer-drift-check.sh": drift}
+    outputs = {"abandoned-claim-check.sh": claims, "reason-less-blocked-check.sh": blocked}
 
     def lane_runner(argv, timeout):
         if argv[0] == bat._METER:
@@ -2372,7 +2372,8 @@ def _real_deferrable_reply(capsys, tmp_path, claims, drift):
     agent_dir = tmp_path / "deferrable-agent"
     (agent_dir / "session").mkdir(parents=True, exist_ok=True)
     capsys.readouterr()
-    bat.run(as_json=True, runner=lane_runner, only={"abandoned-claim-check", "defer-drift-check"},
+    bat.run(as_json=True, runner=lane_runner,
+            only={"abandoned-claim-check", "reason-less-blocked-check"},
             env={"MIND_AGENT_DIR": str(agent_dir)})
     return {"precheck-deferrable-battery.sh": (0, capsys.readouterr().out.strip(), None)}
 
@@ -2388,11 +2389,9 @@ def _claims_text(releasable, scanned, age):
             % (scanned, age + 5000, age // 60, releasable, age, age // 60))
 
 
-def _drift_json(goal, hours, scanned):
-    return json.dumps({"scanned": scanned, "drift_count": 1, "uncovered_ids": [],
-                       "drifted": [{"goal_id": goal, "hours_past": hours}],
-                       "on_schedule_expiry_count": 0, "on_schedule_expiry": [],
-                       "now": "2026-11-16T16:00:35"})
+def _blocked_json(goal, scanned, now):
+    return json.dumps({"scanned": scanned, "reason_less_count": 1, "uncovered_ids": [],
+                       "reason_less": [{"goal_id": goal}], "now": now})
 
 
 def test_a_real_deferrable_finding_is_disposed_by_name_and_collapses_while_its_content_holds(
@@ -2400,30 +2399,30 @@ def test_a_real_deferrable_finding_is_disposed_by_name_and_collapses_while_its_c
     """, end to end through the real deferrable battery. Entry 1 prints two findings
     in full, each carrying a fingerprint, and `--dispose` accepts one by its stage/lane name. Between
     entries 1 and 2 only clocks and population counters moved (the claim aged, the hold rows and
-    header counters shifted, the drift scan grew by two goals), so entry 2 prints the disposed
+    header counters shifted, the blocked-goal scan grew by two), so entry 2 prints the disposed
     finding as ONE unchanged line and the other, never disposed, in full. At entry 3 a DIFFERENT
     goal became releasable behind the same count: it prints in full again."""
-    def reply(claims, drift):
-        return _real_deferrable_reply(capsys, tmp_path, claims, drift)
+    def reply(claims, blocked):
+        return _real_deferrable_reply(capsys, tmp_path, claims, blocked)
 
     first = _run_entry(table, capsys, reply(_claims_text("g-1-1", 2026, 300),
-                                            _drift_json("g-5-5", 12.5, 5153)))
-    assert "▸ %s" % _K_CLAIMS in first and "▸ %s" % _K_DRIFT in first
+                                            _blocked_json("g-5-5", 5153, "2026-11-16T16:00:35")))
+    assert "▸ %s" % _K_CLAIMS in first and "▸ %s" % _K_BLOCKED in first
     assert "▸ UNCHANGED" not in first
     assert "ledger: 2 of 2 finding(s) carry a fingerprint" in first
     rc, out, err = _dispose(capsys, _K_CLAIMS + "=owned by g-374-720; release is the holder's")
     assert rc == 0 and "disposed %s (fp " % _K_CLAIMS in out, (rc, out, err)
 
     second = _run_entry(table, capsys, reply(_claims_text("g-1-1", 2024, 412),
-                                             _drift_json("g-5-5", 13.9, 5155)))
+                                             _blocked_json("g-5-5", 5155, "2026-11-16T16:02:10")))
     assert "▸ UNCHANGED %s" % _K_CLAIMS in second
     assert "dispositioned: owned by g-374-720; release is the holder's" in second
-    assert "UNCHANGED %s" % _K_DRIFT not in second, "never disposed: it prints in full"
-    assert "▸ %s" % _K_DRIFT in second
+    assert "UNCHANGED %s" % _K_BLOCKED not in second, "never disposed: it prints in full"
+    assert "▸ %s" % _K_BLOCKED in second
     assert "ledger: 2 of 2 finding(s) carry a fingerprint; 1 unchanged" in second
 
     third = _run_entry(table, capsys, reply(_claims_text("g-2-2", 2024, 412),
-                                            _drift_json("g-5-5", 13.9, 5155)))
+                                            _blocked_json("g-5-5", 5155, "2026-11-16T16:02:10")))
     assert "▸ UNCHANGED" not in third and "its content changed" in third, \
         "a different member behind the same count is exactly what the ledger must not hide"
     assert "owned by g-374-720" in [l for l in third.splitlines() if _K_CLAIMS in l][0]

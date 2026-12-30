@@ -2,7 +2,7 @@
 
 Referenced from `.claude/skills/aspirations-precheck/SKILL.md` — Phases 0-pre,
 0-pre2.5, 0-pre3, 0-pre4, 0.5b.1b, 0.5b.4, 0.5b.6, 0.5b.7, 0.5b.8,
-0.5b.9, 0.5b.10, 0.5c, and 0.5h. Contains canonical incidents, design rationale,
+0.5b.9, 0.5c, and 0.5h. Contains canonical incidents, design rationale,
 test coverage references, and implementation cross-references extracted to
 reduce the hot-path reload size of aspirations-precheck/SKILL.md.
 
@@ -244,6 +244,19 @@ archived}. Title-anchored ("Unblock:" prefix) — does NOT match
 `origin_signal: "unblock:..."` for unrelated reasons (false-positive shape
 observed in g-249-06 / g-250-77).
 
+The deferrable battery runs this sweep with `--apply-healed` (g-391-421): it closes
+the alarms that `recurring-starvation-check.py` filed about a recurring goal which,
+by that detector's own rule, is not late (any more), and only reports the rest.
+Guard-4033 keeps a sweep that replaces notes from firing unattended, and this one
+now keeps the note that stood there. A report alone was no repair. Measured in a
+home that slept 104 hours: the detector had counted the sleep and filed two such
+alarms, the next start named the open one, nobody closed it, and it was ranked
+above the daily brief it was about in every selection of a 34-minute run. The Mind
+took it up three times, wrote down that the brief had still not run, and never ran it.
+Closing it may not silence the alarm for good: its key names the goal's last
+firing, which does not move while the goal does not run, so the detector starts a
+new episode with each run of a home that itself lasts past the limit.
+
 Tests at `core/scripts/tests/test_unblock_parent_status_sweep.py` pin the
 12-case contract (canonical g-250-73 shape, three extraction paths, idempotency,
 terminal-state set, title-prefix discipline). See
@@ -307,41 +320,15 @@ cases, prefix-stripping, edge cases incl. no-underscore key rejection). See
 three-tier extraction priority and `_probe_env_key` for the env-read.sh
 interface.
 
-## Why the defer-drift detective: canonical incident 2026-06-12 asp-304 (Phase 0.5b.10)
+## Retired 2026-12-27: the defer-drift audit (Phase 0.5b.10)
 
-Flags goals whose `deferred_until` has gone STALE (PAST) while a
-structured-defer marker persists. This is the precise complement of Phase 0.5b.3
-(`precondition-defer-recheck.py`), which deliberately SKIPS any goal that has
-`deferred_until` set ("the structured time gate is the authoritative scheduler
-signal"). Nothing re-probed the time gate ITSELF for drift — so when
-`deferred_until` falls into the past while the precondition it represents is
-still unmet, goal-selector's `deferred_readiness` criterion reads the expired
-gate as "defer just expired, re-evaluate now" and BOOSTS the not-ready goal to
-selector-top instead of filtering it.
-
-Canonical incident (2026-06-12, asp-304 Layer-5 cohort): g-304-11 carried
-`defer_reason "precondition_unmet: ... completes ~2026-07-11"` but
-`deferred_until=2026-05-26` — a date 16 days IN THE PAST relative to its own
-`defer_reason_set_at`. The selector surfaced it at score 8.84 despite ~18h of
-the required 30 days of telemetry. Four goals were hand-re-gated; this check
-makes the drift VISIBLE so it can never linger undetected again. See the
-reasoning-bank entry "deferred_until drift from defer_reason prose makes
-goal-selector deferred_readiness boost data-immature goals to top".
-
-DETECTIVE, NOT CORRECTIVE. The script never mutates: the correct future date
-lives in the `defer_reason` prose, which it cannot parse reliably (and clearing
-the defer would wrongly surface a genuinely not-ready goal). It SURFACES drift
-for re-gate-by-judgment — exactly the ~30s fix a human/agent applies once the
-drift is known. The LLM does the (deduplicated) Investigate filing, not the
-script — same detective-script + LLM-acts pattern as precheck-eval flags.
-
-Tests at `core/scripts/tests/test_defer_drift_check.py` pin the contract
-(canonical g-304-11 shape, future-gate rejection, terminal-status rejection,
-free-form-defer rejection, no-deferred_until rejection, malformed-date tolerance,
-min-hours-past suppression, all three structured prefixes). See
-`core/scripts/defer-drift-check.py` `_classify_drift` for the eligibility
-ladder and `_precondition_status` for the prose/ready/still_unmet/skipped_heavy
-annotation (skipped_heavy: a `selector_skip` probe was left unrun, g-115-12860).
+It listed goals whose `deferred_until` had passed while a structured defer still
+stood, because in June 2026 the selector took such a goal for due and pushed it to
+the top. The selector itself has judged the reason behind a passed date since
+g-115-3150 (`test_goal_selector_past_deferred_until.py`), and a wait in words ends
+by itself (`gates/net_backoff.py` `words_wait_ends_at`). Of the audit's 17
+Investigates in the queue that day, 14 had been closed as needing nothing and 3
+never started. Do not rebuild it.
 
 ## Why the shape-recurring-trap sweep (Phase 0.5c)
 

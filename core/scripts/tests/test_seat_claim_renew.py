@@ -8,7 +8,9 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
 import sys
+import time
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -22,6 +24,7 @@ from _rt import RtError  # noqa: E402
 
 AGENT, SID, OTHER = "alpha", "sid-seat-0001", "sid-other-0002"
 NOW = datetime(2026, 12, 22, 14, 0, 0)
+REFUSED = RtError("daemon HTTP 409", status=409, body='{"error": "not_holder"}')
 
 
 def _load(name: str, filename: str):
@@ -43,8 +46,8 @@ def _row(gid: str, minutes, *, agent=AGENT, sid=SID, source="world"):
 class Daemon:
     """rt_call's stand-in: answers the query with rows and records the claims it is sent."""
 
-    def __init__(self, rows, refuse=()):
-        self.rows, self.refuse, self.posts, self.queries = rows, refuse, [], []
+    def __init__(self, rows, errors=None):
+        self.rows, self.errors, self.posts, self.queries = rows, errors or {}, [], []
 
     def __call__(self, method, path, query=None, **_):
         if method == "GET":
@@ -53,8 +56,8 @@ class Daemon:
                 raise self.rows
             return json.dumps(self.rows)
         self.posts.append((path, query))
-        if query["id"] in self.refuse:
-            raise RtError("daemon HTTP 409", status=409, body='{"error": "not_holder"}')
+        if query["id"] in self.errors:
+            raise self.errors[query["id"]]
         return "{}"
 
 
@@ -77,7 +80,7 @@ def test_only_this_sessions_old_claims_are_renewed(capsys):
 
 
 def test_a_refused_renewal_is_said_and_does_not_stop_the_others(capsys):
-    d = Daemon([_row("g-1-1", 90), _row("g-1-2", 90)], refuse={"g-1-1"})
+    d = Daemon([_row("g-1-1", 90), _row("g-1-2", 90)], {"g-1-1": REFUSED})
     assert _run(d) == 1
     out = capsys.readouterr().out
     assert "g-1-1 NOT renewed" in out and "not_holder" in out and "renewed g-1-2" in out
@@ -93,10 +96,39 @@ def test_an_unreadable_store_is_said_and_nothing_is_sent(rows, capsys):
 def test_a_claim_is_renewed_before_any_door_frees_it():
     """The oldest claim a session at work can hold stays under every window that frees one."""
     oldest = scr.RENEW_AFTER_MIN + _shared_tick.SEAT_CLAIM_CHECK_S / 60
-    assert oldest < _load("stranded_claim_sweep_w", "stranded-claim-sweep.py").DEFAULT_FOREIGN_SID_GRACE_MINUTES
+    grace = _load("stranded_claim_sweep_w", "stranded-claim-sweep.py").DEFAULT_FOREIGN_SID_GRACE_MINUTES
+    assert oldest < grace
+    store_away = 15   # minutes without an answer, and then the longest wait for the next pass
+    assert oldest + store_away + _shared_tick.SEAT_CLAIM_RETRY_S / 60 < grace
     import yaml
     cfg = yaml.safe_load((CORE_SCRIPTS.parent / "config" / "aspirations.yaml").read_text(encoding="utf-8"))
     assert oldest < cfg["multi_agent"]["claim_timeout_hours"] * 60
+
+
+# -- when the next pass is due ----------------------------------------------------------------
+
+def _one(error=None, minutes=90):
+    return Daemon([_row("g-1-1", minutes)], {"g-1-1": error} if error else None)
+
+
+@pytest.mark.parametrize("daemon, minutes", [
+    pytest.param(_one(), 30, id="renewed"),
+    pytest.param(_one(minutes=59), 30, id="none due"),
+    pytest.param(_one(REFUSED), 30, id="refused: it would only be refused again"),
+    pytest.param(Daemon(RtError("daemon not reachable")), 5, id="claims not read"),
+    pytest.param(Daemon({"error": "x"}), 5, id="claims not readable"),
+    pytest.param(_one(RtError("timed out")), 5, id="renewal not answered"),
+    pytest.param(_one(RtError("busy", status=429, body='{"error": "write_queue_backpressure"}')), 5, id="store busy"),
+    pytest.param(_one(RtError("fault", status=500, body='{"error": "internal_error"}')), 5, id="store at fault"),
+    pytest.param(_one(RtError("raced", status=409, body='{"error": "write_conflict"}')), 5, id="another write won"),
+    pytest.param(Daemon([_row("g-1-1", 90), _row("g-1-2", 90)], {"g-1-1": RtError("timed out"), "g-1-2": REFUSED}),
+                 5, id="one not answered, the next refused"),
+])
+def test_only_a_pass_without_an_answer_is_due_again_after_five_minutes(daemon, minutes, tmp_path):
+    stamp = tmp_path / "stamp"
+    stamp.touch()
+    scr.main(["--agent", AGENT, "--sid", SID, "--stamp", str(stamp)], call=daemon, now=NOW)
+    assert round((stamp.stat().st_mtime + _shared_tick.SEAT_CLAIM_CHECK_S - time.time()) / 60) == minutes
 
 
 # -- who gets a renewal started --------------------------------------------------------------
@@ -124,15 +156,27 @@ def _seat(tmp_path: Path, monkeypatch, mode, *, carrier=False, forked=False):
     return tick, calls, root
 
 
+def _age(stamp: Path, seconds: float) -> None:
+    at = stamp.stat().st_mtime - seconds
+    os.utime(stamp, (at, at))
+
+
 def test_an_assistant_session_starts_one_renewal_per_interval(tmp_path, monkeypatch):
-    import os
     tick, calls, root = _seat(tmp_path, monkeypatch, "assistant")
     assert tick() == ["seat-claims"] and tick() == ["seat-claims"]
-    argv = calls[0][0]
-    assert argv[0] == sys.executable and Path(argv[1]).is_file() and argv[2:] == ["--agent", AGENT, "--sid", SID]
-    stamp = root / "core" / "logs" / "heartbeat-hook" / f"seat-{SID}"
-    old = stamp.stat().st_mtime - _shared_tick.SEAT_CLAIM_CHECK_S - 1
-    os.utime(stamp, (old, old))
+    argv, stamp = calls[0][0], root / "core" / "logs" / "heartbeat-hook" / f"seat-{SID}"
+    assert argv[0] == sys.executable and Path(argv[1]).is_file()
+    assert argv[2:] == ["--agent", AGENT, "--sid", SID, "--stamp", str(stamp)]
+    _age(stamp, _shared_tick.SEAT_CLAIM_CHECK_S + 1)
+    assert tick() == ["seat-claims", "seat-claims"]
+
+
+def test_after_a_pass_without_an_answer_the_hook_starts_the_next_one_sooner(tmp_path, monkeypatch):
+    tick, calls, root = _seat(tmp_path, monkeypatch, "assistant")
+    tick()
+    assert scr.main(calls[0][0][2:], call=Daemon(RtError("daemon not reachable")), now=NOW) == 1
+    assert tick() == ["seat-claims"]   # not at once
+    _age(root / "core" / "logs" / "heartbeat-hook" / f"seat-{SID}", _shared_tick.SEAT_CLAIM_RETRY_S + 1)
     assert tick() == ["seat-claims", "seat-claims"]
 
 

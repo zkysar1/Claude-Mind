@@ -29,6 +29,10 @@ Meta-skill that creates new skills from recurring capability gaps tracked in
 `meta/skill-gaps.yaml`. Forged skill SKILL.md files go in `.claude/skills/` for
 Claude Code discovery. Metadata is tracked in `world/forged-skills.yaml` (not `_tree.yaml`).
 
+This is one way a skill becomes forged, not what the word means: a skill the owner or the
+host adds is a forged skill too (`.claude/rules/forged-skill-resolution.md`). Its row says
+who added it (`forged_by`). Leave such a row and its skill alone.
+
 ## How Claude Code discovers skills (read first)
 
 The description is the ONLY signal that decides whether a skill fires (see ## Writing Effective

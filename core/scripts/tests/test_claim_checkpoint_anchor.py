@@ -120,6 +120,11 @@ def _build_tree(tmp_path: Path, wrapper_text: str) -> Path:
           if [ -n "${CP_INIT_FAIL:-}" ]; then exit 1; fi
           exit 0
         fi
+        if [ "$sub" = "update" ]; then
+          printf '%s\\n' "$*" >> "${CP_UPD_LOG:-/dev/null}"
+          if [ -n "${CP_UPD_FAIL:-}" ]; then exit 1; fi
+          exit 0
+        fi
         exit 0
         """), encoding="utf-8", newline="")
 
@@ -143,8 +148,17 @@ def _build_tree(tmp_path: Path, wrapper_text: str) -> Path:
 
 def _run(tmp_path: Path, goal_id: str, *, wrapper_text: str | None = None,
          existing_goal: str = "", init_fail: bool = False,
-         claimed_by: str = "alpha", stub_rc: int = 0):
-    """Run the wrapper against the stub tree. Returns (CompletedProcess, payloads)."""
+         claimed_by: str = "alpha", stub_rc: int = 0, extra_args: tuple = (),
+         cp_mode: str | None = None, upd_fail: bool = False,
+         body_worker: bool = True):
+    """Run the wrapper against the stub tree. Returns (CompletedProcess, payloads).
+
+    cp_mode: stub session-mode-get.sh's answer (the session's own mode). None
+    installs a stub that echoes the mode as `autonomous`, the loop session.
+    upd_fail: make loop-state-save.sh `update` exit 1 (a failed source update).
+    body_worker: BODY_ROLE=worker is exported (bash-agent-inject.py) unless
+    False — an env copy that keeps it would mask an anchor in a non-worker
+    session (this file's own harness-defect rule)."""
     text = wrapper_text if wrapper_text is not None else WRAPPER.read_text(encoding="utf-8")
     script = _build_tree(tmp_path, text)
     log = tmp_path / "init.log"
@@ -158,12 +172,25 @@ def _run(tmp_path: Path, goal_id: str, *, wrapper_text: str | None = None,
         "CP_LOG": str(log),
         "CP_EXISTING_GOAL": existing_goal,
         "STUB_RC": str(stub_rc),
+        "CP_UPD_LOG": str(tmp_path / "update.log"),
     })
+    if body_worker:
+        env["BODY_ROLE"] = "worker"
+    else:
+        env.pop("BODY_ROLE", None)
     if init_fail:
         env["CP_INIT_FAIL"] = "1"
+    if upd_fail:
+        env["CP_UPD_FAIL"] = "1"
+    if cp_mode is not None:
+        mode_stub = ("#!/usr/bin/env bash\n"
+                     f"printf '%s\\n' {json.dumps(cp_mode)}\n"
+                     "exit 0\n")
+        (script.parent / "session-mode-get.sh").write_text(mode_stub, encoding="utf-8",
+                                                           newline="")
     env.pop("MIND_SID", None)
 
-    proc = subprocess.run([BASH, str(script), goal_id],
+    proc = subprocess.run([BASH, str(script), goal_id, *extra_args],
                           capture_output=True, text=True, timeout=120,
                           cwd=str(tmp_path), env=env)
     payloads = [json.loads(ln) for ln in log.read_text(encoding="utf-8").splitlines()
@@ -235,12 +262,57 @@ def test_existing_anchor_for_same_goal_is_preserved(tmp_path):
         "would be lost")
 
 
+@pytest.mark.parametrize("extra, queue", [(("alpha", "--source", "agent"), "agent"), ((), "world")])
+def test_existing_anchor_for_same_goal_takes_the_claimed_queue(tmp_path, extra, queue):
+    """An anchor written before the claim can name the other queue: a first `init` guesses world, the
+    world claim is refused, and the claim on the agent queue succeeds. The claim knows the queue, and the
+    held-goal check and the restore banner read it (g-374-18225: in a DEV run of 26 December 2026 a goal
+    held in the agent queue was ranked away after a summary for this reason)."""
+    proc, payloads = _run(tmp_path, "g-001-01", existing_goal="g-001-01", extra_args=extra)
+    assert proc.returncode == 0, proc.stderr
+    assert payloads == [], "the richer anchor must stay; only its queue is corrected"
+    assert (tmp_path / "update.log").read_text(encoding="utf-8").split() == ["update", "--set", f"source={queue}"]
+
+
+@pytest.mark.parametrize("mode", ["assistant", "reader"])
+def test_queue_correction_skipped_in_a_non_loop_session(tmp_path, mode):
+    """A session outside the autonomous loop anchors nothing, so the queue correction
+    must not run either: the checkpoint is the loop iteration's own record and such a
+    session runs none of the phases that clear it (guard-7812, rb-102155; g-374-18225
+    review note 2). The stub session-mode-get.sh answers the session's own mode and
+    the anchor already names this goal — exactly the shape that would otherwise fire
+    the elif's update."""
+    proc, payloads = _run(tmp_path, "g-001-01", existing_goal="g-001-01",
+                          cp_mode=mode, body_worker=False)
+    assert proc.returncode == 0, proc.stderr
+    assert payloads == [], "a non-loop session re-anchored the checkpoint"
+    assert not (tmp_path / "update.log").exists(), (
+        f"the queue correction ran in a {mode} session: the loop-only guard on the "
+        "update branch is gone (or was never there)")
+
+
+def test_update_failure_does_not_end_the_claim(tmp_path):
+    """The anchor already names this goal; its queue is corrected, and a failed
+    correction must not fail the claim that already committed in the daemon — the
+    wrapper's FAIL-OPEN contract on every checkpoint write (g-374-18225 review
+    note 2)."""
+    proc, payloads = _run(tmp_path, "g-001-01", existing_goal="g-001-01",
+                          upd_fail=True)
+    assert proc.returncode == 0, (
+        f"a failed queue update failed the claim: {proc.stderr}")
+    assert json.loads(proc.stdout)["id"] == "g-001-01", (
+        "the wrapper stopped printing the claimed goal after a failed update")
+    assert "WARN: iteration-checkpoint source not updated" in proc.stderr, (
+        "the update failure was swallowed with no diagnostic")
+
+
 def test_stale_anchor_naming_another_goal_is_replaced(tmp_path):
     """A checkpoint left behind by a prior iteration must not shadow the new
     goal — that is the anchor's whole purpose (post-compact goal substitution)."""
     _, payloads = _run(tmp_path, "g-115-3590", existing_goal="g-250-13")
     assert len(payloads) == 1
     assert payloads[0]["goal_id"] == "g-115-3590"
+    assert not (tmp_path / "update.log").exists(), "a new anchor already names the claimed queue"
 
 
 # --------------------------------------------------------------------------

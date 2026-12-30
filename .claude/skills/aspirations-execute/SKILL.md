@@ -45,11 +45,11 @@ Continue immediately.
 
 ## Cognitive Primitives (Always Available)
 
-During ANY phase — goal execution, error handling, reflection, spark checks —
-the agent can create goals from things it notices. Five types: **Unblock**
-(CREATE_BLOCKER only — see its digest), **Investigate**, **Idea**,
-**Maintain** (inline framework fix, `status: completed` on creation),
-**Cross-Agent Insight** (posted to findings board).
+What this goal itself needs (its read, the fixes the read found, the merge, the check of
+the result) is done here, never filed. For work that would be lost otherwise, in ANY phase,
+file ONE goal per event, of the kind that fits: **Unblock** (CREATE_BLOCKER only, see its
+digest), **Investigate**, **Idea**, **Maintain** (inline framework fix, `status: completed`
+on creation). A **Cross-Agent Insight** is a findings-board post.
 
 Full schemas, the Maintain inline-fix rationale, and the Cross-Agent Insight
 tag spec live in `core/config/cognitive-primitives-digest.md`. Load on-demand:
@@ -60,9 +60,7 @@ Bash: load-cognitive-primitives.sh → IF path returned: Read it
 # See guard-148 (Maintain) and core/config/conventions/board.md (Cross-Agent Insight).
 ```
 
-A single event can spawn all five primitives simultaneously — they are NOT
-mutually exclusive. Dedup before filing: check pending/in-progress goals for
-similar titles first.
+Dedup before filing: check pending/in-progress goals for similar titles first.
 
 ---
 
@@ -398,59 +396,12 @@ RESOURCE_BLOCKED. `skip-fastpath-eval.sh` maps `goal.skill` to its
 component via `agents/<agent>/infra-health.yaml`, runs ONE recovery probe via
 `infra-health check`, and returns the decision.
 
-```
-Bash: bash core/scripts/skip-fastpath-eval.sh \
-         --goal-skill {goal.skill} --skip-result {result} \
-         [--retry-attempted]
-Read JSON result:
-  next_action = "RETRY"          → re-execute skill → return to Phase 4.0
-  next_action = "PROVISION"      → invoke probe_data.provision_skill →
-                                   branch on same_skill_recovery:
-                                     same-skill + success → result = provision_result → Phase 5
-                                     cross-skill + success → retry_attempted = true → re-execute
-                                     fail → follow CREATE_BLOCKER protocol
-  next_action = "CREATE_BLOCKER" → follow CREATE_BLOCKER protocol below
-  next_action = "NO_COMPONENT"   → no skill_mapping entry; CREATE_BLOCKER
-```
-
-The script enforces the verify-before-assuming multi-signal requirement
-internally (`signal_count` and `flags` fields). When it returns
-CREATE_BLOCKER with `signal_count < 2`, add an alternative probe
-(different tool / endpoint) before proceeding.
-
-Execution-diary breadcrumbs (`decision`, `observation`, `failure` entry
-types) are written at each branch — they surface in postcompact-restore
-for debugging.
+On either marker: Read `core/config/execute-branches/skip-fastpath.md` and follow it.
 
 ## CREATE_BLOCKER Protocol
 
-Single source of truth for blocker creation. Invoked by Phase 4.0 (fast-path
-SKIP), Phase 4.1e (unfixable infrastructure failure), and Phase 0.5b
-(pre-selection sweep).
-
-Orchestrated by `create-blocker.sh`, which runs (in order) wm-read dedup →
-blocker-create-gate → conclusion-record → capability-gate →
-aspirations-add-goal (unblocking goal) → wm-set(known_blockers). The LLM
-still handles notification (forged-skill call) and the journal entry —
-those actions are emitted in the script's `next_steps_for_llm` array.
-
-```
-Bash: bash core/scripts/create-blocker.sh \
-         --failure-skill <skill> --failure-reason "<reason>" \
-         --goal-id <id> --source <world|agent> --aspiration-id <asp-id> \
-         --evidence '[...]' --probe-command "<exact>" \
-         [--infra-health-check '{...}'] \
-         [--schema-probe-evidence '{...}'] \
-         --diagnostic-context '{...}' \
-         --intended-participants agent
-Read JSON: act on flags; perform each entry in next_steps_for_llm.
-```
-
-Both gates are non-negotiable: never skip `blocker-create-gate.py` or `capability-gate.py`.
-
-Cross-references: `.claude/rules/capability-before-user.md`,
-`.claude/rules/verify-before-assuming.md`,
-`.claude/rules/probe-with-canonical-code-path.md`, `rb-226/246/258/245`.
+Phase 4.0's path: `core/config/execute-branches/skip-fastpath.md` § CREATE_BLOCKER Protocol;
+Phase 4.1e: `load-create-blocker-protocol.sh`.
 
 ## Phase 4.1: Post-Execution Guardrail Consultation + Error Response
 

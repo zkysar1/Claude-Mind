@@ -333,6 +333,9 @@ class TestDirectiveDispositions(DrainTestBase):
         self.assertIn("ship the referral banner", call["record"]["description"])
         self.assertIn("ship the referral banner", call["record"]["title"])
         self.assertEqual(call["record"]["participants"], ["agent"])
+        # : filed MEDIUM, a member's directive ranked behind overdue upkeep.
+        self.assertEqual(call["record"]["priority"], "HIGH")
+        self.assertEqual(call["record"]["pull_signal"]["by"], "mind-inbound-drain")
         self.assertIn("env-under-test", call["record"]["description"],
                       "provenance must survive into the goal")
         # The daemon's origin-signal gate refuses agent-sourced filings that

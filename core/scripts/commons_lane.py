@@ -103,7 +103,9 @@ CONFIG_NAME = "commons-lane.yaml"
 # screen's email pattern cannot read, and since a lesson that still holds an `@` before a host after cleaning is refused (2026-11-17).
 # It is 7 since a declared name of two or more words is met in any spelling even with marks in it, such as an apostrophe in either
 # form or an emoji (2026-12-09): a lesson that spelled such a name another way was admitted, and is refused now.
-RULES_VERSION = 7
+# It is 8 since a private term is met inside Chinese, Japanese or Thai text, written with no spaces, and beside any non-ASCII
+# letter: its edge is `_NAME_EDGE`, a Latin letter, a digit or an underscore, as for an agent name (2026-12-28, ).
+RULES_VERSION = 8
 SOURCES = ("reasoning-bank", "guardrail", "pattern-signature")
 READERS = {"reasoning-bank": "reasoning-bank-read.sh", "guardrail": "guardrails-read.sh",
            "pattern-signature": "pattern-signatures-read.sh"}
@@ -720,6 +722,16 @@ _AN_BEFORE_VOWEL = re.compile(r"\b([Aa]) (?=(?:agent|address|identifier|experien
 _NAME_EDGE = r"(?-i:[A-Za-z0-9_])"
 
 
+def _edge_before(term: str) -> str:
+    """The look-behind for a private term: none when the term starts with a non-ASCII letter (it is met inside a run of
+    Chinese or Thai, written with no spaces), else the name edge: a longer word that only ends like the term is not it."""
+    return "" if term[:1].isalnum() and not term[:1].isascii() else rf"(?<!{_NAME_EDGE})"
+
+
+def _edge_after(term: str) -> str:
+    return "" if term[-1:].isalnum() and not term[-1:].isascii() else rf"(?!{_NAME_EDGE})"
+
+
 def _agent_regex(names):
     # The edges are ASCII word characters on purpose: a name next to a non-ASCII letter is still that
     # name. They are switched back to case-sensitive (`_NAME_EDGE`): under IGNORECASE the class [A-Za-z]
@@ -963,7 +975,7 @@ def _lane_residuals(text: str, cfg: dict, agent_re) -> list:
     if any(rx.search(text) for rx in _SECRETS):
         kinds.append("SECRET")
     for term in cfg["private_terms"]:
-        if re.search(r"(?<!\w)" + re.escape(term) + r"(?!\w)", text, re.I):
+        if re.search(_edge_before(term) + re.escape(term) + _edge_after(term), text, re.I):
             kinds.append("PRIVATE_TERM")
             break
     if _AT_DOMAIN.search(text):
@@ -1006,7 +1018,7 @@ def generalize(cand: dict, audience: str, cfg: dict, *, env_id: str, now: str = 
         parts = [w for w in re.split(r"[\W_]+", unicodedata.normalize("NFKC", name).lower()) if w]
         if parts and (kind == "WORLD_ID" or len(parts) >= 2):
             spelled = r"[\W_]*".join(map(re.escape, parts))
-            names.append((kind, re.compile(r"(?<![^\W_])" + spelled + r"(?![^\W_])", re.I), re.compile(spelled, re.I)))
+            names.append((kind, re.compile(_edge_before(parts[0]) + spelled + _edge_after(parts[-1]), re.I), re.compile(spelled, re.I)))
 
     def clean(text):
         out, fired = clean_text(text, agent_re, redactions, [whole for _, whole, _ in names])

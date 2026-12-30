@@ -323,6 +323,7 @@ def _build_legacy(tmp_path):
     a CAS payload) and frozen legacy per-file dirs. Returns (base, hist)."""
     base, hist = _fresh_hist(tmp_path)
     (hist / ".vacuum-last-run").write_text("2026-07-24")          # operational dotfile
+    (hist / "learning-routing-repair-2026-08-10.jsonl").write_text("undo row")  # another tool's undo log (must survive)
     (hist / "blobs" / "ab").mkdir(parents=True)
     (hist / "blobs" / "ab" / "cas.gz").write_bytes(b"cas")        # CAS payload (must survive)
     (hist / "aspirations.jsonl").mkdir()
@@ -377,10 +378,11 @@ def test_legacy_positive_control(tmp_path):
     # legacy gone + empty dirs pruned
     assert not (hist / "aspirations.jsonl").exists()
     assert not (hist / "knowledge").exists()
-    # CAS store + dotfile UNTOUCHED
+    # CAS store + dotfile + the other tool's undo log UNTOUCHED
     assert (hist / "blobs" / "ab" / "cas.gz").exists()
     assert (hist / "snapshots").exists()
     assert (hist / ".vacuum-last-run").exists()
+    assert (hist / "learning-routing-repair-2026-08-10.jsonl").exists()
     # archived copy (path-preserving) + receipt present under the run_id
     arch_copy = (grave / "testbox" / "run1" / "legacy"
                  / "aspirations.jsonl" / "2026-07-10.snap")

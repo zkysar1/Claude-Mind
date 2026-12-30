@@ -78,7 +78,7 @@ Exit codes: 0 healthy, 1 wedged or pull-failing, 2 unknown. Advisory/display-fir
 REPAIR is the g-115-2548 protocol (/reconcile-owncloud-conflicts); this
 probe only makes the condition visible. Consumers: mirror-health.sh (CLI),
 /prime Phase 2 display line, agent-watchdog MirrorWedgeProbe (files a
-deduped Investigate goal after N consecutive wedged ticks).
+deduped Investigate goal once a wedge has lasted three hours).
 """
 
 from __future__ import annotations

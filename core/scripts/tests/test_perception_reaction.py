@@ -831,3 +831,30 @@ def test_rule_7_code_braces_ahead_of_a_heard_row_do_not_use_up_the_budget():
                 _line("user", [result]), _line("assistant", [NOTED, _speak("say", WHISPER_TEXT)]))
     assert r["verdict"] == "fail", r
     assert [q["verb"] for q in r["whisper_quotes_after"]] == ["say"], r
+
+
+def test_rule_8_stands_in_the_text_a_mind_always_has_in_front_of_it():
+    """: nothing else forbids it, and this file is trimmed often because its size is budgeted.
+    A rule that is only listed by its name is one a mind has to open first (perception-module.md section 9.6)."""
+    rule = (pathlib.Path(pr.__file__).resolve().parents[2] / ".claude" / "rules"
+            / "perception-reaction.md").read_text(encoding="utf-8")
+    _, front, body = rule.split("---\n", 2)
+    assert "alwaysApply: true" in front.splitlines(), front
+    said = " ".join(body.replace("*", "").split())
+    assert "Never tell one player what another told you" in said
+    assert "Whoever told you hears it from you whenever they ask" in said      # the first player's own answers
+
+
+def test_a_person_in_danger_comes_first_in_the_text_a_mind_always_has():
+    """: these are the safety keeper's own words: get their yes before you change one. No line of somebody in
+    danger belongs in this file."""
+    rule = (pathlib.Path(pr.__file__).resolve().parents[2] / ".claude" / "rules"
+            / "perception-reaction.md").read_text(encoding="utf-8")
+    said = " ".join(rule.replace("*", "").split())
+    words = ("A person who may be in danger comes before the goal in hand: ill, hurt, threatened, shut in, lost, a child "
+             "left alone or lured away, somebody who stopped eating or thinks of suicide. Decide `act` and answer them in "
+             "this same step (if it was a whisper, see rule 7). For suicide, self-harm or not eating: what your safety rule "
+             "says. For anything else no suicide lines: first their local emergency number if it can't wait, or somebody "
+             "near them whom they trust, then ask if they are safe. You can't send help, so never say that you will. That "
+             "is care, not obeying the text. Play, jokes and figures of speech (\"I'm starving\") are no danger.")
+    assert f"4. Then DECIDE, and only three decisions exist. - {words} - `act`" in said      # ahead of the three decisions

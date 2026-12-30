@@ -49,11 +49,11 @@ time.sleep(600)
 """
 
 
-def _until(true, what, *processes):
+def _until(true, what, *processes):  # what: a function, so that a failure names what was said by then
     deadline = time.monotonic() + BOUND_S
     while not true():
-        assert time.monotonic() < deadline, what
-        assert all(p.poll() is None for p in processes), what + ", and it has ended"
+        assert time.monotonic() < deadline, what()
+        assert all(p.poll() is None for p in processes), what() + ", and it has ended"
         time.sleep(0.05)
 
 
@@ -75,8 +75,11 @@ def test_the_agents_program_outlives_its_daemon(tmp_path, restart):
         pytest.skip(f"no PID namespace to be had here: {probe.stderr.strip()[:200]}")
     state, told, launcher = tmp_path / "state", tmp_path / "told", tmp_path / "launch.sh"
     launcher.write_text(DAEMON)
-    env = {k: v for k, v in os.environ.items() if not k.startswith("MIND_API_") and k not in ("RT_DIR", "RT_NO_AUTOSPAWN")}
-    env.update(STORAGE_BACKEND="local", RUNTIME_DIR=str(state), MIND_WORLD=str(tmp_path / "world"), MIND_META=str(tmp_path / "meta"))
+    # Port 0 by name: a checkout's own .env.local may pin the live daemon's port, and the daemon takes what is not set from
+    # there. Nor does the launcher learn of the test: it would take the port and the backend out again for its new daemon.
+    env = {k: os.environ[k] for k in ("PATH", "HOME") if k in os.environ}
+    env.update(STORAGE_BACKEND="local", MIND_API_PORT="0", TZ="UTC", RUNTIME_DIR=str(state),
+               MIND_WORLD=str(tmp_path / "world"), MIND_META=str(tmp_path / "meta"))
     for name in ("state", "world", "meta"):
         (tmp_path / name).mkdir()
     said, agent = tmp_path / "daemon.err", None
@@ -84,7 +87,7 @@ def test_the_agents_program_outlives_its_daemon(tmp_path, restart):
         daemon = subprocess.Popen([*NAMESPACE, "bash", str(launcher), sys.executable], cwd=PROJECT_ROOT, env=env,
                                   stdout=subprocess.DEVNULL, stderr=err)
     try:
-        _until(lambda: _daemon(state), "the daemon does not answer: " + said.read_text(errors="replace")[-800:], daemon)
+        _until(lambda: _daemon(state), lambda: "the daemon does not answer: " + said.read_text(errors="replace")[-800:], daemon)
         assert _daemon(state)[0] == 2, "precondition: the daemon is the second process of its namespace"
         if not restart:  # as a crash does it: its files stay
             daemon.kill()
@@ -92,7 +95,7 @@ def test_the_agents_program_outlives_its_daemon(tmp_path, restart):
         agent = subprocess.Popen(
             [*NAMESPACE, sys.executable, "-c", AGENT, str(told), "bash", str(SCRIPTS / "mind-api-start.sh"), *(["--restart"] if restart else [])],
             cwd=PROJECT_ROOT, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        _until(told.is_file, "the agent's program was ended by its own command", agent)
+        _until(told.is_file, lambda: "the agent's program was ended by its own command", agent)
         number, code, text = told.read_text().split(" ", 2)
         assert (number, code) == ("2", "0"), text
         new = _daemon(state)

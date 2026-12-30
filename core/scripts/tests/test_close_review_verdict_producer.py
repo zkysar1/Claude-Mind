@@ -1347,6 +1347,22 @@ def test_a_reject_of_a_live_deferral_is_advised_before_the_write_and_only_then(
     assert len(_entries(tmp_path, "g-9-9")) == 4           # every REJECT was written
 
 
+def test_the_rest_of_the_owners_ask_on_a_parked_goal_gets_no_advisory(tmp_path, monkeypatch, capsys):
+    """The advisory tells a reviewer that the deferral is sanctioned. The close gate refuses this one."""
+    m = _producer_module()
+    monkeypatch.setenv("CLOSE_REVIEW_LEDGER_DIR", str(tmp_path))
+    monkeypatch.setenv("STORAGE_BACKEND", "local")
+    goals = {"g-335-1722": {"status": "candidate"}, "g-9-9": {"origin_signal": "user_directive"}}
+    monkeypatch.setattr(m._gate(), "load_goal", lambda gid, source: goals.get(gid, {}))
+    probe = ["--goal", "g-9-9", "--reviewer", "peer", "--source-text", "Purge the account's rows.",
+             "--artifact-text", DEFERRAL_NOTE]
+    assert m.main(probe) == 2
+    assert ADVISORY not in capsys.readouterr().err
+    goals["g-9-9"] = {"origin_signal": "investigate:x"}    # control: a parked goal holds anybody else's
+    assert m.main(probe) == 2
+    assert ADVISORY in capsys.readouterr().err
+
+
 def test_the_carrier_is_the_whole_id_after_deferred_to(monkeypatch):
     """guard-2414: a lettered child is its own goal, so the lookup asks for
     g-335-1697-b and not its parent. The id read is the one after "deferred to",

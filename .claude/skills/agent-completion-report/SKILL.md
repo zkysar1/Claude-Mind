@@ -350,15 +350,15 @@ Since: {since_timestamp} ({hours}h {min}m ago)
   {pending questions count, user goals count — or "None"}
 
 {Contribution section (FW-5 / reward layer): print VERBATIM what
-   echo '<Phase 2 values JSON>' | bash core/scripts/completion-contribution.sh
-   prints, and nothing when it prints nothing (recognition must be earned). It
-   reuses Phase 2's numbers, do NOT recompute: goals_completed_count,
-   routine_ratio, confirmed, corrected, debt_closure_events,
-   debt_closure_node_keys, outcome_delta_available, any_substantive_move,
-   divergence, a one-line outcome_summary, and step 13's substantive_data.
-   It never prints a "0/0" tally and never spins flat outcomes as movement.
-   Rules: the script's docstring. Fleet census behind the upkeep rows:
-   core/config/rationale/completion-contribution.md.}
+   bash core/scripts/completion-contribution.sh --gather "<step 0's dir>"
+   prints, and nothing when it prints nothing (recognition must be earned).
+   It reads Phase 2's numbers, do NOT recompute. When step 12's
+   any_substantive_move is true, add --outcome-summary "<one line on the
+   substantive source deltas>". Exit 3 names each value not read: pipe
+   those from Phase 2 as JSON with --fill; exit 2: all of them, without
+   --gather. It never prints a "0/0" tally or spins flat outcomes as
+   movement. Keys, rules: its docstring. Fleet census behind the
+   upkeep rows: core/config/rationale/completion-contribution.md.}
 
 Full report saved to: agents/<agent>/COMPLETION-REPORT.md
 ═══════════════════════════════════════════════
@@ -466,7 +466,7 @@ If `close` prints `fallback_needed: true` (rc 5: no transport slot in this
 world), fall back to a `participants: [agent, user]` goal via
 `aspirations-add-goal.sh` with title `"User Notice: Fleet digest available"`
 and `origin_signal: "idea:completion-report-available"`. `false` beside rc 5:
-an earlier report's goal is still open, file none. Never block
+file none, `meaning` says why. Never block
 completion-report generation on notification failure.
 
 The skill ends here. Goal status management (if any) is the caller's responsibility.

@@ -34,12 +34,21 @@ _spec.loader.exec_module(wrel)
 
 PRED = '{"id": "pc-x", "kind": "command_succeeds", "command": "true"}'
 HOLD_EXPIRY = wrel._hold_expiry
+RECORD = wrel._record
 
 
 @pytest.fixture(autouse=True)
 def no_stored_hold(monkeypatch):
-    """A gate that names a date makes plan() read the goal's record: no test here asks a live store."""
+    """A gate in words makes plan() read the goal's record: no test here asks a live store. The stand-in
+    was read and carries no hold; a read that failed (None) refuses nothing and would prove nothing."""
     monkeypatch.setattr(wrel, "_hold_expiry", lambda *_a: None)
+    monkeypatch.setattr(wrel, "_record", lambda *_a: {"id": "g-1-01"})
+
+
+@pytest.fixture
+def held(monkeypatch):
+    """The goal's record already says what ends its wait, so words may stand beside it ()."""
+    monkeypatch.setattr(wrel, "_record", lambda *_a: {"id": "g-1-01", "blocked_by": ["g-1-02"]})
 
 
 def ns(**kw):
@@ -53,7 +62,7 @@ def labels(steps):
     return [s[0] for s in steps]
 
 
-def test_plans():
+def test_plans(held):
     assert labels(wrel.plan(ns(kind="progress"))) == ["release"]
     rel = wrel.plan(ns(kind="role", role_act="store-write"))[0]
     assert rel[1] == "aspirations-release.sh"
@@ -77,7 +86,7 @@ def test_plans():
                        now="2026-12-19T07:00:00")
     assert labels(worded) == ["predicate", "release"]
     entry = json.loads(worded[0][3])
-    assert entry["type"] == "after_time" and entry["anchor"] == "2099-01-02"
+    assert entry["type"] == "after_time" and entry["anchor"] == "2099-01-02T00:00:00"
 
 
 @pytest.mark.parametrize("kw,needle", [
@@ -126,7 +135,7 @@ def test_main_dry_run_and_bad_args(tmp_path, capsys):
                       "--gate", "x", "--predicate-file", str(f)]) == 2
 
 
-def test_main_warns_when_defer_fails_after_release(monkeypatch, capsys):
+def test_main_warns_when_defer_fails_after_release(held, monkeypatch, capsys):
     def run(script, args, stdin=None):
         return SimpleNamespace(returncode=0 if script == "aspirations-release.sh" else 3, stdout="", stderr="no")
     monkeypatch.setattr(wrel, "_run", run)
@@ -191,7 +200,7 @@ def test_a_not_due_short_window_at_an_open_turn_is_allowed(monkeypatch):
     assert labels(steps) == ["predicate", "release", "deferred_until"]
 
 
-def test_a_not_due_release_with_no_open_turn_is_unchanged(monkeypatch):
+def test_a_not_due_release_with_no_open_turn_is_unchanged(held, monkeypatch):
     """No open TURN: the long-window defer_reason is written exactly as before (no regression)."""
     monkeypatch.setattr(wrel, "_goal_has_open_turn", lambda goal, now=None: False)
     steps = wrel.plan(ns(kind="not-due", gate="the seat's merge of PR 1491"), now="2026-12-20T20:23:51")
@@ -223,7 +232,7 @@ def test_goal_has_open_turn_reads_the_board_through_the_ssot(monkeypatch, tmp_pa
 PRED_ARGS = dict(kind="not-due", gate="deploy lands", predicate_file="p")
 
 
-def test_auto_shape_is_predicate_only_exactly_when_the_predicate_holds():
+def test_auto_shape_is_predicate_only_exactly_when_the_predicate_holds(held):
     auto = wrel.plan(ns(**PRED_ARGS), PRED, now="2026-12-19T07:00:00", holds=True)
     assert labels(auto) == ["predicate", "release", "deferred_until"]
     assert auto[2][2][-2:] == ["deferred_until", "2026-12-19T07:00:00"]
@@ -505,7 +514,7 @@ def test_a_verdict_wait_in_words_is_refused_with_an_entry_the_writer_takes(
     assert rc == 0, out
 
 
-def test_a_predicate_file_or_another_gate_is_not_refused(wait_checks):
+def test_a_predicate_file_or_another_gate_is_not_refused(wait_checks, held):
     gate = "independent verdict on PR 12 of Widget"
     assert labels(wrel.plan(ns(kind="not-due", gate=gate, predicate_file="p"), PRED)) == [
         "predicate", "release", "defer_reason"]
@@ -533,7 +542,7 @@ def test_main_refuses_a_verdict_wait_in_words_before_any_write(wait_checks, monk
     assert "--predicate-file" in json.loads(capsys.readouterr().out)["error"]
 
 
-def test_with_no_world_checks_nothing_is_refused(tmp_path, monkeypatch):
+def test_with_no_world_checks_nothing_is_refused(held, tmp_path, monkeypatch):
     import _world_config
     monkeypatch.setenv("MIND_WORLD", str(tmp_path))
     _world_config.clear_cache("release-wait-checks")
@@ -739,6 +748,7 @@ def test_a_wait_that_names_no_end_asks_for_no_record_and_an_unread_one_refuses_n
     def unread(goal, source):
         raise SystemExit(4)
     monkeypatch.setattr(wrel, "_load_script", lambda name: SimpleNamespace(read_goal=unread))
+    monkeypatch.setattr(wrel, "_record", RECORD)
     assert labels(wrel.plan(ns(kind="not-due", gate="net 2026-12-26"), now=HOLD_AT)) == ["predicate", "release"]
     monkeypatch.setattr(wrel, "_hold_expiry", lambda *_a: pytest.fail("no end to compare, no read"))
     assert labels(wrel.plan(ns(kind="not-due", gate="the deploy lands"), now=HOLD_AT)) == ["release", "defer_reason"]

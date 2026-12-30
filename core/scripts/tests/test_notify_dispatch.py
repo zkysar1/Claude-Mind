@@ -720,3 +720,121 @@ def test_an_always_send_category_still_sends_on_a_multi_agent_roster(world):
     p = _run(world, "--category", "decision-needed", "--subject", "Retire the legacy PK? (g-115-6222)", "--message", BODY)
     assert p.returncode == nd.RC_SENT, p.stderr
     assert "ROUTING VERDICT" not in p.stderr
+
+
+# --- --record-sent (notify-user Step 2): the post-send WM record in the same call ---
+# In-process, with dispatch() and the record runner both faked: notify-sent-record.sh
+# writes working memory, so no test here may reach the real one.
+
+class _FakeRun:
+    def __init__(self, rc=0, stdout='{"notification_log": {"subject": "s"}}', stderr="", exc=None):
+        self.calls, self.rc, self.stdout, self.stderr, self.exc = [], rc, stdout, stderr, exc
+
+    def __call__(self, argv, **kw):
+        self.calls.append((list(argv), kw))
+        if self.exc is not None:
+            raise self.exc
+        return subprocess.CompletedProcess(argv, self.rc, self.stdout, self.stderr)
+
+
+def _main_with(monkeypatch, rc, *args, fake=None, stdin=None):
+    fake = fake or _FakeRun()
+    monkeypatch.setattr(nd, "dispatch", lambda **kw: rc)
+    real = nd.record_sent
+    monkeypatch.setattr(nd, "record_sent", lambda *a, **kw: real(*a, run=fake))
+    if stdin is not None:
+        monkeypatch.setattr(sys, "stdin", __import__("io").StringIO(stdin))
+    return nd.main(["--agent", AGENT_A, *args]), fake
+
+
+def test_record_sent_on_rc0_runs_the_record_script_with_the_same_arguments(monkeypatch, capsys):
+    rc, fake = _main_with(monkeypatch, nd.RC_SENT, "--category", "decision-needed", "--subject", "S (g-1)",
+                          "--message", BODY, "--record-sent")
+    assert rc == nd.RC_SENT
+    assert len(fake.calls) == 1
+    argv, kw = fake.calls[0]
+    assert argv[1].endswith("notify-sent-record.sh")
+    assert argv[2:] == ["--category", "decision-needed", "--subject", "S (g-1)", "--message", BODY]
+    assert kw["timeout"] == nd.RECORD_TIMEOUT
+    assert '[notify-dispatch] record: written {"notification_log"' in capsys.readouterr().err
+
+
+def test_record_sent_passes_a_message_file_through_unchanged(monkeypatch, tmp_path):
+    body = tmp_path / "b.md"
+    body.write_text(BODY)
+    _, fake = _main_with(monkeypatch, nd.RC_SENT, "--category", "info", "--subject", "s",
+                         "--message-file", str(body), "--record-sent")
+    assert fake.calls[0][0][2:] == ["--category", "info", "--subject", "s", "--message-file", str(body)]
+
+
+@pytest.mark.parametrize("fake,shown", [
+    (_FakeRun(rc=2, stdout='{"error": "notification_log append failed: exit 1"}'), "NOT WRITTEN (rc 2: "),
+    (_FakeRun(rc=127, stdout="", stderr="no such file"), "NOT WRITTEN (rc 127: no such file)"),
+    (_FakeRun(exc=OSError("bash gone")), "NOT WRITTEN (could not start: OSError"),
+])
+def test_a_failed_record_is_named_and_leaves_rc0(monkeypatch, capsys, fake, shown):
+    rc, _ = _main_with(monkeypatch, nd.RC_SENT, "--category", "info", "--subject", "s", "--message", "m",
+                       "--record-sent", fake=fake)
+    err = capsys.readouterr().err
+    assert rc == nd.RC_SENT
+    assert shown in err and "run notify-sent-record.sh with the same arguments alone" in err
+    assert "record: written" not in err
+
+
+def test_the_sent_line_comes_before_the_record_runs(monkeypatch, capsys):
+    # Review of PR 797: the record may take up to 300 s; a call cut off then must
+    # already show that the mail went, so it is not sent twice.
+    seen = []
+    class _Peek(_FakeRun):
+        def __call__(self, argv, **kw):
+            seen.append(capsys.readouterr().err)
+            return super().__call__(argv, **kw)
+    rc, _ = _main_with(monkeypatch, nd.RC_SENT, "--category", "info", "--subject", "s", "--message", "m",
+                       "--record-sent", fake=_Peek())
+    assert rc == nd.RC_SENT and len(seen) == 1
+    assert "[notify-dispatch] sent (rc 0); recording, up to 300s" in seen[0] and "do not send again" in seen[0]
+    assert "record: written" in capsys.readouterr().err
+
+
+def test_a_timed_out_record_is_unknown_not_written_or_failed(monkeypatch, capsys):
+    rc, _ = _main_with(monkeypatch, nd.RC_SENT, "--category", "info", "--subject", "s", "--message", "m",
+                       "--record-sent", fake=_FakeRun(exc=subprocess.TimeoutExpired("x", 300)))
+    err = capsys.readouterr().err
+    assert rc == nd.RC_SENT
+    assert "record: UNKNOWN (timed out after 300s" in err and "wm-read.sh notification_log" in err
+    assert "record: written" not in err and "NOT WRITTEN" not in err
+
+
+@pytest.mark.parametrize("rc", [nd.RC_USAGE, nd.RC_ROUTED, nd.RC_DUP, nd.RC_NO_TRANSPORT,
+                                nd.RC_TRANSPORT_FAIL, nd.RC_DATA_CLASS, nd.RC_RECIPIENT, nd.RC_APPROVAL])
+def test_no_record_when_the_send_did_not_happen(monkeypatch, capsys, rc):
+    got, fake = _main_with(monkeypatch, rc, "--category", "info", "--subject", "s", "--message", "m",
+                           "--record-sent")
+    assert got == rc and fake.calls == []
+    assert "record:" not in capsys.readouterr().err
+
+
+def test_dry_run_and_payload_stdin_record_nothing_and_say_why(monkeypatch, capsys):
+    rc, fake = _main_with(monkeypatch, nd.RC_SENT, "--category", "info", "--subject", "s", "--message", "m",
+                          "--record-sent", "--dry-run")
+    assert rc == nd.RC_SENT and fake.calls == []
+    assert "record: not run (--dry-run sends nothing)" in capsys.readouterr().err
+    rc, fake = _main_with(monkeypatch, nd.RC_SENT, "--payload-stdin", "--record-sent", stdin="{}")
+    assert rc == nd.RC_SENT and fake.calls == []
+    assert "record: not run (--payload-stdin carries no --message)" in capsys.readouterr().err
+
+
+def test_without_the_flag_rc0_records_nothing(monkeypatch, capsys):
+    rc, fake = _main_with(monkeypatch, nd.RC_SENT, "--category", "info", "--subject", "s", "--message", "m")
+    assert rc == nd.RC_SENT and fake.calls == []
+    assert "record:" not in capsys.readouterr().err
+
+
+def test_skill_step2_passes_record_sent_and_keeps_the_by_hand_fallback():
+    skill_path = SCRIPTS.parent.parent / ".claude" / "skills" / "notify-user" / "SKILL.md"
+    if not skill_path.exists():
+        pytest.skip("notify-user is a forged domain skill; a seed plant does not ship it")
+    step2 = skill_path.read_text(encoding="utf-8").split("## Step 2:", 1)[1].split("### Category", 1)[0]
+    calls = [c for c in step2.split("bash core/scripts/notify-user.sh")[1:]]
+    assert len(calls) == 3 and all("--record-sent" in c.split("\n#", 1)[0] for c in calls)
+    assert "record: NOT WRITTEN" in step2 and "bash core/scripts/notify-sent-record.sh --category" in step2

@@ -65,6 +65,7 @@ MET = {"disposition": "met", "evidence": "87/537 = 16.2 %. Source: msg-20260930-
 
 TARGET = "g-001-51"
 OTHER = "g-001-52"
+PARKED = "g-001-53"
 
 
 def _add_goal(port, gid, title, *, asp="asp-001", source="world"):
@@ -98,12 +99,12 @@ def carrier(running_daemon, aspirations_write_module, monkeypatch):
     return project_root, port
 
 
-def _stored(project_root) -> dict:
+def _stored(project_root, gid=GID) -> dict:
     live = project_root / "world" / "aspirations.jsonl"
     for line in live.read_text(encoding="utf-8").splitlines():
         if line.strip():
             for g in json.loads(line).get("goals", []):
-                if g.get("id") == GID:
+                if g.get("id") == gid:
                     return g
     raise AssertionError("goal not in the tmp world")
 
@@ -343,6 +344,97 @@ def test_an_append_onto_a_field_that_is_not_a_list_is_refused(carrier):
     code, body = _append(port, _entry(), gid="g-001-60")
     assert code == 400 and "not a list" in json.loads(body)["problems"][0], body
     assert _append(port, _entry())[0] == 200  # control: the carrier whose field is empty
+
+
+def _close_handing_on(carrier, origin, held=(), rest=f"OUTCOME 1: NOT MET - nobody read the live run; "
+                                                     f"deferred to {TARGET}"):
+    """Close GID with `rest` as its note; TARGET as it is then stored. The records are planted in
+    the tmp store, PARKED beside them: the add path would stamp their owner heads itself."""
+    project_root, port = carrier
+    _add_goal(port, TARGET, "Holds the rest")
+    _add_goal(port, PARKED, "Nobody picks this one up")
+    live = project_root / "world" / "aspirations.jsonl"
+    rows = [json.loads(line) for line in live.read_text(encoding="utf-8").splitlines() if line.strip()]
+    for g in (g for row in rows for g in row.get("goals", [])):
+        if g.get("id") in (GID, TARGET, PARKED):
+            g.pop("owner_ask_provenance", None)
+            g["origin_signal"] = origin if g["id"] == GID else "maintain:the rest"
+        if g.get("id") == GID:
+            g["verification"] = {"outcomes": ["the live run was read"]}
+            g["outcome_note"] = rest
+        if g.get("id") == TARGET and held:
+            g["deferred_outcomes"] = list(held)
+        if g.get("id") == PARKED:
+            g["status"] = "candidate"
+    live.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+    code, body = _update_goal(port, "status", "completed")
+    assert code == 200, body
+    assert _stored(project_root)["status"] == "completed"
+    return _stored(project_root, TARGET)
+
+
+def test_the_goal_that_holds_the_rest_of_the_owners_ask_is_marked(carrier):
+    target = _close_handing_on(carrier, "user_directive")
+    assert [e["from_goal"] for e in target["deferred_outcomes"]] == [GID]
+    mark = target["owner_ask_provenance"]
+    assert mark["kind"] == "inherited" and GID in mark["reason"]
+
+
+def test_the_rest_of_the_fleets_own_goal_is_handed_on_without_a_mark(carrier):
+    target = _close_handing_on(carrier, "maintain:a fix")  # the control: the same close, no owner
+    assert [e["from_goal"] for e in target["deferred_outcomes"]] == [GID]
+    assert "owner_ask_provenance" not in target
+
+
+def test_a_carrier_that_was_handed_the_entry_by_hand_is_marked_too(carrier):
+    held = _entry(from_goal=GID, outcome_index=1)
+    target = _close_handing_on(carrier, "user_directive", held=[held])
+    assert target["deferred_outcomes"] == [held], "the entry it holds is neither doubled nor changed"
+    assert target["owner_ask_provenance"]["kind"] == "inherited"
+
+
+SENTENCE = f"Part a is done. Part b is carried by {TARGET}."   # it holds no marker word
+
+
+@pytest.mark.parametrize("rest", [
+    SENTENCE, f"OUTCOME 1: MET - half of it, 1 of 2. Source: pytest -q; the rest deferred to {TARGET}",
+], ids=["a sentence", "a MET row"])
+def test_a_goal_that_answers_without_a_not_met_row_is_marked_too(carrier, rest):
+    target = _close_handing_on(carrier, "user_directive", rest=rest)
+    assert target["owner_ask_provenance"]["kind"] == "inherited"
+    assert "deferred_outcomes" not in target, "only a NOT MET row owes an entry"
+
+
+@pytest.mark.parametrize("origin", ["user_directive", "maintain:a fix"], ids=["the owner's", "the fleet's"])
+def test_the_next_close_may_park_the_fleets_rest_and_never_the_owners(carrier, origin):
+    """The walk the first form of the mark let through: an owner's goal hands its rest to an open goal
+    by a plain sentence, and that goal then closes naming a parked one."""
+    project_root, port = carrier
+    owners = origin == "user_directive"
+    _close_handing_on(carrier, origin, rest=SENTENCE)
+    assert _update_goal(port, "outcome_note", f"Did the smaller half. The rest is carried by {PARKED}.",
+                        gid=TARGET)[0] == 200
+    code, body = _update_goal(port, "status", "completed", gid=TARGET)
+    assert code == (400 if owners else 200), body
+    if owners:
+        err = json.loads(body)
+        assert err["error"] == "residual_work_blocked"
+        assert f"leaves what the owner asked for with {PARKED}, which is parked" in err["detail"]
+        assert f'The sentence: "The rest is carried by {PARKED}."' in err["detail"]
+        assert f"{PARKED} priority HIGH), and retry." in err["detail"]
+        assert _update_goal(port, "priority", "HIGH", gid=PARKED)[0] == 200, "the step the refusal names"
+        assert _update_goal(port, "status", "completed", gid=TARGET)[0] == 200
+    last = _stored(project_root, PARKED)
+    assert (last["status"], "owner_ask_provenance" in last) == (("pending", True) if owners else ("candidate", False))
+
+
+def test_the_entry_and_the_mark_pass_over_a_goal_that_cannot_hold_them(carrier):
+    target = _close_handing_on(carrier, "user_directive", rest=(
+        f"OUTCOME 1: NOT MET - nobody read the live run; deferred to {TARGET}, found with {PARKED}"))
+    assert [e["from_goal"] for e in target["deferred_outcomes"]] == [GID]
+    assert target["owner_ask_provenance"]["kind"] == "inherited"
+    parked = _stored(carrier[0], PARKED)
+    assert "deferred_outcomes" not in parked and "owner_ask_provenance" not in parked
 
 
 @pytest.mark.parametrize("order", [(0, 1), (1, 0)])

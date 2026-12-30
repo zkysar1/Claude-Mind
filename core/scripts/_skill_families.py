@@ -22,7 +22,7 @@ FAMILY_MAP = {
     },
     "aspirations-loop": {
         "summary": "Perpetual goal-execution loop. Contains the orchestrator and its phase + edge-case sub-families.",
-        "children": ["aspirations", "aspirations-phases", "aspirations-edge-cases", "worker-loop", "character-loop"],
+        "children": ["aspirations", "aspirations-phases", "aspirations-edge-cases", "worker-loop", "character-loop", "v2-run"],
     },
     "aspirations-phases": {
         "summary": "Runs every iteration: precheck → select → execute → verify → state-update → spark → learning-gate → consolidate (session-end).",

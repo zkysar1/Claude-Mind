@@ -1,12 +1,12 @@
 """ (folded into ): a goal a sweep files states the bar it closes against.
 
 The filer of g-115-14880 counted 118 of 119 sweep-filed goals with no verification key, so every close was
-graded against nothing. Two producers file them: insight-trigger-sweep.py (the Apply goals) and
-completed-not-committed-sweep.py (_file_investigate). Each now carries a non-empty verification.outcomes.
+graded against nothing. The producer still running is completed-not-committed-sweep.py (_file_investigate); its
+goals carry a non-empty verification.outcomes.
 
-Every test drives the payload builder or the filer with a hand-built input; the daemon write is upstream and is
-covered by the sweep suites. Anti-vacuity: test_the_predicate_rejects_a_payload_with_no_bar is the positive
-control, so a builder that drops the key cannot pass by the predicate being too loose.
+Every test drives the filer with a hand-built input; the daemon write is upstream and is covered by the sweep
+suites. Anti-vacuity: test_the_predicate_rejects_a_payload_with_no_bar is the positive control, so a builder
+that drops the key cannot pass by the predicate being too loose.
 
 Run: STORAGE_BACKEND=local py -3 -m pytest core/scripts/tests/test_sweep_filed_goals_state_their_bar.py
 """
@@ -30,7 +30,6 @@ def _load(name, filename):
     return mod
 
 
-its = _load("its_states_a_bar", "insight-trigger-sweep.py")
 cnc = _load("cnc_states_a_bar", "completed-not-committed-sweep.py")
 
 
@@ -41,40 +40,12 @@ def _states_a_bar(payload):
     return isinstance(outs, list) and bool(outs) and all(isinstance(o, str) and o.strip() for o in outs)
 
 
-def _trigger(action, **extra):
-    t = {"msg_id": "msg-test-1", "author": "echo", "channel": "findings", "timestamp": "2026-12-03T10:00:00",
-         "text": "A headline long enough to name an object\nand a body", "tags": ["x"], "action": action,
-         "target": "either", "severity": "enables", "affects_goal": "g-100-01"}
-    t.update(extra)
-    return t
-
-
 def test_the_predicate_rejects_a_payload_with_no_bar():
-    assert not _states_a_bar({"title": "Apply: x"})
+    assert not _states_a_bar({"title": "Investigate: x"})
     assert not _states_a_bar({"verification": {"outcomes": []}})
     assert not _states_a_bar({"verification": {"outcomes": ["   "]}})
     assert not _states_a_bar({"verification": {"checks": []}})
     assert _states_a_bar({"verification": {"outcomes": ["a bar"]}})
-
-
-ACTIONS = ["implement", "fix", "review-verdict", "correction", "triage-aged-triggers", "a-verb-nobody-listed"]
-ACTIONS += sorted(its.RELAY_ACTION_TYPES)
-
-
-@pytest.mark.parametrize("action", ACTIONS)
-def test_an_apply_payload_states_a_bar_for_every_action_type(action):
-    payload = its._build_goal_payload(_trigger(action))
-    assert _states_a_bar(payload)
-    assert "msg-test-1" in payload["verification"]["outcomes"][0], "the bar names the post it is about"
-
-
-def test_the_bar_survives_priority_inheritance_and_a_target_record():
-    target = {"id": "g-100-01", "priority": "HIGH", "category": "some-category"}
-    payload = its._build_goal_payload(_trigger("fix", _target_record=target))
-    assert _states_a_bar(payload)
-    assert payload["priority"] == "HIGH" and payload["category"] == "some-category"   # the rest is unchanged
-    assert payload["origin_signal"] == "insight_trigger:msg-test-1"
-    assert payload["title"].startswith("Apply: fix")
 
 
 class _CapturingRT:

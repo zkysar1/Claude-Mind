@@ -61,14 +61,14 @@ class _RT:
         return {"id": "g-115-9999"}
 
 
-def _run_main(monkeypatch, capsys, queue, repo, number, others=(), output="json"):
+def _run_main(monkeypatch, capsys, queue, repo, number, others=(), output="json", pr_title="the change"):
     """Drive main() over one completed goal whose commit sits on PR `number` of `repo`."""
     now = datetime.datetime.now()
     fmt = lambda hours: (now - datetime.timedelta(hours=hours)).isoformat(timespec="seconds")
     goal = {"id": FLAGGED, "_source": "world", "_aspiration_id": "asp-363", "status": "completed",
             "completed_at": fmt(48), "title": "a change that never reached main",
             "verification": {"outcomes": [f"commit {GOAL_SHA}"]}}
-    pr = {"state": "OPEN", "number": number, "url": _url(repo, number), "title": "the change",
+    pr = {"state": "OPEN", "number": number, "url": _url(repo, number), "title": pr_title,
           "created_at": fmt(40), "merge_commit_sha": None, "draft": False, "body": "", "head_sha": HEAD}
     rt = _RT()
     monkeypatch.delenv("PRODUCT_REPO_ROOT", raising=False)
@@ -137,6 +137,14 @@ def test_the_hold_ends_when_the_owner_goal_does(monkeypatch, capsys, status):
 def test_every_non_terminal_status_holds(monkeypatch, capsys, status):
     repo, number, owner = CASES[0]
     report, _ = _run_main(monkeypatch, capsys, [dict(owner, status=status)], repo, number)
+    assert [r["reason"] for r in report["investigate_suppressed"]] == [f"live_owner_goal:{OWNER}"]
+
+
+def test_a_title_leading_with_the_owner_id_holds_through_main(monkeypatch, capsys):
+    repo, number, _ = CASES[0]
+    owner = _owner(title="land it", description="the pull request is named only in its progress note")
+    report, rt = _run_main(monkeypatch, capsys, [owner], repo, number, pr_title=f"{OWNER}: the change")
+    assert rt.bodies == []
     assert [r["reason"] for r in report["investigate_suppressed"]] == [f"live_owner_goal:{OWNER}"]
 
 
@@ -217,3 +225,25 @@ def test_every_open_pull_request_owned_is_not_filed(monkeypatch, capsys):
     assert row["owner_goals"] == [OWNER, "g-391-155"]
     assert row["reason"] == f"live_owner_goal:{OWNER},g-391-155"
     assert report["investigate_created"] == []
+
+
+@pytest.mark.parametrize("title,gid", [
+    (f"{OWNER}: land the collect change", OWNER),
+    (f"[{OWNER}] land the collect change", OWNER),
+    ("g-370-12419-a: build the departure", "g-370-12419-a"),
+], ids=["colon", "bracket", "lettered-unit"])
+def test_a_goal_whose_id_leads_the_pr_title_owns_it(title, gid):
+    pr = {"url": _url("acme-collect-service", 113), "number": 113, "title": title}
+    assert cnc._live_owner_goal(pr, [_owner(gid=gid)], set()) == gid
+
+
+@pytest.mark.parametrize("title,owner", [
+    ("g-370-12419-a: build the departure", _owner(gid="g-370-12419")),
+    (f"land the change ({OWNER})", _owner()),
+    (f"{OWNER}: land the change", _owner(status="completed")),
+    (f"{OWNER}: land the change", _owner(recurring=True)),
+    ("land the change", _owner(gid=None)),
+], ids=["parent-of-lettered", "id-not-leading", "owner-done", "owner-recurring", "no-id-anywhere"])
+def test_a_pr_title_names_no_other_owner(title, owner):
+    pr = {"url": _url("acme-collect-service", 113), "number": 113, "title": title}
+    assert cnc._live_owner_goal(pr, [owner], set()) is None

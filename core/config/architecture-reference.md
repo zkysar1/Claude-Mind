@@ -164,13 +164,14 @@ In addition to standard working memory consolidation (see `/aspirations` Session
 ## Config Override Conventions
 
 - Config files define parameter bounds in `modifiable:` sections (immutable)
-- Active overrides live in `meta/config-overrides.yaml`
-- Skills resolve: `meta/config-overrides.yaml[param] ?? core/config/[file][param]`
+- Write an override with `config-set.sh <config-file> <setting> <value> --reason ... --triggered-by ...` and with nothing else: it checks the bounds, writes, reads the value back and logs. List the settings with `config-get.sh --modifiable <config-file>`
+- Active overrides live in `meta/config-overrides.yaml`, under `overrides:`, one flat key each: `<file-stem>.<path in the file>`, such as `tree.config.K_max`. A nested map is not an override; no reader looks at it
+- Resolution: `overrides["<file-stem>.<path in the file>"] ?? core/config/<file>[<path>]`, for readers that go through `_config_overlay.merged_config` or `config-get.sh`. A reader that opens `core/config/<file>` directly never sees an override, so `config-set.sh` refuses a setting that has such a reader (its `TAKES_EFFECT` list)
 - All overrides must fall within `[min, max]` from modifiable section
 - Every change logged to `meta/config-changes.yaml` (append-only audit)
-- Override format: `{param}: {value: N, previous: N, changed_date: "YYYY-MM-DD"}`
-- Change log format: `{param, config_file, old_value, new_value, reason, date, session, triggered_by}`
-- Overrides can be reverted by removing the entry from config-overrides.yaml
+- Override format: `<file-stem>.<path>: {value: N, previous: N, changed_date: "YYYY-MM-DD"}`
+- Change log format: `{param, config_file, old_value, new_value, reason, date, session, triggered_by}`, where `param` is the flat key
+- To revert an override, run `config-set.sh` again with its `previous` value
 
 ## Skill Forging Conventions
 
@@ -252,7 +253,7 @@ world/               # Collective domain state (shared across agents, external p
   changelog.jsonl    # Auto-appended audit trail of all writes
   conventions/       # Domain-specific conventions
   config/categories.yaml # Category registry: label to id to tree node
-  forged-skills.yaml # Forged skills registry (shared across agents)
+  forged-skills.yaml # Every skill the core does not ship, whoever wrote it (shared across agents)
   skill-relations.yaml # Skill relationship graph (shared across agents)
   scripts/           # Domain-specific scripts (shared across agents)
 agents/              # Parent directory holding all agent dirs (configurable, see Agent-dir Resolution)

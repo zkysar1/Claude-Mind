@@ -6,6 +6,8 @@ binding, and JSON emit shape.
 """
 import importlib.util
 import json
+import os
+import subprocess
 import sys
 from pathlib import Path
 
@@ -13,6 +15,8 @@ import pytest
 
 SCRIPTS = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(SCRIPTS))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from _bash_helpers import BASH  # noqa: E402
 
 spec = importlib.util.spec_from_file_location(
     "orchestrator_entry_battery", SCRIPTS / "orchestrator-entry-battery.py"
@@ -72,7 +76,7 @@ def _empty_wm(tmp_path):
 
 def test_clean_run_no_actionable(fake_state_dir, tmp_path, capsys):
     rep = _run(capsys, agent="testagent", wm_path=_empty_wm(tmp_path))
-    assert rep["checks"] == len(oeb.ENTRY_CHECKS) == 8
+    assert rep["checks"] == len(oeb.ENTRY_CHECKS) == 9
     assert rep["actionable"] == []
     assert "error" not in rep
 
@@ -105,6 +109,38 @@ def test_file_presence_detection(fake_state_dir, tmp_path, capsys):
     assert rep["actionable"][1]["payload"]["path"].endswith("compact-checkpoint.yaml")
 
 
+def test_a_notice_that_prime_never_showed_is_shown_here(fake_state_dir, tmp_path, capsys):
+    """/prime step 5.4 is the only step that shows session/recovery-notice, and most starts never reach it
+    (g-391-421). The row carries the text itself and prime's own command, which shows the notice once and deletes it."""
+    notice = fake_state_dir / "recovery-notice"
+    notice.write_text("this start: today's report is due\n", encoding="utf-8")
+    rep = _run(capsys, agent="testagent", wm_path=_empty_wm(tmp_path))
+    assert [e["name"] for e in rep["actionable"]] == ["recovery_notice"]
+    row = rep["actionable"][0]
+    assert row["payload"] == {"notice": "this start: today's report is due"}
+    # the composed caller lifts the dispatch and not the payload, so the command has to be in it
+    command = row["dispatch"].split("`")[1]
+    assert any(command in d for f in rep["findings"] for d in f["detail"])
+    assert notice.exists(), "the battery only reads"
+    shown = subprocess.run([BASH, "-c", command], cwd=tmp_path, capture_output=True, text=True,
+                           env={**os.environ, "MIND_AGENT": "testagent"})
+    assert shown.stdout == "this start: today's report is due\n" and shown.returncode == 0, shown
+    assert _run(capsys, agent="testagent", wm_path=_empty_wm(tmp_path))["actionable"] == []
+
+
+def test_an_empty_notice_is_silent(fake_state_dir, tmp_path, capsys):
+    (fake_state_dir / "recovery-notice").write_text(" \n", encoding="utf-8")
+    assert _run(capsys, agent="testagent", wm_path=_empty_wm(tmp_path))["actionable"] == []
+
+
+def test_the_notice_comes_after_the_boot_rows_and_before_the_goal_work(fake_state_dir, tmp_path, capsys, init_markers):
+    init_markers["meta"].unlink()
+    for name in ("recovery-notice", "pending-agents.yaml"):
+        (fake_state_dir / name).write_text("agents: []\n", encoding="utf-8")
+    rep = _run(capsys, agent="testagent", wm_path=_empty_wm(tmp_path))
+    assert [e["name"] for e in rep["actionable"]] == ["world_not_initialized", "recovery_notice", "pending_agents"]
+
+
 def test_null_string_slot_not_actionable(fake_state_dir, tmp_path, capsys):
     wm = tmp_path / "wm.yaml"
     wm.write_text('slots:\n  pending_phase_6_spark: "null"\n', encoding="utf-8")
@@ -121,7 +157,7 @@ def test_no_agent_binding_fails_open(tmp_path, capsys, monkeypatch):
 
 def test_human_output_footer(fake_state_dir, tmp_path, capsys):
     out = _run(capsys, agent="testagent", wm_path=_empty_wm(tmp_path), as_json=False)
-    assert "all 8 entry checks clean" in out
+    assert "all 9 entry checks clean" in out
     assert "always-run entry calls" in out
     assert "idle-tick.sh (-0.5e)" in out
 

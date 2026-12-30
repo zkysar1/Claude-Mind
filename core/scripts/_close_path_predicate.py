@@ -66,7 +66,7 @@ ADVISORY = (
     "is a release, not a close. The recipe is one paragraph of the worker-loop skill, not of the close gates "
     "or aspirations-verify; print it from the repo root with: "
     "grep -n -A26 'DID NOT FINISH' .claude/skills/worker-loop/SKILL.md "
-    "(worker-release.sh --kind not-due: the release and its precondition_unmet defer in one call). "
+    "(worker-release.sh --kind not-due: the release, and what ends the wait, in one call). "
     "Close completed only when every outcome is MET, or its NOT MET row says 'deferred to <goal-id>' "
     "naming a live goal that carries it."
 )

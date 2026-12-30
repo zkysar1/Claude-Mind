@@ -3,7 +3,7 @@
 
 PreToolUse[Skill] hook, FIRST in the Skill list of core/config/hook-registry.json. It refuses a
 Skill call made INSIDE a sub-agent when the skill is one of a main session's perpetual loops
-(worker-loop, aspirations, boot, character-loop). Every other call is allowed, with no output.
+(worker-loop, aspirations, boot, character-loop, v2-run). Every other call is allowed, with no output.
 
 WHY. A sub-agent's brief is written by its parent and often names the parent's loop. The Zak-Code
 vessel's skill-coverage nudge reads that brief as the sub-agent's own request and, at the
@@ -56,7 +56,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from _runtime_bash import BASH  # noqa: E402  (guard-580: never a bare "bash" argv[0])
 from hook_helpers import emit_deny, stdin_json_or_approve  # noqa: E402
 
-LOOP_SKILLS = frozenset({"worker-loop", "aspirations", "boot", "character-loop"})
+LOOP_SKILLS = frozenset({"worker-loop", "aspirations", "boot", "character-loop", "v2-run"})
 REDUCER_LOOP_SKILLS = frozenset({"aspirations", "boot"})
 SMALL_LOOP_SKILLS = frozenset({"character-loop"})
 SKILL_TOOLS = ("Skill", "use_skill")

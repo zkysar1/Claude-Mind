@@ -107,21 +107,23 @@ HOLDING-LANE RELIEF (g-353-13625, 2026-11-30). The lane moved a candidate in fro
 the pressure cap then held its promote (0 per firing for a non-HIGH goal while intake is pressured),
 so the work the lane exists to release waited on the queue's depth like any other. A non-HIGH promote
 of a candidate the lane flags passes the pressure cap when it names the necessity its hold proves:
-blocker, citing an open goal that waits on it (waiters(), a stricter read than check_necessity's,
-which takes a cite on trust), for a waited_on_by hold; closing, citing the aspiration that holds it,
-for a closing_tail hold. A closing tail passes only while its aspiration's own queue lets it: the
-focus-lane test (relief_verdicts of the holder, whole; intake_pressure.focus_verdicts) relieves it
-while the holder holds fewer than lane_floor executable goals or is under enter_depth_days deep and
-holds it while the holder is full AND deep, so a nearly done aspiration that already queues more than
-it completes is held like any other lane. That half rides focus_lane_relief and goes off with it; the
-waits-on half reads no lane. Any other necessity is held as before. Only the pressure cap is lifted:
-the firing's own cap and the necessity test still bind, a HIGH promote asks for nothing, a focus-lane
-or repeat-detection relief is named first, and a hold or a lane reading that cannot be made leaves
-the pressure cap in force (one stderr line). The bite marks each such row (hold_relief: the
-necessity classes that pass, a closing tail's only where its holder's queue lets it) and counts them
-in promote_budget.pressure.hold_relief_rows; a verdict names the relief in
-promote_budget.holding_lane_relief and ends its progress_note block with "Holding-lane relief
-(...)." on the goal and on the §5 row.
+blocker, citing a HIGH or in-progress goal that waits on it (needed_by); closing, citing the
+aspiration that holds it, for a closing_tail hold. An open goal that is neither HIGH nor being
+worked on can wait, and so can what it waits on: read again blind on 2026-12-26, both blocker
+promotes that were needed now held a HIGH goal, and the five that could wait held a MEDIUM or a
+finished one. A closing tail passes only while its aspiration's own queue lets it: the focus-lane test
+(relief_verdicts of the holder, whole; intake_pressure.focus_verdicts) relieves it while the holder
+holds fewer than lane_floor executable goals or is under target_depth_days deep and holds it while the
+holder is full AND deep, so a nearly done aspiration that already queues more than it completes is held
+like any other lane. That half rides focus_lane_relief and goes off with it; the waits-on half reads
+no lane. Any other necessity is held as before. Only the pressure cap is lifted: the firing's own cap
+and the necessity test still bind, a HIGH promote asks for nothing, a focus-lane or repeat-detection
+relief is named first, and a hold or a lane reading that cannot be made leaves the pressure cap in
+force (one stderr line). The bite marks each such row (hold_relief: the necessity classes that pass,
+a closing tail's only where its holder's queue lets it) and counts them in
+promote_budget.pressure.hold_relief_rows; a verdict
+names the relief in promote_budget.holding_lane_relief and ends its progress_note block with
+"Holding-lane relief (...)." on the goal and on the §5 row.
 
 WHERE THE AUDIT BLOCK GOES. A verdict that leaves the goal OPEN (promote, and the
 drain) writes its block to progress_note, appended in the same status write; every
@@ -133,8 +135,15 @@ The groomer's text stays in the §5 row too, as evidence.progress_note.
 A PROMOTE NAMES WHY THE GOAL IS NEEDED (owner 2026-11-13: "make it harder to move things
 from candidates into goals ... only make actual goals that we think we actually need"). A
 non-HIGH promote carries --necessity, one class from NECESSITY_CLASSES, and --cites, the ids
-that show it. The list has no class for nice-to-have work on purpose: that stays a candidate
-(keep), folds into a live goal (merge), or closes (close-moot). The class and the ids ride the
+that show it. The question every class answers is: IF NOBODY DOES THIS IN THE NEXT TWO WEEKS,
+IS SOMEBODY OUTSIDE THE FLEET HURT, OR CAN A NAMED PIECE OF WORK THAT MATTERS NOT FINISH? "Is it
+true and ready to do" is not the question: 111 goals that passed on that reading in the 72 h to
+2026-12-26 were read again blind, and 23 were needed now; of the 43 that touched only the fleet
+itself, none was, and of the 34 that passed as new detection 4 were, so that class is gone. A
+blocker is no claim either: the goal it cites records the wait. Taken on trust, 1 of the 8 whose two
+goals were both still open on 2026-12-27 was recorded, so no selector knew of the other seven. The
+list has no class for nice-to-have work on purpose: that stays a candidate (keep), folds into a
+live goal (merge), or closes (close-moot). The class and the ids ride the
 promote's progress_note block as one NECESSITY line, so the §5 row's evidence.progress_note
 carries them too and a reader counts promotes by class without a schema change. HIGH is exempt,
 as it is from the cap (owner 2026-10-28: HIGH is never parked).
@@ -161,7 +170,7 @@ the write path ledgers only a transition OUT of candidate, so every earlier move
 recorded in nothing but its writer's own notes (rb-100525). `demote` parks ONE pending goal and
 appends its own §5 row (verdict demote, from pending), the way keep appends its row. It refuses
 every goal the routing gate would never have parked: a HIGH, recurring or resolve goal, a goal
-on a detection or owner lane (exempt_origins, I3), a goal that waits on the owner, a goal
+on an exempt lane (exempt_origins, I3), a goal that waits on the owner, a goal
 someone has claimed, and a goal another open goal waits on (it would wait on a goal no selector
 can see, I7). It refuses outright while the tier is switched off, because then nothing grooms a
 candidate and the goal would be hidden for good (I1).
@@ -221,10 +230,12 @@ if str(SCRIPT_DIR) not in sys.path:
 import _rt  # noqa: E402  canonical Python -> daemon client
 from _deferred_until import has_future_deferred_until  # noqa: E402  (the selector's own predicate)
 from _dt import parse_naive_iso  # noqa: E402
+from _goal_source import owner_asked  # noqa: E402
 from _gate_log import log as _gate_log  # noqa: E402
 from _paths import AGENT_NAME, META_DIR, WORLD_DIR  # noqa: E402
 from _sweep_write_guard import PROV_AUTHORITATIVE, PROV_LOCAL_MIRROR, stale_candidate_reason  # noqa: E402
 from gates import candidate_transition as ct  # noqa: E402
+from gates import deferred_outcomes  # noqa: E402
 from gates import intake_route  # noqa: E402
 import intake_pressure  # noqa: E402
 import _focus_scope  # noqa: E402  (a scoped focus lane relieves only its covered goals)
@@ -254,12 +265,14 @@ OPEN_AFTER = ("pending", "candidate")
 #: the necessity test on a non-HIGH promote (see the module docstring)
 NECESSITY_CLASSES = {
     "owner": "the owner asked for it, or it delivers an outcome the owner named",
-    "blocker": "a live open goal cannot finish without it (cite that goal)",
-    "defect": "a measured defect that reaches users, money, security, safety or data",
+    "blocker": "a live goal that is HIGH or in progress cannot finish without it, and its "
+               "blocked_by says so (cite that goal)",
+    "defect": "a measured defect that hurts somebody outside the fleet, or costs money, security, "
+              "safety or data, within two weeks if nobody fixes it. A check we do not have yet is no "
+              "defect, and a flaw in the fleet's own tools is one only when it does that harm",
     "closing": "remaining work of an aspiration being closed (cite the aspiration)",
-    "detection": "restores or adds detection of a failure we cannot see today",
-    "supply": "worker Bodies parked for want of work in the last 6 h and a worker may take "
-              "this goal (cite the park post)",
+    "supply": "the queue is short of ready work right now (cite the goal's aspiration). While it is "
+              "full, only a parked worker's own pull takes one",
 }
 #: SUPPLY (owner 2026-12-09: promote earlier when workers run out). Measured that day: the fleet
 #: completed about 100 goals a day while automatic grooming promoted about 10, because good work
@@ -300,7 +313,7 @@ LIFT_RELIEF = "owned_redetection"
 #: the `kind` of the relief hold_relief returns for a candidate that holds other work, and, for each
 #: kind of hold hold_reasons writes, the one necessity class whose promote that hold proves
 HOLD_RELIEF = "holding_lane"
-HOLD_NECESSITY = {"waited_on_by": "blocker", "closing_tail": "closing"}
+HOLD_NECESSITY = {"needed_by": "blocker", "closing_tail": "closing"}
 #: §4 starvation fail-safe rows, §9 kill-switch drain rows and the priority-raise
 #: rows (a HIGH priority write on a candidate, ) are not grooming
 #: promotes, so none spends a groomer's cap. Separate stamps, not one: metric (e)
@@ -485,18 +498,18 @@ def affinity_tier(goal, agent, mults, roster):
 
 def pressure_state(now):
     """The intake-pressure state this firing obeys (intake_pressure.py; spec §3a):
-    None while pressure is off, else {"state", "cap", "depth_days", "reason", "cfg",
-    "completions_per_day"}. While
-    `pressured`, a non-HIGH promote is capped at `cap`
-    (promote_cap_under_pressure); a HIGH one is never capped, and neither is a
-    candidate of a relieved focus lane (`cfg` carries the relief knobs)."""
+    None while pressure is off, else {"state", "depth_days", "reason", "cfg",
+    "completions_per_day", "executable", "computed_at"}. While `pressured` the queue holds its target
+    of ready work, so no non-HIGH candidate is promoted; a HIGH one always may be, and so
+    may a candidate of a relieved focus lane (`cfg` carries the relief knobs)."""
     pcfg = intake_pressure.load_config(SCRIPT_DIR.parent.parent)
     if not pcfg["enabled"]:
         return None
     st = intake_pressure.current_state(WORLD_DIR, pcfg, now)
-    return {"state": st["state"], "cap": pcfg["promote_cap_under_pressure"],
-            "depth_days": st.get("depth_days"), "reason": st.get("reason"), "cfg": pcfg,
-            "completions_per_day": st.get("completions_per_day")}
+    return {"state": st["state"], "depth_days": st.get("depth_days"),
+            "reason": st.get("reason"), "cfg": pcfg,
+            "completions_per_day": st.get("completions_per_day"),
+            "executable": st.get("executable"), "computed_at": st.get("computed_at")}
 
 
 def _pressured(pressure):
@@ -617,23 +630,22 @@ def candidate_relief(asps, holder, goal, pressure, now):
 
 def hold_relief(asps, holder, goal, pressure, necessity, cites, cfg, now):
     """The relief that lifts the pressure cap off a promote of a candidate that holds other work
-    (hold_reasons), else None. It asks what the hold proves: an open goal that waits on the candidate
-    passes a promote of necessity blocker that cites that waiter (waiters(): a stricter read than
-    check_necessity's, which takes a cite on trust), and the tail of a nearly done aspiration passes
-    necessity closing citing the aspiration that holds it, while that aspiration's own queue lets it
-    past: the tail proves the aspiration is nearly done, not that it queues little, so the holder is
-    judged as a focus lane is (lane_relief of its whole-lane verdict). Any other necessity meets the
-    pressure cap as before, a HIGH candidate is never capped so it never asks, and a hold or a lane
-    reading that cannot be made leaves the cap in force (one stderr line): relief is the extension,
-    the cap is the base."""
+    (hold_reasons), else None. It asks what the hold proves: a HIGH or in-progress goal that waits on
+    the candidate passes a promote of necessity blocker that cites that waiter (needed_by), and the
+    tail of a nearly done aspiration passes necessity closing citing the aspiration that holds it,
+    while that aspiration's own queue lets it past: the tail proves the aspiration is nearly done,
+    not that it queues little, so the holder is judged as a focus lane is (lane_relief of its
+    whole-lane verdict). Any other necessity meets the pressure cap as before, a HIGH candidate is
+    never capped so it never asks, and a hold or a lane reading that cannot be made leaves the cap in
+    force (one stderr line): relief is the extension, the cap is the base."""
     if (not _pressured(pressure) or str(goal.get("priority") or "").upper() == "HIGH"
             or necessity not in HOLD_NECESSITY.values()):
         return None
     try:
         why = hold_reasons(asps, closing_tail_knobs(cfg))[0].get(str(goal.get("id"))) or {}
         ids = _cite_ids(cites)
-        if necessity == HOLD_NECESSITY["waited_on_by"]:
-            named = [c for c in ids if c in why.get("waited_on_by", ())]
+        if necessity == HOLD_NECESSITY["needed_by"]:
+            named = [c for c in ids if c in why.get("needed_by", ())]
             if named:
                 return {"kind": HOLD_RELIEF, "why": f"waited on by {', '.join(named)}"}
         if necessity == HOLD_NECESSITY["closing_tail"] and "closing_tail" in why and holder in ids:
@@ -650,30 +662,46 @@ def hold_relief(asps, holder, goal, pressure, necessity, cites, cfg, now):
     return None
 
 
-def flow_cap(cfg, pressure, rows, agent, since):
-    """(cap, flow) for this agent's firing. promote_cap_per_firing is the floor, raised to the
-    fleet's completions over the window less what other agents promoted in it (owner
-    2026-12-09: the limit follows the goal flow, so it grows with the fleet). The rate is the
-    intake-pressure reading's completions_per_day; no usable rate leaves the floor and flow
-    None, so an unknown rate fails toward fewer promotes (guard-3024). Each agent counts under
-    its own lock, so two agents promoting at once can each overrun the shared budget by the
-    promote in flight."""
-    floor = cfg["promote_cap_per_firing"]
-    rate = (pressure or {}).get("completions_per_day")
+def queue_short(pressure, rows):
+    """How many ready goals the queue is short of its target now: target_depth_days of work at the
+    fleet's completion rate, less the ready goals the intake-pressure reading counted, less every
+    promote since that reading (`rows`, the ledger). None when there is no usable reading, which
+    is not a short queue (guard-3024)."""
+    reading = pressure or {}
+    rate, ready = reading.get("completions_per_day"), reading.get("executable")
+    taken = parse_naive_iso(reading.get("computed_at"))
     if (isinstance(rate, bool) or not isinstance(rate, (int, float))
-            or not math.isfinite(rate) or rate <= 0):
+            or not math.isfinite(rate) or rate <= 0
+            or isinstance(ready, bool) or not isinstance(ready, int) or taken is None):
+        return None
+    since = sum(1 for r in rows if r.get("verdict") == "promote"
+                and (parse_naive_iso(r.get("ts")) or taken) >= taken)
+    return max(0, math.ceil(rate * reading["cfg"]["target_depth_days"]) - ready - since)
+
+
+def flow_cap(cfg, pressure, rows, used):
+    """(cap, flow) for a firing that has promoted `used`. promote_cap_per_firing is the floor;
+    while the queue is short of its target (queue_short) the firing may fill the gap as well. So
+    the limit still follows the goal flow and grows with the fleet (owner 2026-12-09), and goals
+    filed straight into the queue use the room up. Until 2026-12-26 it was the completions
+    alone: every goal finished licensed a promote while the filings had already replaced it,
+    which is growth by design. No usable reading leaves the floor and flow None, so an unknown
+    queue fails toward fewer promotes (guard-3024). Each agent counts under its own lock, so two
+    agents promoting at once can each overrun the gap by the promote in flight."""
+    floor = cfg["promote_cap_per_firing"]
+    short = queue_short(pressure, rows)
+    if short is None:
         return floor, None
-    budget = math.ceil(rate * cfg["promote_window_hours"] / 24)
-    others = promotes_in_window(rows, None, since) - promotes_in_window(rows, agent, since)
-    return max(floor, budget - others), {"completions_per_day": rate, "flow_budget": budget,
-                                         "others_used": others}
+    return max(floor, used + short), {"completions_per_day": pressure["completions_per_day"],
+                                      "executable": pressure["executable"],
+                                      "short_of_target": short}
 
 
 def promote_budget(cfg, agent, now, pressure=None, relief=None, hold_rows=0):
     rows, malformed = read_promote_ledger()
     since = now - datetime.timedelta(hours=cfg["promote_window_hours"])
     used = promotes_in_window(rows, agent, since)
-    cap, flow = flow_cap(cfg, pressure, rows, agent, since)
+    cap, flow = flow_cap(cfg, pressure, rows, used)
     # A HIGH candidate promotes whatever `remaining` reads (owner 2026-10-28: HIGH is
     # never hidden for budget); its promotes still count in `used`.
     out = {"cap": cap, "used": used, "remaining": max(0, cap - used),
@@ -682,13 +710,11 @@ def promote_budget(cfg, agent, now, pressure=None, relief=None, hold_rows=0):
     if flow:
         out["flow"] = flow
     if _pressured(pressure):
-        # every non-HIGH candidate gets the lower cap
-        low = min(cap, pressure["cap"])
-        out["pressure"] = {"depth_days": pressure["depth_days"], "non_high_cap": low,
-                           "non_high_remaining": max(0, low - used),
-                           "reason": pressure["reason"]}
+        # the queue holds its target: no non-HIGH candidate is promoted without a relief
+        out["pressure"] = {"depth_days": pressure["depth_days"], "non_high_cap": 0,
+                           "non_high_remaining": 0, "reason": pressure["reason"]}
         if relief:
-            # a relieved lane's candidates meet `remaining`, the firing's own cap, not `low`
+            # a relieved lane's candidates meet `remaining`, the firing's own cap, instead
             out["pressure"]["focus_lane_relief"] = relief
         if hold_rows:
             # a row carrying hold_relief meets `remaining`, the firing's own cap, too: its promote
@@ -703,17 +729,25 @@ def _age(goal):
     return goal.get("created_at") or goal.get("created")
 
 
-def waiters(asps):
+def needed_now(goal):
+    """An open goal that makes what it waits on needed now: it is HIGH, or somebody is working on it."""
+    return goal.get("status") in WAITING_STATUSES and (
+        goal.get("status") == "in-progress" or str(goal.get("priority") or "").upper() == "HIGH")
+
+
+def waiters(asps, only=None):
     """{goal id: the sorted ids of the open goals (WAITING_STATUSES) that wait on it}: the one reading
-    of "waits on" for the demote refusal (I7) and the bite's holding lane. A wait can live in four
-    fields (tree node dependency-edge-fields-reader-coverage) and this reads three: blocked_by, a
-    string depends_on entry, and the goal_id of a goal_completed_after precondition (the selector's
-    second sequencing edge, g-115-11884). A depends_on dict passes output and is no wait
-    (guard-4554); an id in defer_reason prose is not parsed."""
+    of "waits on" for the demote refusal (I7) and the bite's holding lane; `only` narrows whose waits
+    count (needed_now). A wait can live in four fields (tree node dependency-edge-fields-reader-coverage)
+    and this reads three: blocked_by, a string depends_on entry, and the goal_id of a
+    goal_completed_after precondition (the selector's second sequencing edge, g-115-11884). A
+    depends_on dict passes output and is no wait (guard-4554); an id in defer_reason prose is not parsed."""
     out = {}
     for asp in asps:
         for g in asp.get("goals") or []:
             if not isinstance(g, dict) or g.get("status") not in WAITING_STATUSES:
+                continue
+            if only is not None and not only(g):
                 continue
             gid = str(g.get("id"))
             named = []
@@ -766,10 +800,11 @@ def closing_tail_knobs(cfg):
 
 def hold_reasons(asps, closing=None):
     """({candidate id: why it holds other work}, [the nearly done aspirations holding a candidate]).
-    `waited_on_by` lists the open goals that wait on the candidate (waiters()); `closing_tail` marks
-    a non-recurring candidate of a live aspiration whose closing["ratio"] reaches closing["threshold"]
-    with at most closing["max_open"] open non-recurring goals. `closing` None or off: no closing_tail."""
-    waits = waiters(asps)
+    `waited_on_by` lists the open goals that wait on the candidate (waiters()) and `needed_by` those
+    of them that are needed_now; `closing_tail` marks a non-recurring candidate of a live aspiration
+    whose closing["ratio"] reaches closing["threshold"] with at most closing["max_open"] open
+    non-recurring goals. `closing` None or off: no closing_tail."""
+    waits, needed = waiters(asps), waiters(asps, needed_now)
     on = bool(closing and closing.get("enabled"))
     out, tails = {}, []
     for asp in asps:
@@ -787,6 +822,8 @@ def hold_reasons(asps, closing=None):
                 continue
             gid = str(g.get("id"))
             why = {"waited_on_by": waits[gid]} if waits.get(gid) else {}
+            if needed.get(gid):
+                why["needed_by"] = needed[gid]
             if tail and not g.get("recurring"):
                 why["closing_tail"] = tail
                 held += 1
@@ -910,6 +947,9 @@ def build_bite(asps, agent, roster, mults, cfg, now, relief=None, focus=(), scop
         }
         if goal.get("deferred_until"):
             row["deferred_until"] = goal["deferred_until"]
+        owed = owed_outcomes(goal)
+        if owed:
+            row["owes"] = [f"{e.get('from_goal')}: {str(e.get('text') or '')[:160]}" for e in owed]
         if rank == 2:
             row["shelved"] = True  # tier 3: offered only when nothing unread or kept is left
         lane = (relief or {}).get(asp.get("id"))
@@ -1610,6 +1650,29 @@ def append_survivor_pointer(survivor, source, goal, evidence, ts):
     return append_progress_block(source, survivor, f"groom-merge-{goal.get('id')}", text)
 
 
+def owed_outcomes(goal):
+    """The outcomes other goals pushed into this one that it has not answered (goal-schemas.md,
+    Deferred Outcomes)."""
+    entries = goal.get(deferred_outcomes.FIELD)
+    return [e for e in (entries if isinstance(entries, list) else [])
+            if isinstance(e, dict) and not e.get("disposition")]
+
+
+def hand_on_owed(survivor, source, goal):
+    """A merged candidate's owed outcomes go to its survivor, which then answers them at its own
+    close. Returns the warnings: a survivor that holds one already refuses it, and that is said."""
+    warnings = []
+    for entry in owed_outcomes(goal):
+        fresh = {k: v for k, v in entry.items() if k not in deferred_outcomes.ANSWER_KEYS}
+        try:
+            _rt.aspirations_update_goal(survivor, deferred_outcomes.FIELD,
+                                        {deferred_outcomes.APPEND_KEY: fresh}, source=source)
+        except _rt.RtError as e:
+            warnings.append(f"owed outcome of {entry.get('from_goal')} not handed to {survivor}: "
+                            f"{e.body or e}")
+    return warnings
+
+
 def promote_lock_path(agent):
     return Path(WORLD_DIR) / f"candidate-grooming-promote-{_agent_part(agent)}.lock"
 
@@ -1619,17 +1682,33 @@ def _cite_ids(cites):
     return [c.strip() for c in (cites or "").split(",") if c.strip()]
 
 
-def check_necessity(goal, necessity, cites, asps, now=None, resolve=None):
+def _blocker_refusal(goal_id, ids, asps):
+    """Why a blocker promote is refused. A cited goal that is needed now and records no wait is named
+    with the blocked_by it has, because a write of that field replaces the list."""
+    for cite in ids:
+        for _a, g in live_copies(asps, cite):
+            if needed_now(g):
+                return (f"--necessity blocker: {cite} does not record that it waits for {goal_id} "
+                        f"(its blocked_by is {json.dumps(g.get('blocked_by') or [])}). If it cannot "
+                        f"finish without {goal_id}, write that list with {goal_id} added (a write "
+                        f"replaces it) and promote again; then no selector offers {cite} until "
+                        f"{goal_id} is done")
+    return ("--necessity blocker cites at least one live goal in this store that is HIGH or in "
+            "progress and waits for this one. What a goal that can wait is waiting for can wait too")
+
+
+def check_necessity(goal, necessity, cites, asps, now=None, resolve=None, short=False):
     """The NECESSITY line a promote carries, or None for a HIGH goal that names no class.
     Raises INVALID when a non-HIGH promote names no class, a class outside the list, no
-    cite or a malformed one, or cites the goal itself; a blocker must cite a live open
-    goal, and a closing promote a live aspiration. A supply promote cites a park post no
-    older than SUPPLY_PARK_MAX_AGE_HOURS, its goal is not reducer-only, and a goal routed
-    to an agent needs a park post by that agent. With resolve (live_cite_resolver at the
-    promote door, g-353-13765) every class also needs each cited id to name a stored record:
-    an id that resolves nowhere raises INVALID naming it, and an id a store could not be read
-    to answer raises ERROR. Without resolve the check is shape-only, which precheck-eval's
-    supply test and the direct callers rely on."""
+    cite or a malformed one, or cites the goal itself; a blocker must cite a live goal that is
+    needed_now and records that it waits for this one (waiters), and a closing promote a live
+    aspiration. A supply promote's goal is not reducer-only, it cites a park post no older than
+    SUPPLY_PARK_MAX_AGE_HOURS, and a goal routed to an agent needs a park post by that agent; while
+    the queue is `short` of ready work (queue_short) it needs no park post, so a groomer fills the
+    gap before a worker parks. With resolve (live_cite_resolver at the promote door, g-353-13765)
+    every class also needs each cited id to name a stored record: an id that resolves nowhere raises
+    INVALID naming it, and an id a store could not be read to answer raises ERROR. Without resolve
+    the check is shape-only, which precheck-eval's supply test and the direct callers rely on."""
     if not necessity:
         if str(goal.get("priority") or "").upper() == "HIGH":
             return None
@@ -1652,19 +1731,21 @@ def check_necessity(goal, necessity, cites, asps, now=None, resolve=None):
                                      f"rb or guard ids")
     if goal.get("id") in ids:
         raise GroomError(RC_INVALID, "a promote cannot cite the goal it promotes")
-    if necessity == "blocker" and not any(
-            g.get("status") in ("pending", "in-progress", "blocked")
-            for c in ids if c.startswith("g-") for _a, g in live_copies(asps, c)):
-        raise GroomError(RC_INVALID, "--necessity blocker cites at least one live open goal "
-                                     "(pending, in-progress or blocked) in this store that "
-                                     "cannot finish without this one")
+    if necessity == "blocker":
+        goal_id = str(goal.get("id"))
+        if not set(ids) & set(waiters(asps, needed_now).get(goal_id, ())):
+            raise GroomError(RC_INVALID, _blocker_refusal(goal_id, ids, asps))
     if necessity == "closing":
         live = {a.get("id") for a in asps
                 if a.get("status") not in DEAD_ASP and not a.get("archived")}
         if not any(c in live for c in ids):
             raise GroomError(RC_INVALID, "--necessity closing cites the live aspiration "
                                          "being closed")
-    if necessity == "supply":
+    if (necessity == "supply"
+            and str(goal.get("executable_by_role") or "").strip().lower() == "reducer"):
+        raise GroomError(RC_INVALID, "--necessity supply: the goal declares "
+                                     "executable_by_role=reducer, so no worker can take it")
+    if necessity == "supply" and not short:
         now = now or _now()
         window = datetime.timedelta(hours=SUPPLY_PARK_MAX_AGE_HOURS)
         parked = set()
@@ -1677,10 +1758,8 @@ def check_necessity(goal, necessity, cites, asps, now=None, resolve=None):
         if not parked:
             raise GroomError(RC_INVALID, f"--necessity supply cites a worker Body's park post "
                                          f"(a board message id) from the last "
-                                         f"{SUPPLY_PARK_MAX_AGE_HOURS} h")
-        if str(goal.get("executable_by_role") or "").strip().lower() == "reducer":
-            raise GroomError(RC_INVALID, "--necessity supply: the goal declares "
-                                         "executable_by_role=reducer, so no parked worker can take it")
+                                         f"{SUPPLY_PARK_MAX_AGE_HOURS} h: the queue is not short "
+                                         f"of ready work")
         routed = str(goal.get("intended_agent") or "").strip().lower()
         if routed not in ("", "either", "any") and routed not in parked:
             raise GroomError(RC_INVALID, f"--necessity supply: the goal is routed to {routed} "
@@ -1771,14 +1850,16 @@ def cmd_verdict(args):
         validate_survivor(asps, args.survivor, goal_id)
     if verdict == "rb-route":
         validate_rb(args.rb_id)
-    necessity = (check_necessity(goal, args.necessity, args.cites, asps,
-                                 resolve=live_cite_resolver(source, asps))
+    now = _now()
+    pressure = pressure_state(now) if verdict == "promote" else None
+    necessity = (check_necessity(goal, args.necessity, args.cites, asps, now,
+                                 resolve=live_cite_resolver(source, asps),
+                                 short=bool(queue_short(pressure, read_promote_ledger()[0])))
                  if verdict == "promote" else None)
     if necessity:
         evidence = f"{necessity}. {evidence}"
     move = plan_rehome(asps, holder, goal, verdict, args.rehome_to)
 
-    now = _now()
     ts = _stamp(now)
     result = {"goal_id": goal_id, "verdict": verdict, "agent": agent, "from_asp": holder,
               "config_source": cfg_source, "rehome": move, "dry_run": args.dry_run,
@@ -1804,7 +1885,6 @@ def cmd_verdict(args):
             block = f"{block} {deferred_note}"
             result["deferred_override"] = deferred_note
         result["product_outcome"] = bool(goal.get("product_outcome"))
-        pressure = pressure_state(now)
         _promote(cfg, agent, now, goal_id, source, goal, block, move, result, args.dry_run,
                  pressure, candidate_relief(asps, holder, goal, pressure, now)
                  or hold_relief(asps, holder, goal, pressure, args.necessity, args.cites, cfg, now))
@@ -1817,6 +1897,7 @@ def cmd_verdict(args):
         ok, detail = append_survivor_pointer(args.survivor, source, goal, evidence, ts)
         if not ok:
             result["warnings"].append(f"survivor pointer on {args.survivor} not confirmed: {detail}")
+        result["warnings"].extend(hand_on_owed(args.survivor, source, goal))
     return _finish(result)
 
 
@@ -1857,8 +1938,8 @@ def _relief_words(relief):
 def _promote(cfg, agent, now, goal_id, source, goal, block, move, result, dry_run,
              pressure=None, relief=None):
     """The HARD cap: count, move and write under one per-agent lock, so the
-    count a promote is admitted on is the count it is written against. Under
-    intake pressure a non-HIGH candidate's cap is promote_cap_under_pressure,
+    count a promote is admitted on is the count it is written against. While the
+    queue holds its target of ready work a non-HIGH candidate's cap is 0,
     unless `relief` (candidate_relief: a focus lane's verdict, or an owned-redetection
     lift; hold_relief: a hold the promote's necessity proves) lifts it: then only the firing's
     own cap binds. A HIGH candidate is never
@@ -1871,12 +1952,12 @@ def _promote(cfg, agent, now, goal_id, source, goal, block, move, result, dry_ru
         rows, _malformed = read_promote_ledger()
         since = now - datetime.timedelta(hours=cfg["promote_window_hours"])
         used = promotes_in_window(rows, agent, since)
-        cap, flow = flow_cap(cfg, pressure, rows, agent, since)
+        cap, flow = flow_cap(cfg, pressure, rows, used)
         high = str(goal.get("priority") or "").upper() == "HIGH"
         held = _pressured(pressure) and not high and not relief
         words = _relief_words(relief) if relief else None
         if held:
-            cap = min(cap, pressure["cap"])
+            cap = 0
         result["promote_budget"] = {"cap": cap, "used_before": used,
                                     "window_hours": cfg["promote_window_hours"],
                                     "since": _stamp(since)}
@@ -1894,8 +1975,9 @@ def _promote(cfg, agent, now, goal_id, source, goal, block, move, result, dry_ru
                 depth = pressure["depth_days"]
                 queued = (f"{depth} days of work queued" if depth is not None
                           else "unbounded: nothing completed in the window")
-                why = (f"; intake pressure ({queued}): a non-HIGH candidate promotes "
-                       f"at most {cap} per firing")
+                target = pressure["cfg"]["target_depth_days"]
+                why = (f"; the queue already holds its target of ready work ({queued}, target "
+                       f"{target:g}): keep it parked. {intake_route.HIGH_MEANS}")
             elif relief:
                 why = (f"; {words[1]} lifted the intake-pressure cap, so only this firing's own "
                        f"cap binds")
@@ -1938,6 +2020,8 @@ def demote_refusal(goal, asps, exempt_origins):
     head = str(goal.get("origin_signal") or "").split(":")[0].strip()
     if head in exempt_origins:
         return f"origin {head!r} is a lane the routing gate never parks (I3)"
+    if owner_asked(goal):
+        return "it holds a piece of what the owner asked for, and nobody picks a parked goal up"
     if "user" in (goal.get("participants") or []):
         return "it waits on the owner, and an owner's goal is not parked"
     waiting = waiters(asps).get(str(goal.get("id")))

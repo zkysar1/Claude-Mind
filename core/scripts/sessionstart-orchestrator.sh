@@ -143,7 +143,7 @@ _ss_mark() {  # $1 = step label; $2 = optional start time (default: the previous
 
 # ─── The detached tail: maintenance the session never reads ────────────────
 # Runs in its OWN process, which the chain's last step starts with Python's
-# Popen: DETACHED_PROCESS|CREATE_NEW_PROCESS_GROUP on Windows, start_new_session
+# Popen: CREATE_NO_WINDOW|CREATE_NEW_PROCESS_GROUP on Windows, start_new_session
 # elsewhere. That is the idiom of housekeeping-tick.py and abandoned_sessions.py,
 # proven from this hook (a tick worker it spawned on 2026-11-05 wrote its record
 # 2.5 minutes after its stamp). The tail re-invokes this script with
@@ -559,7 +559,7 @@ import os, subprocess, sys
 kw = {"stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL,
       "stderr": subprocess.DEVNULL}
 if os.name == "nt":
-    kw["creationflags"] = 0x00000008 | 0x00000200   # DETACHED | NEW_PROCESS_GROUP
+    kw["creationflags"] = 0x08000000 | 0x00000200   # NO_WINDOW | NEW_PROCESS_GROUP
 else:
     kw["start_new_session"] = True
 subprocess.Popen(sys.argv[1:], **kw)

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""PreToolUse[Read|Grep|Glob] hook: resolve the `world/` and `meta/` virtual prefixes (, ).
+"""PreToolUse[Read|Grep|Glob|LS] hook: resolve the `world/` and `meta/` virtual prefixes (, , ).
 
 WHY. The Read tool resolves a relative path against the project checkout, where neither `world/`
 nor `meta/` exists: both are EXTERNAL roots named in <agent>/local-paths.conf. So `Read
@@ -18,18 +18,19 @@ from `tool_input.path` for those two tools and from `tool_input.file_path` for R
 spelling is accepted for Read as well, for a harness that does not expand. The directory is checked
 AFTER the hook runs, not before (measured 2026-12-09, g-378-17410: a pure-logging child left the
 "Path not found" answer standing, while the same child returning an updatedInput rewrite had the
-tool search the rewritten directory — for both Grep and Glob), so the rewrite can reach them.
+tool search the rewritten directory — for both Grep and Glob), so the rewrite can reach them. LS, the
+listing tool that only the sequential harness has, hands its directory over as Grep and Glob do: in
+`path`, as typed, and its rewrite comes back the same way (read in that harness, g-391-424).
 
 WHAT IT DOES. A Read of `<project>/world/<rest>` or `<project>/meta/<rest>` whose literal target
 does NOT exist is answered with an updatedInput whose file_path is the configured root joined to
-<rest>; a Grep or Glob whose `path` names the project's own literal `world/` or `meta/` is answered
-the same way with `path` (the field those two tools carry), the bare root itself included: they take
-a DIRECTORY where Read takes a file (g-378-17922). One pin shape, shared with the vessel
-resolver (Zak-Code virtual_paths.py, g-379-11) and _paths.resolve_file_path: both prefixes resolve,
-every other path passes through untouched (no output), and the hook stays fail-open. Two narrowings
-of that contract: a literal file that exists is read as before, so the rewrite only ever replaces a
-Read that would have failed; and a path with a `..` segment is left alone, so a rewrite can never
-leave the configured root.
+<rest>; a Grep, Glob or LS whose `path` names the project's own literal `world/` or `meta/` is answered
+the same way with `path` (the field those three tools carry), the bare root itself included: they take
+a DIRECTORY where Read takes a file (g-378-17922). One pin shape, shared with
+_paths.resolve_file_path: both prefixes resolve, every other path passes through untouched (no
+output), and the hook stays fail-open. Two narrowings of that contract: a literal file that exists is
+read as before, so the rewrite only ever replaces a Read that would have failed; and a path with a
+`..` segment is left alone, so a rewrite can never leave the configured root.
 
 FAIL-OPEN (g-115-8127). Any error, no PROJECT_ROOT, no bound agent, an unset root: exit 0 with empty
 stdout (approve, no mutation). The Read then fails exactly as it did before this hook existed (g-115-8127,
@@ -43,10 +44,10 @@ purpose (cruft prevention, g-115-636): a rewrite here would be the way round tha
 
 ORDER. Claude Code starts every matching hook together on the ORIGINAL input (guard-7426), so the
 gates registered beside this one see the virtual spelling; the registry lists this hook LAST on each
-of its three matchers so a sequential harness shows them the original too (rb-12604). Registration:
-core/config/hook-registry.json, PreToolUse "Read" (file_path) and "Grep"/"Glob" (path), each with
-path_needles (a necessary condition: the path has a `world` or `meta` segment, then a / or, for Grep
-and Glob, the end), so a call of any other path never starts this process
+of its four matchers so a sequential harness shows them the original too (rb-12604). Registration:
+core/config/hook-registry.json, PreToolUse "Read" (file_path) and "Grep"/"Glob"/"LS" (path), each with
+path_needles (a necessary condition: the path has a `world` or `meta` segment, then a / or, for the
+three that take a directory, the end), so a call of any other path never starts this process
 (core/config/conventions/hook-dispatcher.md).
 """
 
@@ -59,9 +60,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from hook_helpers import approve_no_mutation, stdin_json_or_approve  # noqa: E402
 from _path_roots import norm_path, read_paths_conf  # noqa: E402
 
-# The directory field each tool carries. Read is registered under "Read"; Grep and Glob carry the
-# directory in `path` and send no `file_path` at all (measured 2026-12-09, ).
-PATH_FIELD_OF = {"Read": "file_path", "Grep": "path", "Glob": "path"}
+# The directory field each tool carries. Read is registered under "Read"; Grep, Glob and LS carry the
+# directory in `path` and send no `file_path` at all (measured 2026-12-09, ; LS: ).
+PATH_FIELD_OF = {"Read": "file_path", "Grep": "path", "Glob": "path", "LS": "path"}
 
 # (virtual prefix, local-paths.conf key). Sync invariant with _paths.resolve_file_path.
 PREFIXES = (("world", "WORLD_PATH"), ("meta", "META_PATH"))
@@ -70,7 +71,7 @@ PREFIXES = (("world", "WORLD_PATH"), ("meta", "META_PATH"))
 def virtual_parts(file_path, project_root, directory=False):
     """(local-paths.conf key, rest, literal) when file_path is the project's own literal `world/` or
     `meta/` spelling, as the harness expands it or relative; None for any other path. literal is that
-    spelling made absolute. directory is True for a tool whose field names a directory (Grep, Glob): the
+    spelling made absolute. directory is True for a tool whose field names a directory (Grep, Glob, LS): the
     bare root itself then resolves too, with rest == "" (g-378-17922)."""
     p = norm_path(file_path)
     pr = norm_path(project_root)
@@ -99,7 +100,7 @@ def main():
     project_root = os.environ.get("PROJECT_ROOT", "")
     if not project_root:
         approve_no_mutation()
-    # Grep and Glob take a directory, so the bare root is a path they carry
+    # Grep, Glob and LS take a directory, so the bare root is a path they carry
     hit = virtual_parts(dir_path, project_root, directory=field == "path")
     if hit is None:
         approve_no_mutation()

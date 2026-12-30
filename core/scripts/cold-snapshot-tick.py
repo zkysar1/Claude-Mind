@@ -211,13 +211,8 @@ except Exception:
     AGENT_DIR = WORLD_DIR = None
     ASP_ID, _ASP_VIA, ASP_SOURCE = "asp-115", "fallback:import-failed", "world"
 
-# The head must be one the candidate tier EXEMPTS. An `investigate:` head is filed as
-# `candidate`, which the selector never offers (core/config/aspirations.yaml
-# candidate_tier: candidate_origins has investigate, exempt_origins has
-# drift_detected; measured 2026-10-29, 275 investigate-head goals sit at status
-# candidate; StoreOvercapProbe in agent-watchdog.py records the same first-filing
-# landing). This lane exists to be acted on, so it files under the detection lane.
-# Until  it read `investigate:cold-snapshot-tick`.
+# The dedup key, under a sanctioned head (gates/origin_signal.py rewrites any other). What puts
+# the goal in the queue is its HIGH: a backup that did not land is data at risk.
 ORIGIN_SIGNAL = "drift_detected:cold-snapshot-tick"
 DEDUP_HOURS = 48
 
@@ -527,7 +522,7 @@ def _file_investigate(reason: str, detail: str, headline: str = "",
             f"core/scripts/cold-snapshot-tick.py --check` (read-only; exit 0 is "
             f"healthy, 1 is not on cadence) before acting on it."
         ),
-        "priority": "MEDIUM",
+        "priority": "HIGH",
         "participants": ["agent"],
         "category": "infrastructure",
         "origin_signal": signal,
@@ -649,9 +644,9 @@ def do_tick(args) -> int:
     log_f = open(RUN_LOG, "ab")
     kwargs = {"stdout": log_f, "stderr": log_f, "cwd": str(PROJECT_ROOT)}
     if os.name == "nt":
-        # DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP — survives the parent bash
+        # CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP — survives the parent bash
         # exiting (nohup/disown are flaky on Git Bash).
-        kwargs["creationflags"] = 0x00000008 | 0x00000200
+        kwargs["creationflags"] = 0x08000000 | 0x00000200
     else:
         kwargs["start_new_session"] = True
     subprocess.Popen(

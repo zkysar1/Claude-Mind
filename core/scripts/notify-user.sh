@@ -9,10 +9,14 @@
 #                  [--goal-id G] [--allow-duplicate '<what is new>'] [--dry-run]
 #                  [--in-reply-to '<what he asked, and when>']
 #                  [--override-data-class '<why the text is not an owner address / credential>']
+#                  [--record-sent]
 #     --in-reply-to is REQUIRED for --category reply (rc 2 without it) and is
 #     appended to the body. `reply` is an ALWAYS_SEND category, so the citation
 #     is what keeps it from becoming a way to re-send a message the routing gate
 #     refused (, guard-4722).
+#     --record-sent: on rc 0, also run notify-sent-record.sh with the same
+#     --category/--subject/--message(-file); stderr says `record: written|NOT
+#     WRITTEN|UNKNOWN|not run`. It never changes the exit code.
 #   <builder payload> | notify-user.sh --payload-stdin   (already-built payload)
 #
 # Order: data-class gate (owner's personal address / credential -> refuse, )

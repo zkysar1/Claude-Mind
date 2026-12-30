@@ -1,28 +1,42 @@
-"""Residual-work completion gate logic (Layer B of the  pattern).
+"""Residual-work completion gate logic.
 
 Refuses `status=completed` when the goal's outcome_note names work that was
-NOT done (deliberate scope narrowing) and no LIVE carrier goal exists for it.
-Canonical incident: g-335-1176 (2026-08-12) completed as analyst scope with a
-full implementation spec written onto the COMPLETED record — a terminal store
-nothing selects — and the implementation was invisible until a fresh-eyes
-review filed g-335-1186 a day later.
+NOT done and no open goal holds it. Canonical incident: g-335-1176 (2026-08-12)
+completed as analyst scope with a full implementation spec written onto the
+COMPLETED record, a terminal store nothing selects, and the implementation was
+invisible until a fresh-eyes review filed g-335-1186 a day later.
 
-Layer map (4-layer enforcement pattern, capability-routing-enforcement node):
-  A — Step 8.55 in aspirations-state-update/SKILL.md + guard-3601 (honor
-      system; vocabulary mirrored here).
-  B — THIS gate, at the completion chokepoint (cmd_update_goal / the daemon
-      update-goal endpoint), same family as gates.uncommitted_work and
-      gates.completion_artifact.
-  D — auto-conversion: when this gate blocks, the CALLER files the suggested
-      successor atomically under the live aspirations.jsonl lock (mirror of
-      the defer-time Layer-D auto-Unblock, probe-before-defer.md), so the
-      refusal never strands the agent at the same decision point.
+IT REFUSES AND NEVER FILES. Until 2026-12-26 a refusal also filed a goal from
+the sentence it had matched ("Layer D"). In the 72 h before that date it filed
+29: 17 were dropped, 5 finished, and about 8 named work that was really left. A
+word match cannot tell whether the rest is needed. The closer can, so REMEDY
+asks the closer, and a leftover worth keeping is filed by hand. It parks, unless
+the owner asked for the goal it is left of (gates.intake_route).
+
+WHAT THE OWNER ASKED FOR IS NOT LEFT WITH A PARKED GOAL, which nobody is due to do.
+When the goal being closed holds something the owner asked for
+(_goal_source.owner_asked), path 1 below takes a committed goal only. And "deferred to
+<goal>" and "carried by <goal>", the words the refusals here teach, say that a goal
+holds the rest (HOLDER_RE): one named so may not be parked, even when the note holds
+no marker or another goal lifts it, and only the audited override lets that sentence through.
+Nor may one that an outcome it took over was re-deferred to; it may have been parked since.
+hand_over marks the committed ones, so the same holds when they close. A holder named
+in other words, in a note without a marker, is not seen: that is the closer's word, and
+the way out for a goal that holds nothing of the ask. Measured 2026-12-27 on the 218
+finished goals of the owner's then in the live store: they name a parked goal 29 times,
+7 of those times for the rest of the ask, all 7 in these words and none of the other 22.
+
+Where it runs: Step 8.55 in aspirations-state-update/SKILL.md + guard-3601 say
+the same thing on trust; residual-work-gate.py looks early, before the domain
+suite; the status write decides (cmd_update_goal / the daemon update-goal
+endpoint), as gates.uncommitted_work and gates.completion_artifact do.
 
 Accept paths (any ONE lifts the block, mirroring Step 8.55):
-  1. outcome_note cites a carrier goal id near carrier vocabulary AND that
-     goal is LIVE (pending/in-progress) in the world queue or the agent
-     queue — validated against queue state, never regex alone.
-  1b. the goal being closed is ITSELF a gate-filed carrier (origin_signal
+  1. outcome_note cites a goal id near carrier vocabulary AND that goal is open
+     (closure_evidence.CARRIER_STATUSES: a parked one counts, but not for what
+     the owner asked for) in the world queue or the agent queue: validated
+     against queue state, never regex alone.
+  1b. the goal being closed itself holds what another left open (origin_signal
      "residual:<parent>") and that parent is cited within CARRIER_WINDOW
      chars of the marker — the note is explaining its own provenance, not
      naming new undone work (g-115-8775). Queue-verified like path 1, hence
@@ -45,11 +59,11 @@ exit — which `OWNER_DECLINE_RE` matches. The close was accepted on the exact
 exit its own note rejected; `--override-residual` reported success while
 `override_applied` stayed None; and the audit row the refusal message promises
 was NEVER WRITTEN. That is strictly worse than a block-marker false positive:
-a block refuses loudly and leaves a visible carrier, whereas an accept-path
-false positive lets the close through AND drops the audit trail, so nothing
-anywhere records that a gate was bypassed. An EXPLICIT signal must therefore
-always outrank an INFERRED one, and an override that was passed is ALWAYS
-recorded and ALWAYS audited whichever path would otherwise have applied.
+a block refuses loudly, whereas an accept-path false positive lets the close
+through AND drops the audit trail, so nothing anywhere records that a gate was
+bypassed. An EXPLICIT signal must therefore always outrank an INFERRED one, and
+an override that was passed is ALWAYS recorded and ALWAYS audited whichever path
+would otherwise have applied.
 
 The marker list is deliberately CONSERVATIVE (goal text, g-115-6099): a
 false positive costs one educational refusal with a working escape named in
@@ -57,10 +71,12 @@ the message; a false negative costs stranded work nothing re-surfaces.
 
 Public API:
     evaluate(goal_id, outcome_note, override, items, other_items,
-             world_dir, agent_name, goal_priority, goal_category) -> dict
-    find_existing_successor(items, original_goal_id, other_items) -> dict|None
-    build_successor_goal(original_goal_id, gate_result, new_goal_id) -> dict
-    candidate_carrier_remedy(gate_result, source) -> str   # "" when none
+             world_dir, agent_name) -> dict
+    reason(result) -> str: what the note does that is refused, and
+    remedy(result) -> str: what the closer does about it, one text each for every caller
+    holding_statuses(goal) -> the statuses in which a goal holds what `goal` leaves
+    hand_over(goal, items) -> lines: what an accepted close leaves with the goals that
+             hold its rest
 
 `items` is the queue being WRITTEN (the --source target); `other_items` is
 THE OTHER QUEUE — world when the target is agent, agent when the target is
@@ -68,27 +84,22 @@ world. The parameter was called `agent_items` until g-115-6254 and BOTH
 callers populated it unconditionally from the AGENT queue, so on a
 `--source agent` close the two arguments were the SAME queue and the world
 queue was never loaded at all. Every world carrier then read `live: false,
-status: null` — indistinguishable from a genuinely dead carrier — and the
-gate auto-filed a duplicate successor for work that was already owned
-(measured on g-001-80: three world-queue carriers, all `pending`, all
-reported dead). The name is the fix as much as the population is: the old
-one read like "the other queue" while being nothing of the kind, which is
-why two independent callers made the identical mistake.
+status: null`, indistinguishable from a genuinely dead carrier (measured on
+g-001-80: three world-queue carriers, all `pending`, all reported dead). The
+name is the fix as much as the population is: the old one read like "the other
+queue" while being nothing of the kind, which is why two independent callers
+made the identical mistake.
 
 Output dict shape (evaluate):
     {
       "would_block": bool,
       "matched_markers": [str, ...],          # marker names, first-hit order
-      "residual_clause": str | None,          # sentence behind the suggestion
+      "parked_holders": [str, ...],           # parked goals the owner's ask is left with
+      "residual_clause": str | None,          # the sentence behind the refusal
       "carrier_refs_found": [{"goal_id": str, "live": bool, "status": str|None}],
-      "candidate_carriers": [str, ...],       # cited carriers in status candidate
       "own_provenance_found": bool,           # accept path 1b (marker-windowed)
       "owner_decline_found": bool,
       "provenance_found": bool,               # accept path 4 (clause-scoped)
-      "successor_title": str | None,          # Layer-D suggestion
-      "successor_description": str | None,
-      "successor_priority": str,
-      "successor_category": str,
       "goal_id": str,
       "override_applied": str | None,
       "skipped_reason": str | None,           # set when the scan never ran
@@ -96,37 +107,64 @@ Output dict shape (evaluate):
 
 Daemon safety:
     - Reads no environment variables; every input is passed in.
-    - No subprocess calls; pure regex + in-memory queue scans. The only
+    - No subprocess calls; pure regex + in-memory queue scans. evaluate's only
       side effect is the fail-open override-ledger append (same contract as
-      gates.uncommitted_work / gates.completion_artifact).
+      gates.uncommitted_work / gates.completion_artifact); hand_over changes
+      records in the `items` its caller holds the lock on, and writes nothing.
 """
 from __future__ import annotations
 
 import datetime as dt
 import re
 import sys
-import uuid
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 from _fileops import locked_append_jsonl  # type: ignore
-from _goal_fields import with_text_fields  # type: ignore
-from gates.closure_evidence import (  # type: ignore  # the outcome-table grammar has one home
+from _goal_source import inherit_owner_ask, owner_asked  # type: ignore
+from gates.closure_evidence import (  # type: ignore  # the table's grammar and the live set have one home
     CARRIER_ID_RE,
+    CARRIER_STATUSES,
+    COMMITTED_STATUSES,
+    PARKED,
     ROW_RE,
     _ends_row,
     _row_lines,
+    owed_deferral_pairs,
     parse_rows,
 )
+from gates.deferred_outcomes import FIELD as OWED, resolve_append  # type: ignore
 
-# Statuses under which a cited carrier (or a dedup-found successor) counts as
-# LIVE. Same set the defer-time Layer-D dedup uses for Unblocks.
-ACTIVE_STATUSES = ("pending", "in-progress")
+_OVERRIDE = (" A false alarm? Pass --override-residual \"<why>\" (audited to "
+             "residual-work-overrides.jsonl).")
+REMEDY = (
+    "Change that sentence and retry. Nothing more is needed? Say so (\"no follow-up needed\") or "
+    "drop it; an OUTCOME row that says NOT MET still names a goal. An open goal holds it? Cite that "
+    "goal (\"residual carried by g-NNN-NN\"). A parked one counts, but when this goal holds what the "
+    "owner asked for, raise it to HIGH first, which commits it. Worth keeping and no goal holds it? "
+    "File it first (origin_signal residual:<this goal>), then cite it. The owner declined it? Say "
+    "that." + _OVERRIDE)
 
-# A cited carrier in this status is NOT live (the candidate tier holds goals
-# filed under an investigate/idea/maintain origin) but one groom promote makes
-# it live. The refusal names that exit and Layer D files no twin of it.
-CANDIDATE_STATUS = "candidate"
+
+def reason(result: Dict[str, Any]) -> str:
+    """What the closing note does that is refused. The daemon, its CLI twin and the early look
+    (residual-work-gate.py) print this, the sentence (`residual_clause`) and remedy()."""
+    if result["parked_holders"]:
+        return (f"leaves what the owner asked for with {', '.join(result['parked_holders'])}, which is "
+                f"parked, so nobody is due to do it")
+    return (f"names undone work (markers: {', '.join(result['matched_markers'])}) and no open goal "
+            f"that holds it")
+
+
+def remedy(result: Dict[str, Any]) -> str:
+    """What the closer does about a refusal."""
+    if result["parked_holders"]:
+        first = result["parked_holders"][0]
+        return (f"Raise it to HIGH, which commits it (aspirations-update-goal.sh --source <its queue> "
+                f"{first} priority HIGH), and retry. It holds nothing the owner asked for? Name it in "
+                f"other words than \"deferred to\" and \"carried by\"." + _OVERRIDE)
+    return REMEDY
+
 
 # Conservative residual markers — Step 8.55 vocabulary, tightened to phrases
 # that rarely appear in a fully-executed goal's outcome. Bare "follow-up" /
@@ -317,6 +355,23 @@ CARRIER_VOCAB_RE = re.compile(
     re.IGNORECASE,
 )
 CARRIER_WINDOW = 120
+
+# The words that say a goal HOLDS what this one leaves: "deferred to g-N", "carried by g-N". Up to
+# three plain words may stand before the id ("carried by the live successor g-N"). A list in the same
+# sentence is read on, in the forms closers write: "g-N (server half), g-M and the client half by g-K".
+# Whatever else follows is a mention ("found by g-M", "with its reads g-M"), and a list in bullets or
+# parted by ";" is read to its first goal only. Measured 2026-12-27 over the 984 finished notes of the
+# live store: of 122 uses 106 name a goal, 7 of them more than one.
+_HELD_ID = r"[`'\"*_(\[]{0,3}(" + GOAL_ID_RE.pattern + r")[`'\"*_)\]]{0,3}"
+HOLDER_RE = re.compile(r"(?<![a-z])(?:deferred[\s-]+to|carried[\s-]+by)(?![a-z])[\s:*_]*"
+                       r"(?:(?!g-\d)[\w'’-]+,?\s+){0,3}" + _HELD_ID, re.IGNORECASE)
+_NEXT_HOLDER_RE = re.compile(
+    r"(?:\s*\([^()]*\))?\s*(?:(?:,|\band\b|\bor\b|\bplus\b|[&/+])\s*){1,3}(?:(?:also|then)\s+)?"
+    # "goal g-M", "by g-M", or a named part before the "by": not "the one found by g-M", and no
+    # clause of its own ("the bug was first seen by g-M")
+    r"(?:goals?\s+|(?:(?:the|its|their|outcomes?|rows?|parts?)\s+"
+    r"(?:(?!g-\d|(?:is|are|was|were|be|been|being)\s)[\w'’-]+\s+){0,9}"
+    r"(?<!ed\s)(?<!found\s))?(?:by|to)\s+)?" + _HELD_ID, re.IGNORECASE)
 
 OWNER_DECLINE_RE = re.compile(
     r"(?:\bowner\b.{0,40}?\bdeclin\w+|\bdeclined\s+by\s+(?:the\s+)?"
@@ -525,13 +580,17 @@ def _without_superseded_rows(text: str) -> str:
     return "\n".join(kept).strip()
 
 
+def _judged_text(note: str) -> str:
+    """The note as the readers here take it: a row that stands in the middle of a line is a
+    row too (g-386-07) and starts one, and a row a corrected one replaced is gone."""
+    return _without_superseded_rows("\n".join(_row_lines(note.strip())))
+
+
 def _in_outcome_row(text: str, pos: int) -> bool:
     """True when offset `pos` of `text` lies inside an OUTCOME row: from a header
     line (closure_evidence.ROW_RE) to the next header or the first line that
     _ends_row(). A marker there is a row's own claim (a NOT MET row, or a MET row
-    that defers part of its work), which only a live carrier may answer; a marker
-    outside the rows is a free-text follow-up, which a candidate carrier answers
-    (g-115-16777 item 2)."""
+    that defers part of its work)."""
     in_row = False
     offset = 0
     for line in text.splitlines(keepends=True):
@@ -587,22 +646,70 @@ def _extract_carrier_candidates(text: str) -> List[str]:
     return out
 
 
+def _named_holders(goal: Dict[str, Any], text: str) -> List[str]:
+    """The goals `goal` says hold its rest, itself left out: each one HOLDER_RE finds in `text` with
+    the list it opens, where a quoted phrase is mentioned and not claimed, and each it re-deferred an
+    outcome to."""
+    scan = _mask_quoted_spans(text)
+    named = []
+    for said in HOLDER_RE.finditer(text):
+        held = said if scan[said.start()] != " " else None
+        while held:
+            named.append(held.group(1).lower())
+            held = _NEXT_HOLDER_RE.match(text, held.end())
+    named += [str(e.get("re_deferred_to") or "").lower() for e in goal.get(OWED) or []
+              if isinstance(e, dict) and e.get("disposition") == "re-deferred"]
+    own = str(goal.get("id") or "").lower()
+    return [gid for gid in dict.fromkeys(named) if gid and gid != own]
+
+
+def holding_statuses(goal: Dict[str, Any]) -> Tuple[str, ...]:
+    """The statuses in which a goal holds what `goal` leaves: any open one, and for what the owner
+    asked for a committed one."""
+    return COMMITTED_STATUSES if owner_asked(goal) else CARRIER_STATUSES
+
+
+def _parked_holders(goal: Dict[str, Any], text: str,
+                    items: Optional[List[Dict[str, Any]]],
+                    other_items: Optional[List[Dict[str, Any]]]) -> List[str]:
+    """The parked goals the note of `goal` leaves what the owner asked for with. Each named holder
+    answers for its own part, in a NOT MET row too, so none of them may be parked. The other goals such
+    a row names answer it together (gates.closure_evidence): one committed goal is enough."""
+    if not owner_asked(goal):
+        return []
+    parked: List[str] = []
+    for claim in ([[gid] for gid in _named_holders(goal, text)]
+                  + [named for named, _entry in owed_deferral_pairs(goal, text)]):
+        status = {gid: _lookup_goal_status(gid, items, other_items) for gid in claim}
+        if not any(s in COMMITTED_STATUSES for s in status.values()):
+            parked += [gid for gid, s in status.items() if s == PARKED]
+    return list(dict.fromkeys(parked))
+
+
 def _lookup_goal_record(gid: str,
                         items: Optional[List[Dict[str, Any]]],
                         other_items: Optional[List[Dict[str, Any]]]
                         ) -> Optional[Dict[str, Any]]:
     """The goal record for `gid` across the target queue and THE OTHER queue,
-    or None when not found. First hit wins (ids are globally unique by
-    convention). Both arguments must be genuinely different queues — see the
+    or None when not found. The first queue that holds it answers (ids are
+    globally unique by convention), and in that queue the copy that is not
+    superseded, as in aspirations.find_goal_in_aspirations: a re-homed goal
+    leaves a `superseded` pointer behind, which came first in all 58 pairs of
+    2026-12-27. Read by position it made a live carrier look closed
+    (g-115-14094 was refused on it, and the gate filed a goal for work another
+    goal held). Both arguments must be genuinely different queues — see the
     module docstring; passing the same queue twice silently halves the search
     space and reports live carriers as dead."""
     for source in (items, other_items):
-        if not source:
-            continue
-        for asp in source:
+        pointer = None
+        for asp in source or []:
             for g in asp.get("goals", []) or []:
                 if g.get("id") == gid:
-                    return g
+                    if g.get("status") != "superseded":
+                        return g
+                    pointer = pointer or g
+        if pointer is not None:
+            return pointer
     return None
 
 
@@ -634,25 +741,16 @@ def evaluate(goal_id: str,
              items: Optional[List[Dict[str, Any]]],
              other_items: Optional[List[Dict[str, Any]]],
              world_dir: Optional[Path],
-             agent_name: str = "",
-             goal_priority: Optional[str] = None,
-             goal_category: Optional[str] = None) -> Dict[str, Any]:
+             agent_name: str = "") -> Dict[str, Any]:
     result: Dict[str, Any] = {
         "would_block": False,
         "matched_markers": [],
+        "parked_holders": [],
         "residual_clause": None,
         "carrier_refs_found": [],
-        "candidate_carriers": [],
-        "marker_in_outcome_row": False,
-        "candidate_lifted": False,
         "own_provenance_found": False,
         "owner_decline_found": False,
         "provenance_found": False,
-        "successor_title": None,
-        "successor_description": None,
-        "successor_priority": (goal_priority if goal_priority in
-                               ("HIGH", "MEDIUM", "LOW") else "MEDIUM"),
-        "successor_category": goal_category or "framework-maintenance",
         "goal_id": goal_id,
         "override_applied": None,
         "skipped_reason": None,
@@ -664,9 +762,7 @@ def evaluate(goal_id: str,
         # scan and blocking on absence would refuse every legacy close.
         result["skipped_reason"] = "empty_outcome_note"
         return result
-    # A row that stands in the middle of a line is a row too (), and the readers
-    # below find rows by line, so it starts one here.
-    text = _without_superseded_rows("\n".join(_row_lines(text)))
+    text = _judged_text(text)
     has_table = bool(parse_rows(text)["rows"])
     # The markers are LOCATED on a copy whose quoted regions are blanked ().
     # Offsets are identical, and every other read of the note, the work-word check around
@@ -694,11 +790,13 @@ def evaluate(goal_id: str,
             m = rx.search(scan_text)
         if m:
             result["matched_markers"].append(name)
-            if _in_outcome_row(text, m.start()):
-                result["marker_in_outcome_row"] = True
             if first_start is None or m.start() < first_start:
                 first_start = m.start()
-    if not result["matched_markers"]:
+    own_record = _lookup_goal_record(goal_id, items, other_items) or {}
+    # What the owner asked for, left with a parked goal (module docstring). It needs no marker: "Done
+    # A. The rest is carried by g-N." holds none.
+    result["parked_holders"] = _parked_holders(own_record, text, items, other_items)
+    if not result["matched_markers"] and not result["parked_holders"]:
         return result
 
     # Accept signals are computed WITHOUT early return (), then
@@ -710,19 +808,21 @@ def evaluate(goal_id: str,
         if gid == goal_id:
             continue  # self-citation is not a carrier
         status = _lookup_goal_status(gid, items, other_items)
-        live = status in ACTIVE_STATUSES
+        live = status in holding_statuses(own_record)
         result["carrier_refs_found"].append(
             {"goal_id": gid, "live": live, "status": status})
         if live:
             live_found = True
-        elif status == CANDIDATE_STATUS:
-            result["candidate_carriers"].append(gid)
     result["owner_decline_found"] = bool(OWNER_DECLINE_RE.search(text))
 
     # The clause behind the first marker — computed ONCE here because three
     # separate consumers need it below (the override audit row, the
-    # provenance scan, and the Layer-D successor title).
+    # provenance scan, and the refusal).
     clause = _residual_clause(text, first_start or 0)
+    if result["parked_holders"]:
+        named = re.search(rf"\b{re.escape(result['parked_holders'][0])}(?![\w-])", text, re.IGNORECASE)
+        clause = (_residual_clause(text, named.start()) if named else
+                  "(none: an outcome this goal took over is re-deferred to it)")
 
     # Provenance is scanned against the CLAUSE, never the whole note. A long
     # outcome_note routinely cites some PR and says "already done" about a
@@ -734,21 +834,17 @@ def evaluate(goal_id: str,
         ATTRIBUTION_RE.search(clause) and ARTIFACT_REF_RE.search(clause))
 
     # --- Accept path 1b: OWN-PROVENANCE citation () ---------------
-    # A goal this gate itself auto-filed carries `origin_signal`
+    # A goal that holds what another left open carries `origin_signal`
     # "residual:<parent>". When such a carrier is executed, the honest
     # outcome_note explains where it came from — and that explanation must
     # quote the parent's residual language to be intelligible. The marker then
-    # fires on the QUOTATION, and the gate files a fresh successor for the
-    # very work the note is reporting as DONE.
+    # fires on the QUOTATION, over work the note is reporting as DONE.
     #
-    # MEASURED (, 2026-09-03): closing the carrier for 
-    # filed phantom  (origin_signal residual:, since
-    # skipped by hand), off the sentence "the previous unit ( ...)
-    # closed while its outcome_note named the merge as follow-up work with no
-    # live carrier". This is guard-2096's shape exactly — a text detector run
-    # over a corpus that DOCUMENTS ITS OWN FINDINGS re-flags every correction
-    # it causes — and here it does not merely warn, it WRITES A GOAL, so the
-    # queue grows by one phantom per honest post-mortem.
+    # MEASURED (, 2026-09-03): the close of the carrier for 
+    # was refused off the sentence "the previous unit ( ...) closed
+    # while its outcome_note named the merge as follow-up work with no live
+    # carrier". This is guard-2096's shape exactly — a text detector run over a
+    # corpus that DOCUMENTS ITS OWN FINDINGS re-flags every correction it causes.
     #
     # WHY THIS SIGNAL AND NOT "the cited carrier is completed": that broader
     # rule was tried first and is WRONG. It breaks
@@ -794,11 +890,9 @@ def evaluate(goal_id: str,
     # tightly, by the requirement that the cited id be THIS goal's own recorded
     # parent — stored queue state, not an inference from prose.
     own_parent = ""
-    own_record = _lookup_goal_record(goal_id, items, other_items)
-    if own_record:
-        signal = str(own_record.get("origin_signal") or "")
-        if signal.startswith("residual:"):
-            own_parent = signal.split(":", 1)[1].strip()
+    signal = str(own_record.get("origin_signal") or "")
+    if signal.startswith("residual:"):
+        own_parent = signal.split(":", 1)[1].strip()
     if own_parent:
         anchor = first_start or 0
         window = text[max(0, anchor - CARRIER_WINDOW):anchor + CARRIER_WINDOW]
@@ -818,25 +912,23 @@ def evaluate(goal_id: str,
             "goal_id": goal_id,
             "agent": agent_name or None,
             "matched_markers": result["matched_markers"],
+            "parked_holders": result["parked_holders"],
             "residual_clause": clause[:300],
             "justification": override,
         })
         return result
 
-    # Accept path 1: live carrier citation (factual, verified against queue
-    # state — needs no audit row because nothing was bypassed).
-    if live_found:
+    # The owner's ask left with a parked goal: no path below lifts it. Another goal the
+    # note cites does not hold that part, and a reading of the prose does not commit it.
+    if result["parked_holders"]:
+        result["residual_clause"] = clause
+        result["would_block"] = True
         return result
 
-    # Accept path 1a: a CANDIDATE carrier answers a free-text follow-up marker
-    # ( item 2). A candidate is parked for grooming, which is where a
-    # follow-up that may never be worth doing belongs; refusing the close until
-    # someone promotes it turned every such follow-up into a committed goal. It
-    # never answers a marker inside an OUTCOME row (a NOT MET row, or a MET row
-    # that defers part of its work): those claim work the close owes, and
-    # gates/closure_evidence.py keeps requiring a live carrier for them.
-    if result["candidate_carriers"] and not result["marker_in_outcome_row"]:
-        result["candidate_lifted"] = True
+    # Accept path 1: live carrier citation (factual, verified against queue
+    # state — needs no audit row because nothing was bypassed). Which goal may
+    # answer an OUTCOME row is gates/closure_evidence.py's to decide.
+    if live_found:
         return result
 
     # Accept path 1b: own-provenance citation — VERIFIED (origin_signal is
@@ -855,154 +947,61 @@ def evaluate(goal_id: str,
     # Accept path 4: PROVENANCE, INFERRED from prose (). The clause
     # credits the work to a named artifact instead of naming work still to do.
     #
-    # The gate's original cost model said a false positive is cheap — "one
-    # educational refusal with a working escape named in the message". That
-    # was MEASURED FALSE on 2026-08-20: closing  filed TWO spurious
-    # HIGH successors (the gate auto-files on every attempt, and an override
-    # permits the close without suppressing the Layer-D file), and one of them
-    # ranked #1 of 1325 candidates and consumed a full iteration of a DIFFERENT
-    # agent on a DIFFERENT box before being recognised as spurious.
-    #
-    # It is also selective against the population the framework is actively
-    # draining: completed-not-closed goals can ONLY be closed honestly by
+    # Without this path the gate selects against the population the framework is
+    # actively draining: completed-not-closed goals can ONLY be closed honestly by
     # saying the work was already done by someone else, so the drain lanes
     # (precheck 0.5g.6/0.5g.7) manufacture exactly the sentence this marker
-    # punishes. Left unfixed, the cheapest way past the gate is to DELETE the
+    # punishes. The cheapest way past the gate would be to DELETE the
     # attribution — evidence-laundering that trains false credit.
     if result["provenance_found"]:
         return result
 
     result["residual_clause"] = clause
-
-    # Block + Layer-D suggestion. Title from the residual clause (the
-    # defer-gate precedent: the title tells the executor what to DO).
-    short = clause if len(clause) <= 90 else clause[:87].rstrip() + "..."
     result["would_block"] = True
-    result["successor_title"] = f"Residual: {short} (from {goal_id})"
-    result["successor_description"] = (
-        f"Residual-work carrier auto-filed by the residual-work gate "
-        f"(g-115-6099 Layer B/D): completing {goal_id} named undone work "
-        f"with no live carrier. Residual clause: \"{clause[:400]}\". Read "
-        f"{goal_id}'s outcome_note for full context, and copy any "
-        f"verification criteria or spec it carries INTO this goal's "
-        f"verification field before executing — criteria on a completed "
-        f"record are invisible to every selector (g-335-1186 reference "
-        f"shape)."
-    )
     return result
 
 
-def candidate_carrier_remedy(gate_result: Dict[str, Any],
-                             source: str = "world") -> str:
-    """The extra refusal exit when a cited carrier is a CANDIDATE, or "" when
-    none is. A candidate is not live, so the close stays refused (the verdict is
-    unchanged), but the closer's fix is one promote, not a second goal: both
-    callers (the CLI twin and the daemon) print this text and file no Layer-D
-    twin when it is non-empty. `source` is the closing --source, which is the
-    candidate's queue in the usual same-queue case; a wrong queue fails loudly
-    in groom-verdict.sh rather than silently."""
-    ids = list(gate_result.get("candidate_carriers") or [])
-    if not ids:
-        return ""
-    return (
-        f"Cited carrier(s) in status candidate: {', '.join(ids)}. A candidate "
-        f"is not live, so it cannot lift this block. Promote it and retry: "
-        f"bash core/scripts/groom-verdict.sh --goal {ids[0]} --verdict promote "
-        f"--source {source} --dry-run --evidence \"<why>\" (drop --dry-run to "
-        f"apply; the dry run prints promote_budget, and rc=5 means the promote "
-        f"cap is spent, in which case fold the candidate into an already-live "
-        f"goal with --verdict merge --survivor <live goal> and cite that goal)")
+def hand_over(goal: Dict[str, Any], items: List[Dict[str, Any]]) -> List[str]:
+    """What an accepted close leaves with the goals that hold its rest. Both close paths call it in
+    the write itself, under the lock on `items`, for a real move to completed; it changes records in
+    `items` and returns the lines to print. It never refuses: what is wrong on a carrier's side is the
+    carrier's to answer at ITS close.
 
+    THE ENTRY (g-378-18070). Each NOT MET row that defers owes one deferred_outcomes entry
+    (closure_evidence.owed_deferral_pairs), and gates.deferred_outcomes refuses the carrier's own
+    close until it is answered. The table passes a row when ANY goal it names can hold the gap, so the
+    entry goes to the first that can (for the owner's ask: the first committed one), else to the first
+    this queue does not know (it answered from the other one), else to the first named.
 
-def find_existing_successor(items: Optional[List[Dict[str, Any]]],
-                            original_goal_id: str,
-                            other_items: Optional[List[Dict[str, Any]]] = None
-                            ) -> Optional[Dict[str, Any]]:
-    """Cross-queue dedup for Layer-D filing — 3 OR-ed strategies mirroring
-    the defer-gate's `_find_existing_unblock_for` (rb-574):
-      (a) origin_signal == 'residual:{original_goal_id}'
-      (b) title starts 'Residual:' AND contains the original goal id
-      (c) description holds 'residual' within 80 chars of the original id
-    Only ACTIVE_STATUSES count — a resolved/skipped successor never blocks
-    re-filing."""
-    expected_origin = f"residual:{original_goal_id}"
-    gid_lo = original_goal_id.lower()
+    THE OWNER'S MARK, when the owner asked for `goal`, goes on each committed goal that takes an entry
+    or that the note names as a holder (_named_holders). Without it that goal could leave the rest of
+    the ask with a parked one at its own close.
 
-    def _scan(source, label):
-        if not source:
-            return None
-        for asp in source:
-            for g in asp.get("goals", []) or []:
-                if g.get("status") not in ACTIVE_STATUSES + (CANDIDATE_STATUS,):
-                    continue
-                g = with_text_fields(g, "successor-search")
-                if g.get("origin_signal") == expected_origin:
-                    return {**g, "_aspiration_id": asp.get("id", ""),
-                            "_source": label,
-                            "_match_strategy": "origin_signal"}
-                title = (g.get("title", "") or "")
-                if (title.startswith("Residual:")
-                        and gid_lo in title.lower()):
-                    return {**g, "_aspiration_id": asp.get("id", ""),
-                            "_source": label,
-                            "_match_strategy": "title_prefix"}
-                desc = (g.get("description", "") or "").lower()
-                r_idx = desc.find("residual")
-                g_idx = desc.find(gid_lo)
-                if r_idx >= 0 and g_idx >= 0 and abs(r_idx - g_idx) <= 80:
-                    return {**g, "_aspiration_id": asp.get("id", ""),
-                            "_source": label,
-                            "_match_strategy": "description_proximity"}
-        return None
+    THIS QUEUE ONLY. A carrier in the other one (world <-> this agent's) is not under the held lock:
+    writing it would lose a peer's update, and a second lock inside this one can deadlock. It gets a line,
+    and goal-deferred-outcome-append.sh adds its entry under its own lock."""
+    lines: List[str] = []
+    text = _judged_text(str(goal.get("outcome_note") or ""))
+    holders = _named_holders(goal, text)
 
-    # Labels are "target"/"other", NOT "world"/"agent": which concrete queue
-    # each argument holds depends on --source, and calling the second one
-    # "agent" unconditionally is precisely the misreading that produced
-    # . The caller knows its own --source and can name it.
-    return _scan(items, "target") or _scan(other_items, "other")
+    def rank(gid: str) -> int:
+        status = _lookup_goal_status(gid, items, None)
+        return 0 if status in holding_statuses(goal) else 1 if status is None else 2
 
-
-def build_successor_goal(original_goal_id: str,
-                         gate_result: Dict[str, Any],
-                         new_goal_id: str) -> Dict[str, Any]:
-    """The successor record for Layer-D filing. The CALLER allocates
-    `new_goal_id` under its chosen aspiration, appends, and persists under
-    the lock it already holds — this function never writes (rb-403
-    single-writer).
-
-    The clause that tripped the gate is the carrier's one declared outcome
-    (g-115-13725). A carrier born with none closes through closure_evidence.evaluate
-    as "no outcomes to evidence": measured 2026-10-30, g-382-111 completed (03:11:20)
-    on unrelated work, with a NOT MET row naming itself as the carrier of the
-    deferred acceptance."""
-    clause = " ".join(str(gate_result.get("residual_clause") or "").split())
-    if len(clause) > 400:
-        clause = clause[:397].rstrip() + "..."
-    outcome = clause or (f"The work {original_goal_id} left open is done, and the "
-                         f"closing note evidences it.")
-    return {
-        "id": new_goal_id,
-        "title": (gate_result.get("successor_title")
-                  or f"Residual: carrier for {original_goal_id}"),
-        "description": (gate_result.get("successor_description")
-                        or f"Residual work from {original_goal_id} "
-                           f"(residual-work gate)."),
-        "type": "idea",
-        "category": gate_result.get("successor_category",
-                                    "framework-maintenance"),
-        "priority": gate_result.get("successor_priority", "MEDIUM"),
-        "participants": ["agent"],
-        # A free-text follow-up files parked (a candidate carrier answers it);
-        # a marker inside an OUTCOME row, or a HIGH goal (never parked), files live.
-        "status": ("pending" if gate_result.get("marker_in_outcome_row")
-                   or gate_result.get("successor_priority") == "HIGH"
-                   else CANDIDATE_STATUS),
-        "blocked_by": [],
-        "origin_signal": f"residual:{original_goal_id}",
-        "created_at": dt.datetime.now().isoformat(timespec="seconds"),
-        # alloc_nonce (): this lane appends directly and never
-        # passes through add_goal()'s setdefault — mint our own.
-        "alloc_nonce": uuid.uuid4().hex,
-        "tags": ["residual", "residual-gate-routed"],
-        "verification": {"outcomes": [outcome], "checks": [], "preconditions": []},
-    }
+    for named, entry in owed_deferral_pairs(goal, text):
+        gid = min(named, key=rank)
+        carrier = _lookup_goal_record(gid, items, None)
+        if carrier is None:
+            lines.append(f"carrier {gid} not in this queue: left to goal-deferred-outcome-append.sh")
+            continue
+        holders.append(gid)
+        held, problems = resolve_append(entry, carrier.get(OWED))
+        if problems:
+            lines.append(f"carrier {gid} entry not appended ({'; '.join(problems)}): it answers at its own close")
+            continue
+        carrier[OWED] = held
+    for gid in holders:
+        holder = _lookup_goal_record(gid, items, None)
+        if holder is not None and holder.get("status") in COMMITTED_STATUSES:
+            inherit_owner_ask(holder, goal, "holds what is left of")
+    return lines

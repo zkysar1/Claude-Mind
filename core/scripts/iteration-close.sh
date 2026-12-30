@@ -834,7 +834,7 @@ _print_recovery_instructions() {
                 # a promote names its promoter and its reason, so a bare status
                 # write is refused too: the two lines are the groomer's promote and
                 # the owner-directed one (gates/candidate_transition.py promote_check).
-                echo "  Promote first: bash core/scripts/groom-verdict.sh --goal ${GOAL_ID:-<id>} --source ${SOURCE:-world} --verdict promote --necessity <owner|blocker|defect|closing|detection> --cites <ids> --evidence \"<why it is needed now>\"" >&2
+                echo "  Promote first: bash core/scripts/groom-verdict.sh --goal ${GOAL_ID:-<id>} --source ${SOURCE:-world} --verdict promote --necessity <owner|blocker|defect|closing|supply> --cites <ids> --evidence \"<why it is needed now>\"" >&2
                 echo "  Promote first, when the owner directed it: bash core/scripts/aspirations-update-goal.sh --source ${SOURCE:-world} ${GOAL_ID:-<id>} status pending --ledger-evidence '{\"promoted_by\":\"owner\",\"cites\":\"<id of the directive>\"}'" >&2
                 echo "  Then retry: $cmd" >&2
             elif [[ -n "${_GATE_REFUSED:-}" ]]; then
@@ -1847,9 +1847,8 @@ print(json.dumps({"entry_type": "decision", "goal_id": os.environ["REL_GID"],
 # that names this goal, and its refusal must not cost the suite either. It is a function so
 # the tests can source it.
 #
-# The residual-work gate is the fourth (). It runs inside the status write and
-# files a carrier goal when it refuses, so it cannot be called early; its read-only twin,
-# residual-work-gate.py, calls the same evaluate() on the same queues and files nothing. It
+# The residual-work gate is the fourth (). It runs inside the status write;
+# residual-work-gate.py calls the same evaluate() on the same queues before the suite. It
 # judges the note the status write will carry: --outcome-note-file, else the stored note, and
 # for a readable --narrative-file nothing blocks, the note that file stages, produced here by
 # the producer itself (_prestage_narrative_note). Skipped under --override-residual (the write
@@ -5320,8 +5319,8 @@ print('; '.join(
     # Phase 4, recurring-close.sh, etc.). This block ensures the hook fires on
     # every deep close regardless of the state-update invocation path.
     #
-    # See core/config/iteration-close-digest.md § STATE-UPDATE residue 8 for the
-    # parallel digest entry. Bash-only — no LLM residue required.
+    # See core/config/rationale/iteration-close-digest-notes.md § Item 8 for the
+    # parallel entry (the digest no longer lists it). Bash-only — no LLM residue required.
     # ROUTED THROUGH THE AUDITED WRAPPER (). This call used to invoke
     # the collector DIRECTLY, which made it a SHADOW CALL PATH: the collector
     # ran (so outcome-metrics.yaml stayed fresh and the slot looked perfectly

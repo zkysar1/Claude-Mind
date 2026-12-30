@@ -576,7 +576,7 @@ def test_capability_skips_structured_defer_prefixes(running_daemon,
 
 
 # ---------------------------------------------------------------------------
-# residual-work gate (update-goal status -> completed,  Layer B/D)
+# residual-work gate (update-goal status -> completed, )
 # ---------------------------------------------------------------------------
 
 def _pass_prior_completion_gates(aspirations_write_module, monkeypatch):
@@ -615,94 +615,55 @@ def test_residual_work_only_fires_on_completed(running_daemon,
     assert called["n"] == 0, "residual gate must not fire for non-completed transitions"
 
 
-def test_residual_blocks_files_successor_then_citation_passes(
-        running_daemon, aspirations_write_module, monkeypatch):
-    """End-to-end Layer B + D against the REAL gate: a residual-marker
-    outcome_note blocks the close AND files a successor atomically; a retry
-    without citing dedups (no second successor); citing the filed id then
-    passes accept path 1."""
+def _world_queue(project_root):
+    return (project_root / "world" / "aspirations.jsonl").read_bytes()
+
+
+@pytest.mark.parametrize("cite", [
+    "Premises validated; verification criteria written. No product code was "
+    "written this pass. Residual carried by g-001-60.",
+    "OUTCOME 1: NOT MET \u2014 No product code was written this pass. "
+    "Residual carried by g-001-60.\n\nPremises validated.",
+], ids=["free-text", "outcome-row"])
+def test_residual_refusal_files_nothing_and_a_parked_goal_answers_it(
+        running_daemon, aspirations_write_module, monkeypatch, cite):
+    """End to end against the REAL gate. Until 2026-12-26 a refused close also
+    filed a goal from the sentence the gate had matched, and a parked goal did
+    not answer a sentence inside an OUTCOME row. Now the refusal writes nothing
+    and says what to do, and a goal the closer filed, which parks, answers it."""
     project_root, port = running_daemon
     _seed_goal(port)
     _pass_prior_completion_gates(aspirations_write_module, monkeypatch)
-
     code, _ = _update_goal(
         port, "g-001-50", "outcome_note",
         "Premises validated; verification criteria written. "
         "No product code was written this pass.")
     assert code == 200
+    before = _world_queue(project_root)
 
-    # First close attempt: 400 + successor filed under the same lock.
-    code, body = _update_goal(port, "g-001-50", "status", "completed")
-    assert code == 400
-    err = json.loads(body)
-    assert err["error"] == "residual_work_blocked"
-    assert err["gate"] == "residual-work-gate"
-    assert "no_code_written" in err["gate_output"]["matched_markers"]
-    filed_id = err["filed_successor_id"]
-    assert filed_id, f"expected a filed successor, got: {err}"
-    assert err["successor_filing_status"] == "filed"
-    # The persisted carrier declares the clause that tripped the gate as its one
-    # outcome, so its own close has a row to answer ().
-    outcomes = _read_goal_field(project_root, filed_id, "verification")["outcomes"]
-    assert len(outcomes) == 1 and "No product code was written" in outcomes[0], outcomes
+    for _attempt in (1, 2):
+        code, body = _update_goal(port, "g-001-50", "status", "completed")
+        assert code == 400
+        err = json.loads(body)
+        assert err["error"] == "residual_work_blocked"
+        assert err["gate"] == "residual-work-gate"
+        assert "no_code_written" in err["gate_output"]["matched_markers"]
+        assert "No product code was written this pass." in err["detail"], err["detail"]
+        assert "A parked one counts" in err["detail"], err["detail"]
+        assert _world_queue(project_root) == before, "a refused close wrote the queue"
 
-    # Second attempt without citing: still 400, dedup skips a second filing.
-    code, body = _update_goal(port, "g-001-50", "status", "completed")
-    assert code == 400
-    err2 = json.loads(body)
-    assert err2["filed_successor_id"] is None
-    assert "idempotent skip" in err2["successor_filing_status"]
-    assert filed_id in err2["successor_filing_status"]
-
-    # Cite the filed carrier -> accept path 1 -> the close passes.
-    code, _ = _update_goal(
-        port, "g-001-50", "outcome_note",
-        f"Premises validated; verification criteria written. No product "
-        f"code was written this pass. Residual carried by {filed_id}.")
+    # The goal the refusal asks for. This project has no intake config, which is
+    # what parks it in a real one, so the filing carries the status itself.
+    code, _ = _add_goal(port, {"id": "g-001-60", "title": "Residual: the retry path",
+                               "status": "candidate",
+                               "origin_signal": "residual:g-001-50"},
+                        agent="alpha")
+    assert code == 200
+    assert _read_goal_field(project_root, "g-001-60", "status") == "candidate"
+    code, _ = _update_goal(port, "g-001-50", "outcome_note", cite)
     assert code == 200
     code, body = _update_goal(port, "g-001-50", "status", "completed")
-    assert code == 200, f"citing the live successor must pass: {body}"
-
-
-@pytest.mark.parametrize("note, status", [
-    # A free-text follow-up files its successor parked: a candidate carrier
-    # answers it ( item 2, 589897abb5).
-    ("Premises validated; verification criteria written. "
-     "No product code was written this pass.", "candidate"),
-    # The same marker inside an OUTCOME row is the row's own claim, which only a
-    # live carrier answers, so its successor files live. This arm is the control
-    # for test_residual_candidate_carrier_names_promote_and_files_no_twin.
-    ("OUTCOME 1: NOT MET \u2014 No product code was written this pass."
-     "\n\nPremises validated.", "pending"),
-], ids=["free-text", "outcome-row"])
-def test_residual_successor_is_routed_like_a_filing(
-        running_daemon, aspirations_write_module, monkeypatch, note, status):
-    """The Layer-D successor passes the routing step an add-goal filing does
-    (owner directive 2026-10-28): the intake route runs on it, and with
-    residual: registered as a detector-lane origin it lands attributed
-    (goal_source cycle-detector) instead of null. Its status follows where the
-    marker sits (589897abb5), and the route keeps that status."""
-    _, port = running_daemon
-    _seed_goal(port)
-    _pass_prior_completion_gates(aspirations_write_module, monkeypatch)
-    routed = []
-    real = aspirations_write_module._route_new_goal
-
-    def _spy(ctx, goal, source):
-        real(ctx, goal, source)
-        routed.append(dict(goal))
-
-    monkeypatch.setattr(aspirations_write_module, "_route_new_goal", _spy)
-    code, _ = _update_goal(port, "g-001-50", "outcome_note", note)
-    assert code == 200
-    code, body = _update_goal(port, "g-001-50", "status", "completed")
-    assert code == 400
-    err = json.loads(body)
-    assert err["successor_filing_status"] == "filed"
-    assert [g["id"] for g in routed] == [err["filed_successor_id"]]
-    assert routed[0]["origin_signal"] == "residual:g-001-50"
-    assert routed[0]["goal_source"] == "cycle-detector"
-    assert routed[0]["status"] == status
+    assert code == 200, f"citing the parked goal must pass: {body}"
 
 
 def test_residual_override_header_passes(running_daemon,
@@ -757,21 +718,18 @@ def test_residual_refusal_does_not_persist_refused_companion(
         running_daemon, aspirations_write_module, monkeypatch):
     """: a residual-work REFUSAL must not persist the companion
     outcome_note it just refused. The g-358-36 RMW applies the companion
-    before the gate (correct — the gate must evaluate the INCOMING note),
-    but on would_block the Layer-D persist (`_atomic_write_jsonl`) commits
-    the mutated `items` with the companion already applied, so the record
-    lands carrying the very text the gate refused. The refusal then strands
-    the agent: the retry has no pre-call note to revise against, and a later
-    plain close is refused AGAIN for the persisted stale note (guard-3738
-    carrier pollution — the refused note names undone work with no live
-    carrier, forever).
+    before the gate (correct — the gate must evaluate the INCOMING note), and
+    a refusal that then wrote the queue committed the companion with it, so
+    the record landed carrying the very text the gate refused. That stranded
+    the agent: the retry had no pre-call note to revise against, and a later
+    plain close was refused AGAIN for the persisted stale note (guard-3738).
 
     Outcomes pinned (all three must hold together):
       1. after the refusal the persisted record's outcome_note is the
          PRE-CALL value, not the refused companion — and the status flip
-         was never committed; the successor IS filed (Layer D intact).
+         was never committed.
       2. a retry riding the SAME companion shape with a revised note citing
-         the filed carrier passes and lands note + flip in one RMW.
+         a goal that holds the rest passes and lands note + flip in one RMW.
       3. the refusal detail names the companion-note route
          (--outcome-note-file) so the caller knows where the note it passed
          actually went (nowhere — it is not on the record).
@@ -795,9 +753,6 @@ def test_residual_refusal_does_not_persist_refused_companion(
     assert code == 400, body
     err = json.loads(body)
     assert err["error"] == "residual_work_blocked", err
-    filed_id = err["filed_successor_id"]
-    assert filed_id, f"expected a filed successor, got: {err}"
-    assert err["successor_filing_status"] == "filed"
 
     # outcome 1 — the record keeps the PRE-CALL note; the refused companion
     # did NOT land, and neither did the status flip.
@@ -814,88 +769,19 @@ def test_residual_refusal_does_not_persist_refused_companion(
         f"(--outcome-note-file): the caller cannot tell where the note it "
         f"passed went.\ndetail: {err['detail']}")
 
-    # outcome 2 — retry with the same shape, revised note citing the filed
-    # carrier: accept path 1 -> 200, note lands with the flip.
-    revised_note = f"{refused_note} Residual carried by {filed_id}."
+    # outcome 2 — retry with the same shape, revised note citing an open
+    # goal: accept path 1 -> 200, note lands with the flip.
+    code, _ = _add_goal(port, {"id": "g-001-60", "title": "Residual: the retry path",
+                               "origin_signal": "residual:g-001-50"},
+                        agent="alpha")
+    assert code == 200
+    revised_note = f"{refused_note} Residual carried by g-001-60."
     code, body = _update_goal(
         port, "g-001-50", "status",
         {"value": "completed", "outcome_note": revised_note})
     assert code == 200, (
-        f"retry citing the filed carrier must pass: {body}")
+        f"retry citing the filed goal must pass: {body}")
     assert _read_goal_field(project_root, "g-001-50", "status") \
         == "completed"
     assert _read_goal_field(project_root, "g-001-50", "outcome_note") \
         == revised_note
-
-
-def test_residual_candidate_carrier_names_promote_and_files_no_twin(
-        running_daemon, aspirations_write_module, monkeypatch):
-    """ outcome 3, end to end against the REAL gate: the only cited
-    carrier is a CANDIDATE (not live) and the marker sits inside an OUTCOME row,
-    so the close stays refused, the refusal detail names the groom promote exit,
-    and Layer D files NO twin of the candidate. A free-text marker no longer
-    refuses here: a candidate carrier answers it since 589897abb5 (g-115-16777
-    item 2), and test_residual_candidate_carrier_answers_a_free_text_marker
-    below pins that end to end. The control is
-    test_residual_successor_is_routed_like_a_filing[outcome-row]: the same row
-    citing nothing files its successor."""
-    project_root, port = running_daemon
-    _seed_goal(port)
-    _pass_prior_completion_gates(aspirations_write_module, monkeypatch)
-    code, _ = _add_goal(port, {"id": "g-001-60", "title": "Idea: carrier",
-                               "status": "candidate",
-                               "origin_signal": "idea:g-001-50"},
-                        agent="alpha")
-    assert code == 200
-    assert _read_goal_field(project_root, "g-001-60", "status") == "candidate"
-    code, _ = _update_goal(
-        port, "g-001-50", "outcome_note",
-        "OUTCOME 1: NOT MET \u2014 No product code was written this pass. "
-        "Residual carried by g-001-60.\n\nPremises validated.")
-    assert code == 200
-
-    code, body = _update_goal(port, "g-001-50", "status", "completed")
-    assert code == 400, body
-    err = json.loads(body)
-    assert err["error"] == "residual_work_blocked"
-    assert err["gate_output"]["marker_in_outcome_row"] is True
-    assert err["gate_output"]["candidate_carriers"] == ["g-001-60"]
-    assert err["filed_successor_id"] is None
-    assert err["successor_filing_status"].startswith("no successor filed"), err
-    assert ("groom-verdict.sh --goal g-001-60 --verdict promote --source world"
-            in err["detail"]), err["detail"]
-
-    live = project_root / "world" / "aspirations.jsonl"
-    twins = [g["id"]
-             for asp in (json.loads(l) for l in live.read_text(
-                 encoding="utf-8").splitlines() if l.strip())
-             for g in asp.get("goals", [])
-             if g.get("origin_signal") == "residual:g-001-50"]
-    assert twins == [], f"a twin of the candidate carrier was filed: {twins}"
-
-
-def test_residual_candidate_carrier_answers_a_free_text_marker(
-        running_daemon, aspirations_write_module, monkeypatch):
-    """ item 2, end to end against the REAL gate: the note above with
-    its marker in free text instead of an OUTCOME row is answered by the
-    candidate carrier, which is parked for grooming, so the close passes. The
-    daemon is the live path (guard-2323); the gate-level twin is
-    core/tests/gates/test_residual_work_candidate_carrier.py."""
-    project_root, port = running_daemon
-    _seed_goal(port)
-    _pass_prior_completion_gates(aspirations_write_module, monkeypatch)
-    code, _ = _add_goal(port, {"id": "g-001-60", "title": "Idea: carrier",
-                               "status": "candidate",
-                               "origin_signal": "idea:g-001-50"},
-                        agent="alpha")
-    assert code == 200
-    code, _ = _update_goal(
-        port, "g-001-50", "outcome_note",
-        "Premises validated; verification criteria written. No product code "
-        "was written this pass. Residual carried by g-001-60.")
-    assert code == 200
-
-    code, body = _update_goal(port, "g-001-50", "status", "completed")
-    assert code == 200, body
-    assert _read_goal_field(project_root, "g-001-50", "status") == "completed"
-    assert _read_goal_field(project_root, "g-001-60", "status") == "candidate"

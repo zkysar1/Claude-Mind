@@ -134,7 +134,7 @@ def grooming_declined(monkeypatch):
 @pytest.fixture(autouse=True)
 def pressure_normal(monkeypatch):
     """Intake pressure reads normal unless a test says otherwise (no live read)."""
-    monkeypatch.setattr(pe, "_worker_pressure_pressured", lambda now: False)
+    monkeypatch.setattr(pe, "_intake_pressured", lambda now: False)
 
 
 def _candidates(n, start_day=1, priority="MEDIUM"):
@@ -220,7 +220,7 @@ def test_every_intake_write_names_the_lane(scripts):
 # ── §3a: intake pressure binds the lane ──────────────────────────────────────
 
 def test_pressure_blocks_non_high_candidates(scripts, monkeypatch):
-    monkeypatch.setattr(pe, "_worker_pressure_pressured", lambda now: True)
+    monkeypatch.setattr(pe, "_intake_pressured", lambda now: True)
     goals, recs = _candidates(4, priority="MEDIUM")
     fake = scripts(records=recs)
     r = pe.cmd_candidate_intake(APPLY, _config(batch=5), [_asp(goals)])
@@ -230,7 +230,7 @@ def test_pressure_blocks_non_high_candidates(scripts, monkeypatch):
 
 
 def test_pressure_allows_high_candidates(scripts, monkeypatch):
-    monkeypatch.setattr(pe, "_worker_pressure_pressured", lambda now: True)
+    monkeypatch.setattr(pe, "_intake_pressured", lambda now: True)
     goals, recs = _candidates(3, priority="HIGH")
     fake = scripts(records=recs)
     r = pe.cmd_candidate_intake(APPLY, _config(batch=5), [_asp(goals)])

@@ -1,14 +1,17 @@
-# Respond Reference Digest (Step 3c, stale user-gate clear, persona, queue, rare Step 5 rows and the Step 4.5 and 7.5e tails)
+# Respond Reference Digest (Step 3c, stale user-gate clear, fresh-eyes surfacing, persona, queue, rare Step 5 rows, Step 6.1 and the Step 4.5 and 7.5e tails)
 
-Referenced from `.claude/skills/respond/SKILL.md` Steps 3c, 4b, 4.5 and 5 and Sub-step 7.5e. Loaded
+Referenced from `.claude/skills/respond/SKILL.md` Steps 3c, 4b, 4.5, 5 and 6 and Sub-step 7.5e. Loaded
 on demand — only before `/start` (Step 3c), when an answered question gated a parked goal (Step 4b
-Pending Questions), when a persona field or the queue format is needed (Step 5's Persona change row,
-Step 4b's close line), when the user replies to a fresh-eyes question or asks for a skill (Step 5's
-Fresh-eyes reply and Skill creation request rows), when the answer needed more than Tier 1 (Step
-4.5 steps 3-5), or when a tool result contradicted the tree (Sub-step 7.5e steps 2-3), never in the
-hot path. Moved word for word from the skill; Step 3c's heading, the stale user-gate clear's trigger
-and its go-ahead-only rule, the Persona change row, a pointer row for each moved Step 5 row, Step
-4.5's steps 1-2 and Sub-step 7.5e's step 1 stay in the skill.
+Pending Questions), when a legacy fresh-eyes question is pending (Step 4b Fresh-Eyes Review
+Surfacing), when a persona field or the queue format is needed (Step 5's Persona change row, Step 4b's
+close line), when the user replies to a fresh-eyes question or asks for a skill (Step 5's Fresh-eyes
+reply and Skill creation request rows), when the user corrected knowledge (Step 6.1 a to f), when the
+answer needed more than Tier 1 (Step 4.5 steps 3-5), or when a tool result contradicted the tree
+(Sub-step 7.5e steps 2-3), never in the hot path. Moved word for word from the skill; Step 3c's
+heading, the stale user-gate clear's trigger and its go-ahead-only rule, the Fresh-Eyes Review
+Surfacing heading and its `fresh_eyes` test, the Persona change row, a pointer row for each moved Step
+5 row, Step 6 item 1's correction test, Step 4.5's steps 1-2 and Sub-step 7.5e's step 1 stay in the
+skill.
 
 ## Step 3c: UNINITIALIZED State Response
 
@@ -62,6 +65,22 @@ Reached only when Step 4.5's tier_used is not "tier-1".
   gating pq was answered because the resolution left `participants:[agent,user]`
   intact.
 
+## Fresh-eyes review surfacing (Step 4b)
+
+Reached only when Step 4b's `fresh_eyes` group is non-empty (a legacy `type: fresh-eyes-review`
+question).
+
+IF `fresh_eyes` is non-empty (use its first entry's `id` as {pq.id}):
+  Surface prominently (once per conversation):
+  "I have a periodic fresh-eyes check waiting for you (id {pq.id}):
+    1. Is the current Self still right?
+    2. Are we working on the right problems?
+   Full briefing at `agents/<agent>/reports/{pq.id}.md`. Reply in this chat or via email;
+   a 'Self is still right' / 'shift focus to X' answer is enough — I'll route it."
+  (The fresh-eyes cadence gate fires every 25 completed goals. While this pq
+   is pending, the next cycle is blocked — resolving it unblocks the cadence.
+   See `.claude/skills/fresh-eyes-review/SKILL.md`.)
+
 ## Persona Configuration Reference
 
 - Persona framework defaults defined in `core/config/profile.yaml` under `persona:`
@@ -93,6 +112,55 @@ Split the user's reply into Self-portion and portfolio-portion. **Self-portion**
 ## Skill creation request (Step 5)
 
 Route through forge pipeline. Pipe `{"find":"<description>"}` to `skill-gap-record.sh`. If a match fits the user's description, create goal: title `"Forge skill: {gap.procedure_name}"`, `skill: "/forge-skill"`, `args: "skill {gap-id}"`, priority MEDIUM, in best-fit aspiration via `aspirations-add-goal.sh`. If none fits, register one through that script (with `encounter`; procedure_name from user description, estimated_value: `medium`, `type`: `utility` or `analytical` — REQUIRED, g-115-3131: `type` gates the forge developmental bar, so an absent value hands that decision to a default rather than to you; per `core/config/skill-gaps.yaml` gap_types, utility = mechanizes an ALREADY-DERIVED procedure → CALIBRATE, analytical = the OUTPUT needs domain-mature judgment → EXPLOIT, the higher bar; unsure → `utility`, which IS the default, so stating it costs nothing), then create the forge goal targeting it. If user was generic ("make a skill" with no specifics), create goal with `skill: "/forge-skill"`, `args: "list"`. Forge-skill gates (curriculum, threshold, stage) apply at execution time — do NOT pre-check here. Confirm: "I'll queue a skill forge for {description}." In UNINITIALIZED state, acknowledge verbally only.
+
+## Step 6.1: user correction (a to f)
+
+Reached only when Step 6 item 1's test fires: the user corrected knowledge.
+
+```
+   a. Identify affected tree nodes via _tree.yaml scan
+   a'. **Broad re-retrieve (G12 / R15)** — a `_tree.yaml` scan only finds
+       affected TREE NODES; reasoning-bank entries, guardrails and
+       pattern signatures that depend on the now-falsified knowledge are
+       invisible to that scan. Sister mechanism to G3 surprise→broad-retrieve
+       (review-hypotheses Step 3.5):
+         Bash: retrieve.sh --category "{correction topic}" --depth deep
+       From the returned JSON, identify entries that depend on or restate
+       the corrected belief. Append IDs to a reconciliation_candidates set:
+         { tree_nodes: [...], reasoning_bank: [rb-NNN, ...],
+           guardrails: [guard-NNN, ...],
+           pattern_signatures: [sig-NNN, ...] }
+       Pass this set into steps b-f below so the update covers ALL stores,
+       not just the tree nodes the scan found.
+       Fail-open: retrieve.sh error → empty reconciliation_candidates, proceed
+       with tree-only update. User correction must not block on retrieval.
+   b. Read those nodes
+   c. Update immediately — user corrections are authoritative
+   d. Set last_update_trigger: {type: "user-correction", session: N}
+   e. Log: "KNOWLEDGE UPDATE (user correction): {node_key} — {summary}"
+   e'. For each rb-NNN / guard-NNN / sig-NNN in
+       reconciliation_candidates whose content directly opposes the
+       correction, mark for review:
+         - rb-NNN: `bash core/scripts/reasoning-bank-update-field.sh <id> status retired`
+         - guard-NNN: `bash core/scripts/guardrails-update-field.sh <id> status retired`
+         - sig-NNN: re-evaluate trigger fit; retire if no longer valid via
+           `bash core/scripts/pattern-signatures-set-status.sh <id> retired`
+       The agent uses judgment — not every candidate IS contradicted; review
+       individually. Log retirements: "RETIRED via user-correction: {id}".
+   f. Archive user correction as experience (the script makes the id, writes the .md,
+      adds the row via `experience-add.sh` and reads it back; exit 0 landed, 4 no_claim:
+      relayed to the claim holder, do no more, 3 not landed: say so; `EXP` closes at line start):
+      bash core/scripts/experience-record.sh --type user_correction --slug "{node_key}" \
+        --category "{node category}" --summary "User corrected: {brief description}" \
+        --nodes "{affected node keys}" --anchor user-statement --anchor prior-belief --body-file - <<'EXP'
+      ## user-statement
+      {exact user message, verbatim}
+      ## prior-belief
+      {what the agent previously believed}
+      ## Impact
+      {which tree nodes were updated, and the impact}
+      EXP
+```
 
 ## Sub-step 7.5e steps 2-3
 

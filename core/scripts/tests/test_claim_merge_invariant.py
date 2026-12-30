@@ -63,7 +63,7 @@ def _merged_pair(a, b):
     """Merge both orders; assert byte commutativity; return one merged dict."""
     ab = cm._merge_goal(a, b)
     ba = cm._merge_goal(b, a)
-    assert json.dumps(ab, sort_keys=True) == json.dumps(ba, sort_keys=True), \
+    assert json.dumps(ab) == json.dumps(ba), \
         "claim merge must stay byte-commutative (guard-907)"
     return ab
 
@@ -308,6 +308,104 @@ def test_the_takeover_listing_itself_survives_the_merge():
               displaced_claims=[{"sid": SID_A, "claimed_at": "2026-08-03T08:00:00"}])
     m = _merged_pair(a, b)
     assert m.get("displaced_claims") == [{"sid": SID_A, "claimed_at": "2026-08-03T08:00:00"}]
+
+
+# --- ended claims: a release, a recurring close, a take-back () ---
+#
+# An entry with `ended` names ONE claim that is over. The endpoints that write it are
+# pinned in test_claim_staleness_takeback.py.
+
+def _ended(sid, at, how="release"):
+    return {"sid": sid, "claimed_at": at, "ended": how}
+
+
+def _held(agent, sid, at, **kw):
+    return _goal(claimed_by=agent, claimed_by_sid=sid, claimed_at=at,
+                 last_modified=kw.pop("last_modified", at), **kw)
+
+
+def test_a_claim_stands_over_an_old_copy_of_the_claim_that_ended_before_it():
+    """Also when that copy is older than the claim's last renewal."""
+    new = _held("bravo", SID_B, "2026-08-03T11:07:36",
+                displaced_claims=[_ended(SID_A, "2026-08-03T07:15:27")])
+    for at in ("2026-08-03T07:15:27", "2026-08-03T06:00:00"):
+        m = _merged_pair(_held("alpha", SID_A, at), new)
+        assert (m["claimed_by"], m["claimed_by_sid"]) == ("bravo", SID_B)
+        assert m["claimed_at"] == "2026-08-03T11:07:36"
+
+
+def test_an_ended_entry_does_not_displace_a_newer_claim_of_the_same_session():
+    """Alpha claimed again after the release bravo's record knows of: two live claims,
+    so the older one stands, as before."""
+    again = _held("alpha", SID_A, "2026-08-03T11:00:00")
+    late = _held("bravo", SID_B, "2026-08-03T11:07:36",
+                 displaced_claims=[_ended(SID_A, "2026-08-03T07:15:27")])
+    assert _merged_pair(again, late)["claimed_by_sid"] == SID_A
+
+
+def test_two_sessions_that_took_turns_are_not_a_tie():
+    """Alpha, bravo, alpha again. The old copy lists alpha's FIRST claim, which says
+    nothing about the third, so alpha's claim stands."""
+    now = _held("alpha", SID_A, "2026-08-03T12:00:00", displaced_claims=[
+        _ended(SID_A, "2026-08-03T08:00:00"), _ended(SID_B, "2026-08-03T10:00:00")])
+    old = _held("bravo", SID_B, "2026-08-03T10:00:00",
+                displaced_claims=[_ended(SID_A, "2026-08-03T08:00:00")])
+    assert _merged_pair(now, old)["claimed_by_sid"] == SID_A
+
+
+def test_a_later_edit_of_an_old_copy_does_not_lose_the_ended_claims():
+    """The old copy is the base (newer last_modified) and brings a list of its own.
+    Without the union the merged record forgets alpha's end, and the next old copy
+    puts alpha's claim back."""
+    new = _held("bravo", SID_B, "2026-08-03T11:07:36",
+                displaced_claims=[_ended(SID_A, "2026-08-03T07:15:27")])
+    other = _ended("33333333-3333-3333-3333-333333333333", "2026-08-01T07:00:00")
+    edited = _held("alpha", SID_A, "2026-08-03T07:15:27",
+                   last_modified="2026-08-03T11:30:00", displaced_claims=[other])
+    m = _merged_pair(new, edited)
+    assert m["claimed_by_sid"] == SID_B
+    assert m["displaced_claims"] == [other, _ended(SID_A, "2026-08-03T07:15:27")]
+    assert _merged_pair(m, _held("alpha", SID_A, "2026-08-03T07:15:27"))["claimed_by_sid"] == SID_B
+
+
+def _other_spelling(goal):
+    """The same record, its displaced entries with their keys in another order."""
+    return dict(goal, displaced_claims=[{k: e[k] for k in sorted(e)}
+                                        for e in goal["displaced_claims"]])
+
+
+def test_two_spellings_of_one_list_merge_to_the_same_bytes():
+    """The store keeps key order, so equal values are not equal bytes: each machine
+    kept its own copy and put it back over the other's, without end (guard-907)."""
+    g = _held("bravo", SID_B, "2026-08-03T11:07:36", displaced_claims=[
+        _ended(SID_A, "2026-08-03T07:15:27"), _ended(SID_C, "2026-08-03T09:00:00")])
+    m = _merged_pair(g, _other_spelling(g))
+    assert m["displaced_claims"] == g["displaced_claims"]
+    assert json.dumps(_merged_pair(m, g)) == json.dumps(_merged_pair(m, _other_spelling(g)))
+
+
+def test_a_merge_leaves_the_writers_bytes_alone():
+    """Machine 1 ends a claim on a goal that already lists one; machine 2 still has the
+    list before that. Two machines, each merging the store's copy into its own and
+    putting what differs, are done after one put."""
+    before = [_ended(SID_A, "2026-08-03T07:15:27")]
+    one = _goal(displaced_claims=before + [_ended(SID_C, "2026-08-03T09:00:00")])
+    two = _goal(displaced_claims=list(before))
+    assert json.dumps(_merged_pair(one, two)) == json.dumps(one)
+    store, mine, puts = one, [two, one], 0
+    for turn in range(16):
+        out = cm._merge_goal(mine[turn % 2], store)
+        puts += json.dumps(out) != json.dumps(store)
+        store = mine[turn % 2] = out
+    assert (puts, json.dumps(store)) == (0, json.dumps(one))
+
+
+def test_the_union_keeps_one_entry_per_session_and_the_five_newest():
+    sids = [f"{n}0000000-0000-0000-0000-000000000000" for n in range(7)]
+    a = _goal(displaced_claims=[_ended(s, f"2026-08-03T0{n}:00:00") for n, s in enumerate(sids[:5])])
+    b = _goal(displaced_claims=[_ended(s, f"2026-08-03T0{n}:30:00") for n, s in enumerate(sids) if n > 3])
+    kept = _merged_pair(a, b)["displaced_claims"]
+    assert [e["claimed_at"][11:16] for e in kept] == ["02:00", "03:00", "04:30", "05:30", "06:30"]
 
 
 def test_same_agent_one_sided_sid_is_not_a_conflict():

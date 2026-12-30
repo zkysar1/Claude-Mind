@@ -52,7 +52,7 @@ their surface in prose, not a structured path list), so a hard block would
 freeze legitimate work on a false positive. This script SURFACES the overlapping
 commit(s) for the LLM to verify ("read the commit; is this goal already
 shipped?") before claiming — the same detective posture as the Phase 0-pre.0c
-stash probe and defer-drift-check.py. Exit is always 0; the only signal is the
+stash probe. Exit is always 0; the only signal is the
 JSON verdict on stdout.
 
 BOARD EXTENSION (g-001-311): the three probes above (git log, uncommitted
@@ -164,7 +164,7 @@ exception-tolerant), guard-645 (field reads default-guarded), guard-614
 shared working tree — the uncommitted probe READS git state, never mutates).
 Reference: g-305-03 (US-03), g-115-1505 (uncommitted in-flight extension),
 g-001-311 (board probe), g-115-2428 (product-repo extension).
-Sibling detective scripts: defer-drift-check.py, unblock-parent-status-sweep.py.
+Sibling detective script: unblock-parent-status-sweep.py.
 """
 
 import argparse

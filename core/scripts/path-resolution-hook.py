@@ -531,8 +531,7 @@ def main():
     # becoming an independent allowed root.
     #
     # Built by the SHARED helper () so bash-path-resolution-hook.py
-    # cannot answer this question differently — order is significant for the
-    # first-match-wins cruft checks below.
+    # cannot answer this question differently.
     allowed_roots = compute_allowed_roots(project_root, paths)
     # Still needed by the virtual-prefix rewrite + the PROJECT_ROOT cruft check
     # below, which reason about PROJECT_ROOT specifically rather than about the
@@ -548,15 +547,32 @@ def main():
     # (cruft prevention — see `.claude/rules/path-resolution.md` "L1 Cruft
     # Prevention" section).
     #
-    # First-match-wins: cruft checks fire only against the FIRST matching
-    # root, then approve_no_mutation() exits. Safe while allowed_roots stay
-    # pairwise disjoint (the default config holds this — PROJECT_ROOT and
-    # AGENT_WRITE_PATH are siblings; WORLD/META are external). If a future
-    # config nests one root inside another, the inner root's cruft check
-    # gets silently bypassed — fix by restructuring to "check all matching
-    # roots before approving" rather than papering over with extra checks.
-    for label, root in allowed_roots:
+    # The INNERMOST root that holds the target decides, then
+    # approve_no_mutation() exits. Roots nest: the default layout keeps WORLD
+    # and META in PROJECT_ROOT/.mind-data, and a conf can name any other folder
+    # of the checkout. In list order PROJECT_ROOT matched first there, so no
+    # WORLD/META check below ever ran, and a configured PROJECT_ROOT/meta was
+    # refused as a literal virtual prefix (). AGENT_WRITE_PATH
+    # entries come last wherever they lie: an extra write root adds reach, it
+    # never lifts a check of the three canonical roots.
+    for label, root in sorted(
+            allowed_roots, key=lambda r: (r[0] == "AGENT_WRITE_PATH", -len(r[1]))):
         if is_under(target, root):
+            # A note one folder too high. The tree's index and every reader look
+            # in <world>/knowledge/tree/, so a note in <world>/tree/ is never
+            # read. Write alone: an Edit works on a file that is already there.
+            if (label == "WORLD_PATH" and tool_name == "Write"
+                    and target.startswith(root + "/tree/")):
+                rest = target[len(root + "/tree/"):]
+                emit_deny(
+                    f"Path-resolution hook (L1) blocked {tool_name} to:\n"
+                    f"  {file_path}\n"
+                    f"The knowledge tree is one folder further down. Its index "
+                    f"and its readers look only in {root}/knowledge/tree/, so a "
+                    f"note under {root}/tree/ is never read.\n"
+                    f"Write the same content to:\n"
+                    f"  {root}/knowledge/tree/{rest}"
+                )
             if label in ("WORLD_PATH", "META_PATH") and is_new_toplevel(target, root):
                 cruft_reason = (
                     f"Path-resolution hook (L1) blocked {tool_name} to:\n"

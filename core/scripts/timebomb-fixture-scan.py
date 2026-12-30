@@ -7,9 +7,9 @@ window (streak/TTL reset, overdue branch, "_since" age check). It passes on
 the day it is authored, then silently flips to the overdue/reset path as
 wall-clock advances past the production boundary -- a deterministic failure
 hours-to-days after authoring, with NO code change. Canonical incident:
-g-115-1141 (test_insight_trigger_gate_reprobe.py hardcoded 2026-05-21,
-aged out of a 24h scan window, 4 failures). guard-566 mandates the
-now-relative idiom; this scanner is the detective half that surfaces drift.
+g-115-1141 (a board-scan test hardcoded 2026-05-21 and aged out of a 24h scan
+window, 4 failures). guard-566 mandates the now-relative idiom; this scanner is
+the detective half that surfaces drift.
 
 Why advisory, not a fail-loud gate: the pattern is NOT reliably grep-detectable.
 Legitimate inert metadata (aspiration `created`), fixed-vs-fixed round-trip
@@ -34,9 +34,8 @@ literal is exempt when ANY of:
      or the line immediately above (author declared it deliberate).
 
 Remediation printed for each suspect: convert to the now-relative idiom
-(mirror `_trigger_timestamp` in test_insight_trigger_sweep_reprobe.py:
   (datetime.now() - timedelta(hours=H)).isoformat(timespec="seconds")
-), OR add `# timebomb-safe: <why this literal is not a now()-relative input>`.
+OR add `# timebomb-safe: <why this literal is not a now()-relative input>`.
 
 Usage:
   py -3 core/scripts/timebomb-fixture-scan.py            # full scan, report, exit 0
@@ -74,8 +73,7 @@ MARKER = "timebomb-safe:"
 
 REMEDIATION = (
     "convert to now-relative idiom "
-    "((datetime.now() - timedelta(...)).isoformat(timespec='seconds'); see "
-    "test_insight_trigger_sweep_reprobe.py::_trigger_timestamp) "
+    "((datetime.now() - timedelta(...)).isoformat(timespec='seconds')) "
     "OR add a '# timebomb-safe: <reason>' marker on the literal's line or "
     "the line above (guard-566 far-past/metadata/fixed-vs-fixed exception)."
 )

@@ -345,10 +345,9 @@ def test_main_apply_no_retry_on_non_duplication_error(monkeypatch, capsys):
 
 # ── Per-member dedup () ──────────────────────────────────────────
 #
-# The old any-open-audit suppression was the same class-keyed latch as the
-# defer-drift lane ( / ). New rule (audit_open_coverage,
-# shared with the defer-drift lane): an open audit covers a flagged id IFF it
-# NAMES that id (title/description, word-boundaried). Uncovered ids get ONE
+# The old any-open-audit suppression latched the whole class ( /
+# ). New rule (audit_open_coverage): an open audit covers a flagged id
+# IFF it NAMES that id (title/description, word-boundaried). Uncovered ids get ONE
 # fresh filing per run.
 
 def _named_audit(goal_id, named_ids, status="pending"):

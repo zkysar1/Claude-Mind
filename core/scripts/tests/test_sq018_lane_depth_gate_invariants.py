@@ -510,6 +510,17 @@ def test_the_wide_driver_population_cannot_reach_the_drain_route():
     assert LANE.choose_route(c) == "singleton"
 
 
+def test_a_parked_check_and_a_parked_drain_are_in_the_lane():
+    """A check and a drain are MEDIUM, so the door parks them as candidates. Counting only
+    pending goals, the lane read empty for ever, and at 15 every close would have filed
+    another drain beside the parked one."""
+    parked = [dict(g, status="candidate") for g in _proposing(15)]
+    c = LANE.census(parked, NOW)
+    assert c["lane_depth"] == 15 and LANE.choose_route(c) == "drain"
+    c = LANE.census(parked + [_drain("g-6-1", "candidate")], NOW)
+    assert c["drain_goal"] == "g-6-1" and LANE.choose_route(c) == "append"
+
+
 def test_closed_goals_are_not_in_the_lane():
     c = LANE.census(_proposing(3) + [_goal("g-9-99", "Maintain: add verify-learning check for z",
                                            status="completed")], NOW)

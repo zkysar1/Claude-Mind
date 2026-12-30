@@ -180,7 +180,8 @@ def test_archive_source_reads_each_machine_index_and_skips_other_harnesses_and_o
                                           "size": len(body), "sha256": "0" * 64, "deleted_at": None}
 
     by_machine = {
-        "m1": dict([put("m1", "a.jsonl", T().call("Bash", CLAIM_TOP, spilled()))]),
+        "m1": dict([put("m1", "a.jsonl", T().call("Bash", CLAIM_TOP, spilled())),
+                    put("m1", "d.jsonl", T().call("Bash", CLAIM_TOP, clean()), harness="claude-code.claude-seat")]),
         "m2": dict([put("m2", "b.jsonl", T().call("Bash", CLAIM_TOP, clean())),
                     put("m2", "c.jsonl", T().call("Bash", CLAIM_TOP, spilled()), harness="claude-code"),
                     put("m2", "old.jsonl", T().call("Bash", CLAIM_TOP, spilled()), mtime=1.0)]),
@@ -191,3 +192,5 @@ def test_archive_source_reads_each_machine_index_and_skips_other_harnesses_and_o
     assert rep["controls"]["transcripts"] == 2
     assert rep["totals"]["claims"] == 2 and rep["totals"]["spilled"] == 1
     assert sorted(rep["by_machine"]) == ["m1", "m2"]
+    rep = C.census(C.archive_sources(dest, "claude-code", 1.7e9), "2026-11-01T00:00:00")
+    assert sorted(rep["by_machine"]) == ["m1", "m2"]  # a seat's own settings folder is Claude Code too

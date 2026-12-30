@@ -243,6 +243,27 @@ def find_blocks(path, text):
             head = line[:hm.start()]
             dq = ends_inside_quote(head) and not ends_inside_quote(head + '"')
             nested = False
+            # SAME-LINE CLOSING QUOTE (): the opener sits inside a
+            # double-quoted string whose closing quote is the very next character
+            # after the match (`echo "python3 - <<'PYEOF'"; cat f.py; echo PYEOF`
+            # — measured on deleted-account-keys-look.sh:48 and
+            # home-owner-name-look.sh:131, both bash -n clean). There is no local
+            # heredoc at all, so no body exists to scan; the loop below ran to EOF
+            # and reported "block never closes" — a standing false FAIL. The
+            #  case above needed a LATER-line closer (`PYEOF")`); this
+            # one closes on the opener's own line, which the loop never checked.
+            # Record it nested_unchecked (counted, never silent). A real local
+            # heredoc is unaffected: its opener is not inside a closing string
+            # (`"$(python3 - <<'PY'` is followed by `)`, not `"`), and with no
+            # closer it stays unterminated, so the lane can still fail.
+            if dq and line[hm.end():hm.end() + 1] == '"':
+                out.append(dict(
+                    kind="heredoc_" + ("quoted" if hm.group(1) else "unquoted"),
+                    line=i + 1, body="",
+                    quarantined=quarantined, unterminated=False,
+                    nested_unchecked=True))
+                i += 1
+                continue
             while j < n and lines[j].strip() != tag:
                 if dq and lines[j].strip().startswith(tag + '"'):
                     nested = True

@@ -132,6 +132,36 @@ def test_a_second_run_changes_nothing():
     assert notes == [] and again == first
 
 
+def without_quotes(settings):
+    """The settings as every release until 2026-12-26 wrote them: no quotes around the project folder."""
+    return json.loads(json.dumps(settings).replace('\\"$CLAUDE_PROJECT_DIR\\"', "$CLAUDE_PROJECT_DIR"))
+
+
+def test_an_installed_file_without_quotes_gets_them_and_no_hook_is_doubled():
+    old = without_quotes(RELEASE)
+    assert old != RELEASE and '\\"$CLAUDE' not in json.dumps(old)
+    old["hooks"]["Stop"].append({"hooks": [{"type": "command", "command": OWN_STOP, "timeout": 11}]})
+    new, notes = migrated(old)
+    assert OWN_STOP in [h["command"] for b in new["hooks"]["Stop"] for h in b["hooks"]], "a deployment's own hook keeps its spelling"
+    new["hooks"]["Stop"].pop()
+    assert new == RELEASE
+    assert len(notes) == len(RELEASE["hooks"]) and all("quotes around the project folder" in n for n in notes), notes
+
+
+def test_a_file_from_before_the_dispatcher_without_quotes_ends_at_the_release_settings():
+    new, _ = migrated(without_quotes(per_slot()))
+    assert new == RELEASE
+
+
+def test_a_registry_hook_written_with_quotes_is_still_the_registrys():
+    """Who copies a registry hook into the file with the quotes that a settings.json needs must not get it run twice."""
+    legacy = per_slot()
+    quoted = PARKED.replace("$CLAUDE_PROJECT_DIR", '"$CLAUDE_PROJECT_DIR"')
+    legacy["hooks"]["PreToolUse"].append({"matcher": "Bash", "hooks": [{"type": "command", "command": quoted, "timeout": 7}]})
+    new, _ = migrated(legacy)
+    assert new == RELEASE
+
+
 def test_a_deployments_own_hooks_stay_where_they_were():
     legacy = per_slot()
     bash_block = next(b for b in legacy["hooks"]["PreToolUse"] if b.get("matcher") == "Bash")

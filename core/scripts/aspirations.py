@@ -323,7 +323,6 @@ from gates.deferred_outcomes import (  # noqa: E402  ()
     validate_value as _deferred_outcomes_validate,
 )
 from gates.intake_route import apply as _intake_route_apply, load_config as _intake_route_config  # noqa: E402
-from gates.closure_evidence import owed_deferral_pairs as _owed_deferral_pairs  # noqa: E402  ()
 from gates.outcome_proof import evaluate_close as _outcome_proof_close_eval  # noqa: E402  (outcome ledger close gate)
 from gates.independent_read import not_by_problem as _not_by_problem  # noqa: E402  ()
 from gates.uncommitted_work import scan_incomplete_warning as _scan_incomplete_warning  # noqa: E402  ()
@@ -1496,7 +1495,8 @@ def _route_new_goal(goal: dict, source: str) -> None:
     agent = os.environ.get("MIND_AGENT", "").strip() or None
     _apply_owner_provenance(goal, _cli_session_mode(),
                             cite_check=_cli_owner_cite_check(source),
-                            user_context=world_user_context(source, agent))
+                            user_context=world_user_context(source, agent),
+                            session_dir=_cli_session_dir())
     _intake_route_apply(goal, config=_intake_route_config(CORE_ROOT.parent, WORLD_DIR),
                         source=source, agent_name=agent)
     _apply_goal_source_default(goal)
@@ -2386,19 +2386,18 @@ def cmd_update_goal(args):
         # Layer-B residual-work gate (; Layer A = Step 8.55 in
         # aspirations-state-update + guard-3601). Refuses status=completed when
         # outcome_note names undone work (the  class — a spec on a
-        # COMPLETED record is invisible to every selector) and no LIVE carrier
-        # is cited. On block, Layer-D files the suggested successor into the
-        # in-memory items and commits it via _write_live_under_lock before
-        # exit 1 — mirror of the defer-gate auto-Unblock below. guard-2323 /
-        # guard-742: the LIVE path is the daemon mirror in
-        # mind_api/src/endpoints/aspirations_write.py (update_goal, in-lock
-        # completed branch) — keep both sides in sync.
+        # COMPLETED record is invisible to every selector) and no open goal that
+        # holds it is cited, or leaves what the owner asked for with a parked one.
+        # It refuses and files nothing: gates/residual_work.py says why.
+        # guard-2323 / guard-742: the LIVE path
+        # is the daemon mirror in mind_api/src/endpoints/aspirations_write.py
+        # (update_goal, in-lock completed branch) — keep both sides in sync.
         if field == "status" and value == "completed":
             from gates.residual_work import (
                 evaluate as _residual_work_eval,
-                find_existing_successor as _rw_find_existing_successor,
-                build_successor_goal as _rw_build_successor,
-                candidate_carrier_remedy as _rw_candidate_remedy,
+                hand_over as _hand_over,
+                reason as _residual_reason,
+                remedy as _residual_remedy,
             )
             rw_override = getattr(args, "override_residual", None)
             # THE OTHER QUEUE — the one that is NOT the --source target
@@ -2406,8 +2405,7 @@ def cmd_update_goal(args):
             # must be selected BY SOURCE: reading the agent queue
             # unconditionally made both arguments identical on a
             # `--source agent` close and the world queue was never loaded,
-            # so every world carrier reported live:false / status:null and
-            # the gate auto-filed duplicates for work already owned.
+            # so every world carrier reported live:false / status:null.
             _rw_other_items = None
             if getattr(args, "source", "world") == "agent":
                 _rw_other_live = WORLD_DIR / "aspirations.jsonl"
@@ -2428,118 +2426,26 @@ def cmd_update_goal(args):
                 other_items=_rw_other_items,
                 world_dir=WORLD_DIR,
                 agent_name=(AGENT_DIR.name if AGENT_DIR else ""),
-                goal_priority=goal.get("priority"),
-                goal_category=goal.get("category"),
             )
             if rw_result.get("would_block"):
                 # : a REFUSAL is a non-mutation (daemon twin in
-                # aspirations_write.py::update_goal). The companion apply
-                # above already swapped goal["outcome_note"] to the INCOMING
-                # note so the gate could evaluate it — restore the pre-call
-                # note BEFORE the _write_live_under_lock persist below
-                # commits `items`, or the record lands carrying the very
-                # text this gate just refused (every later plain close
-                # refused again for it — guard-3738 carrier pollution).
-                # Only the successor is persisted; the caller's note simply
-                # never landed.
+                # aspirations_write.py::update_goal), and this exit persists
+                # nothing. The companion apply above swapped goal["outcome_note"]
+                # to the INCOMING note so the gate could evaluate it: put the
+                # pre-call note back, so no later write of `items` can land it.
                 goal["outcome_note"] = _pre_call_note
-                filed_successor_id = None
-                rw_filing_status = "not_attempted"
-                existing = _rw_find_existing_successor(
-                    items, goal_id, _rw_other_items)
-                if existing is not None:
-                    rw_filing_status = (
-                        f"existing successor {existing.get('id')} pending in "
-                        f"{existing.get('_aspiration_id')} "
-                        f"({existing.get('_source')} queue, strategy="
-                        f"{existing.get('_match_strategy')}) — idempotent "
-                        f"skip; cite it in outcome_note")
-                elif rw_result.get("candidate_carriers"):
-                    # A cited carrier already exists, in status candidate: one
-                    # promote makes it live, so a twin would duplicate it.
-                    rw_filing_status = (
-                        f"no successor filed — cited carrier(s) "
-                        f"{', '.join(rw_result['candidate_carriers'])} in "
-                        f"status candidate; promote one (exit 4)")
-                else:
-                    # Target: the original goal's own aspiration (a residual
-                    # continues that aspiration's work), else first active.
-                    _rw_target = asp
-                    if _rw_target is None or _rw_target.get(
-                            "status") not in (None, "active"):
-                        _rw_target = next(
-                            (a for a in items
-                             if a.get("status") == "active"), None)
-                    if _rw_target is None:
-                        rw_filing_status = ("no target aspiration available "
-                                            "— filing skipped")
-                    else:
-                        # Allocate g-NNN-NN under the target — same live +
-                        # evicted-id max as _file_unblock_under_existing_lock
-                        # ( tombstone awareness).
-                        _rw_asp_num = (_rw_target.get("id", "")
-                                       .replace("asp-", ""))
-                        _rw_max_seq = 0
-                        _rw_live_ids = [g.get("id", "")
-                                        for g in _rw_target.get("goals", [])]
-                        for gid in _rw_live_ids + _all_evicted_ids(_rw_target):
-                            # OPEN-ENDED (guard-1161/guard-2414): a capped capture
-                            # on a longer id silently re-mints a live id.
-                            m = goal_id_patterns.MINT_SEQ_RE.match(gid)
-                            if m:
-                                _rw_max_seq = max(_rw_max_seq,
-                                                  int(m.group(1)))
-                        _warn_on_seq_width_growth(
-                            _rw_target.get("id", ""), _rw_max_seq,
-                            _rw_max_seq + 1)
-                        _rw_new_id = f"g-{_rw_asp_num}-{_rw_max_seq + 1:02d}"
-                        _rw_goal = _rw_build_successor(
-                            goal_id, rw_result, _rw_new_id)
-                        _route_new_goal(_rw_goal,
-                                        getattr(args, "source", "world"))
-                        try:
-                            validate_goal(_rw_goal)
-                            _rw_target.setdefault("goals", []).append(
-                                _rw_goal)
-                            recompute_progress(_rw_target)
-                            _write_live_under_lock(
-                                items,
-                                f"residual-gate filed successor "
-                                f"{_rw_new_id} for {goal_id}")
-                            filed_successor_id = _rw_new_id
-                            rw_filing_status = (f"Filed successor "
-                                                f"{_rw_new_id} in "
-                                                f"{_rw_target.get('id')}")
-                        except (ValueError, OSError) as exc:
-                            rw_filing_status = f"filing failed: {exc}"
-                _rw_remedy = _rw_candidate_remedy(
-                    rw_result, getattr(args, "source", "world"))
-                _rw_remedy_line = f"  4. {_rw_remedy}\n" if _rw_remedy else ""
                 print(
                     f"BLOCKED: closing {goal_id} as 'completed' but its "
-                    f"outcome_note names undone work (markers: "
-                    f"{', '.join(rw_result['matched_markers'])}) with no "
-                    f"live carrier cited. Residual clause: "
+                    f"outcome_note {_residual_reason(rw_result)}. The sentence: "
                     f"\"{(rw_result.get('residual_clause') or '')[:160]}\"\n"
-                    f"Nothing on this write landed — a refusal is a "
-                    f"non-mutation (g-115-12735): the record keeps its "
-                    f"pre-call note, so revise THAT and retry. A companion "
-                    f"note rides the status write via --outcome-note/"
-                    f"--outcome-note-file (g-358-36).\n\n"
-                    f"Either:\n"
-                    f"  1. Cite a live carrier in outcome_note (e.g. "
-                    f"'residual carried by "
-                    f"{filed_successor_id or 'g-NNN-NN'}') and retry\n"
-                    f"  2. Record an explicit owner decline in outcome_note "
-                    f"and retry\n"
-                    f"  3. Pass --override-residual \"<justification>\" "
-                    f"(audited to world/residual-work-overrides.jsonl)\n"
-                    f"{_rw_remedy_line}\n"
-                    f"Residual-gate successor routing: {rw_filing_status}",
+                    f"Nothing on this write landed, so the record keeps its "
+                    f"pre-call note; a companion note rides the status write via "
+                    f"--outcome-note/--outcome-note-file (g-358-36).\n\n"
+                    f"{_residual_remedy(rw_result)}",
                     file=sys.stderr,
                 )
                 sys.exit(1)
-            if rw_override and rw_result.get("matched_markers"):
+            if rw_override and rw_result.get("override_applied"):
                 print(
                     f"[residual-work-gate] --override-residual on "
                     f"{goal_id}: {rw_override}",
@@ -3639,48 +3545,15 @@ def cmd_update_goal(args):
         _goal_field_stamp.stamp_changes(goal, _stamp_before, goal["last_modified"])
         recompute_progress(asp)
         items[asp_idx] = asp
-        # : the close path's owed deferrals (CLI twin of the daemon's
-        # update_goal block in mind_api/src/endpoints/aspirations_write.py,
-        # guard-742/2323). On a REAL transition to completed, any NOT MET outcome
-        # row that defers to another goal owes that carrier a deferred_outcomes
-        # entry — the carrier's closer then answers it. The enumeration reads the
-        # SAME structural rows the closure-evidence gate reads
-        # (gates.closure_evidence.owed_deferral_pairs). The carrier-side gate
-        # (gates.deferred_outcomes, ) stays the enforcement. This append
-        # rides under the LIVE_PATH lock already held; it never refuses the
-        # deferring close for a carrier-side problem.
-        #
-        # SAME-QUEUE ONLY, deliberately (mirror of the daemon's reasoning there):
-        # cmd_update_goal holds ONE lock (LIVE_PATH). A carrier in the OTHER queue
-        # is read without its lock elsewhere, so writing it here is an unlocked
-        # RMW; a second lock acquisition inside the held lock is a deadlock hazard.
-        # Cross-queue carriers keep goal-deferred-outcome-append.sh as their remedy
-        # (it resolves under the carrier's OWN lock). A cross-queue carrier is
-        # skipped here with a stderr note, never silently dropped.
+        # : what this close leaves goes on the record of the goals that hold it, in
+        # this same write and under its lock: the outcomes they now owe, and the owner's mark.
+        # Only a real move to completed, never a repeat close. gates.residual_work.hand_over says
+        # which goals, and why only in this queue. Twin: the daemon's update_goal in
+        # mind_api/src/endpoints/aspirations_write.py (guard-742/2323).
         if (field == "status" and value == "completed"
                 and old_status != "completed"):
-            _owed_note = goal.get("outcome_note") or ""
-            for _carrier_id, _owed_entry in _owed_deferral_pairs(goal, _owed_note):
-                _cfound = find_goal_in_aspirations(items, _carrier_id)
-                if _cfound is None:
-                    print(
-                        f"[owed-deferrals] {goal_id}: carrier {_carrier_id} "
-                        f"not in this queue — left to "
-                        f"goal-deferred-outcome-append.sh (cross-queue remedy)",
-                        file=sys.stderr)
-                    continue
-                _cai, _cgi, _cas = _cfound
-                _cgoal = _cas["goals"][_cgi]
-                _new_list, _do_problems = _deferred_outcomes_resolve_append(
-                    _owed_entry, _cgoal.get("deferred_outcomes"))
-                if _do_problems:
-                    print(
-                        f"[owed-deferrals] {goal_id}: carrier {_carrier_id} "
-                        f"entry not appended ({'; '.join(_do_problems)}) — "
-                        f"carrier answers at its own close",
-                        file=sys.stderr)
-                    continue
-                _cgoal["deferred_outcomes"] = _new_list
+            for _line in _hand_over(goal, items):
+                print(f"[owed-deferrals] {goal_id}: {_line}", file=sys.stderr)
         _write_live_under_lock(items, f"update-goal {goal_id} {field}")
         # §5 ledger (): append the transition row ONLY after the
         # store write committed — a refusal or a failed write leaves no row.

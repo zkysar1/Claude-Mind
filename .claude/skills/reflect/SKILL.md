@@ -113,11 +113,7 @@ Step 0 runs ONCE per /reflect invocation. Context is available to the invoked su
 
 ## Step 0.35: Adversarial Review Check (rb-356 origin)
 
-Originated from the PreCompact-gate release-scope bug: tests passed 15/15 while
-the release predicate was a strict subset of the acquire predicate. The bug
-was only caught by adversarial self-review with verification questions. This
-step automates the trigger so the protocol fires without the user having to
-ask for it.
+Why the trigger is automated: `core/config/rationale/reflect-skill-notes.md` § Step 0.35.
 
 ```
 # Step 0.35: Adversarial Review trigger check — the verdict is Step 0.3's

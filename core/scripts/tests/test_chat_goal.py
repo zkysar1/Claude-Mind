@@ -37,6 +37,15 @@ def test_file_builds_the_fixed_shape_and_files_it():
     assert goal["verification"] == {"outcomes": ["deploy.sh retries 3 times"]}
 
 
+def test_file_reports_the_status_the_writer_gave_and_passes_its_words_on(capsys):
+    """A request that quotes nothing the owner typed is parked. The lane said "in-progress"
+    whatever the writer had answered, and threw its warning away."""
+    parked = json.dumps({"id": "g-310-08", "status": "candidate"})
+    res = cg.file_goal("asp-310", "world", "T", "req", ["x"], run=Runner(out=parked))
+    assert res["status"] == "candidate" and res["goal_id"] == "g-310-08"
+    assert capsys.readouterr().err == "boom"       # what the runner above says on stderr
+
+
 def test_file_refuses_without_up_front_criteria():
     with pytest.raises(ValueError):
         cg.file_goal("asp-1", "agent", "T", "req", [], run=Runner())
@@ -55,13 +64,13 @@ def test_file_passes_an_override_to_the_writer():
 
 def test_a_duplication_refusal_names_the_matched_goals():
     refusal = {"error": "goal_duplication_blocked", "gate_output": {"would_block": True, "checks": [
-        {"name": "detector_repeat", "passed": True, "matches": []},
+        {"name": "recent_completions", "passed": True, "matches": []},
         {"name": "pending_queue", "passed": False, "matches": [{"goal_id": "g-370-12421", "title": "Keeper of the train"}]}]}}
     with pytest.raises(RuntimeError) as e:
         cg.file_goal("asp-1", "world", "T", "req", ["x"], run=Runner(rc=1, out=json.dumps(refusal)))
     msg = str(e.value)
     assert "pending_queue matched g-370-12421 (Keeper of the train)" in msg and "--override-duplication" in msg
-    assert "detector_repeat" not in msg
+    assert "recent_completions" not in msg
 
 
 def test_main_passes_the_override_flag(tmp_path, monkeypatch, capsys):

@@ -390,6 +390,17 @@ class TestBothDirections:
         v, *_ = scan(cs, tmp_path, {"doc.txt": text + "\n"})
         assert v["verdict"] == "CLEAN", v["findings"]
 
+    @pytest.mark.parametrize("text", [
+        _j('x', '@', 'y', '.timer') + " " + _j('tick', '@', 'a', '.timer'),
+        _j('deploy', '@', 'app', '.service') + " " + _j('worker', '@', '0', '.socket'),
+        _j('x', '@', 'y', '.path') + " " + _j('x', '@', 'y', '.target'),
+    ])
+    def test_a_systemd_unit_name_is_not_an_address(self, cs, tmp_path, text):
+        """: a template unit name (tick@a.timer) read a TLD for the suffix and was flagged
+        as an email; a systemd unit suffix is never an email TLD."""
+        v, *_ = scan(cs, tmp_path, {"a/timed_jobs.py": text + "\n"})
+        assert v["verdict"] == "CLEAN", v["findings"]
+
     @pytest.mark.parametrize("name,placeholder", [
         ("my-bucket", True), ("your-bucket-name", True), ("example-bucket-1", True), ("mybucket", True),
         ("<bucket>", True), ("acme-uploads-bucket", False), ("username-exports", False),

@@ -403,8 +403,8 @@ def is_pid_alive(pid: int) -> bool:
     Windows: os.kill(pid, 0) is NOT a liveness probe. Signal 0 is CTRL_C_EVENT,
     so os.kill routes through GenerateConsoleCtrlEvent, which raises
     OSError(errno 9 / winerror 6 ERROR_INVALID_HANDLE) whenever the *calling*
-    process has no console. The daemon is always spawned detached (`disown` /
-    DETACHED_PROCESS) and is therefore console-less — so os.kill(pid, 0) reports
+    process has no console. A daemon can run without one (the pile-up below; one
+    read on 2026-12-26 did have one), and there os.kill(pid, 0) reports
     every live process as DEAD. That false-negative silently defeated BOTH
     orphan-prevention mechanisms that gate on this function — the runtime
     self-supersession reaper (__main__.py) and the spawn-time "already running"

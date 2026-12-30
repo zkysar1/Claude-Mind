@@ -205,7 +205,7 @@ def test_the_tracked_settings_declare_this_hook():
     # This event's declaration only: another event's hook (test_typed_stop_arm.py pins the
     # OnSkillSelected one) is not this test's contract.
     commands = [h["command"] for entry in hooks["ObservationReceived"] for h in entry["hooks"]]
-    assert commands == ["bash $CLAUDE_PROJECT_DIR/core/scripts/observation-received-hook.sh"]
+    assert commands == ['bash "$CLAUDE_PROJECT_DIR"/core/scripts/observation-received-hook.sh']
     assert HOOK.is_file()
 
 

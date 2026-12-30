@@ -54,8 +54,7 @@ The proposing agent files a pending-question with id prefix `l1-taxonomy-`:
 bash core/scripts/pending-questions-add.sh \
     --id "l1-taxonomy-${date}-rename-${old_key}" \
     --question "Rename L1 '${old_key}' to '${new_key}'? ..." \
-    --default-action "no-change" \
-    --priority HIGH
+    --default-action "no-change"
 ```
 
 The pending-question text must include:

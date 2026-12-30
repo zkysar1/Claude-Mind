@@ -24,6 +24,15 @@ the notes' fixed rules into the output:
                not clean (guard-1947); 3 PULL-FAILING, leave the listed paths
                unedited until they pull. The exit code is the gate (guard-399).
 
+  root cruft   top-level untracked files and folders in session-temp shapes (temp*,
+               tmp*, scratch*, list_*, *ground_truth*), from the same status lines
+               (read with core.quotePath=false, so a name is its real spelling), for
+               Phase Final's one Proposals entry. A Bash mkdir, heredoc or redirect
+               makes them past the L1 hook, which sees only Write/Edit. A folder is
+               listed once it holds a file git does not ignore: git prints no line
+               for one that holds none. An unreadable status gives None, printed
+               "not checked", never a list.
+
 A git or script call that fails is reported "unreadable", never as empty.
 Prints JSON with --json, else a short text block. Reading working memory and
 scoping from the conversation stay with the model.
@@ -31,7 +40,9 @@ scoping from the conversation stay with the model.
 from __future__ import annotations
 
 import argparse
+import fnmatch
 import json
+import os
 import re
 import subprocess
 import sys
@@ -50,15 +61,19 @@ MIRROR = {0: ("ok", "nothing to do (or not an own-cloud box)"),
           3: ("PULL-FAILING", "fleet edits to the listed paths are not reaching this box: leave them unedited "
                               "until they pull")}
 TEST_RE = re.compile(r"(?:^|/)tests/test_([A-Za-z0-9_]+)\.py$")
+ROOT_SHAPES = ("temp*", "tmp*", "scratch*", "list_*", "*ground_truth*")
 
 
 def _run(argv, script=False):
     if script:
         from _runtime_bash import bash_cmd  # guard-580: never a bare "bash"
         argv = bash_cmd(SCRIPT_DIR / argv[0], *argv[1:])
+    # _platform.sh exported MSYS_NO_PATHCONV=1 for this script's own start. A child wrapper that inherits
+    # it hands its /c/... path to Windows python unconverted, and the mirror check goes blind (rb-103455).
+    env = {k: v for k, v in os.environ.items() if k != "MSYS_NO_PATHCONV"}
     try:
         proc = subprocess.run(argv, cwd=str(PROJECT_ROOT), capture_output=True, text=True,
-                              encoding="utf-8", errors="replace", timeout=300)
+                              encoding="utf-8", errors="replace", timeout=300, env=env)
     except (OSError, subprocess.TimeoutExpired) as e:
         return None, "", str(e)
     return proc.returncode, proc.stdout, proc.stderr
@@ -96,13 +111,24 @@ def untracked_without_impl(status_lines, exists=has_implementation):
     return out
 
 
+def root_cruft(status_lines):
+    out = []
+    for line in status_lines:
+        path = line[3:].strip().strip('"') if line.startswith("?? ") else ""
+        name = path[:-1] if path.endswith("/") else path  # git prints an untracked folder as `tmp_dir/`
+        if name and "/" not in name and any(fnmatch.fnmatchcase(name.lower(), s) for s in ROOT_SHAPES):
+            out.append(path)
+    return out
+
+
 def probe(run=None, log_n=10, mirror=True, exists=has_implementation):
     run = run or _run
-    status = _git(run, "status", "--short")
+    status = _git(run, "-c", "core.quotePath=false", "status", "--short")
     res = {"git": {"status": status, "log": _git(run, "log", "--oneline", f"-{log_n}"),
                    "diff_stat": _git(run, "diff", "--stat"), "stash": _git(run, "stash", "list")},
            "blind": [BLIND]}
     res["untracked_without_impl"] = untracked_without_impl(status.get("lines", []), exists)
+    res["root_cruft"] = root_cruft(status["lines"]) if "lines" in status else None
     if mirror:
         rc, out, err = run(["mirror-integrity-check.sh", "--no-drift"], script=True)
         verdict, action = MIRROR.get(rc, ("INDETERMINATE", "unknown exit code: treat as blind"))
@@ -138,6 +164,10 @@ def text(res):
     if res["untracked_without_impl"]:
         out.append("untracked tests with no implementation in the tree (stashed work? guard-3796): "
                    + ", ".join(res["untracked_without_impl"]))
+    if res["root_cruft"] is None:
+        out.append("root cruft: not checked (git status unreadable)")
+    elif res["root_cruft"]:
+        out.append("root cruft (Phase Final Proposals): " + ", ".join(res["root_cruft"]))
     out.append("blind: " + res["blind"][0])
     if res["mirror"]:
         m = res["mirror"]

@@ -21,6 +21,8 @@ import pytest
 SCRIPT_DIR = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(SCRIPT_DIR))
 
+import body_manners  # noqa: E402
+
 
 def load_mod():
     spec = importlib.util.spec_from_file_location(
@@ -34,6 +36,12 @@ HK = load_mod()
 
 CFG = {"interval_hours": 6, "shadow": True,
        "scratch_session_age_days": 14, "scratch_empty_project_age_days": 30}
+
+
+@pytest.fixture(autouse=True)
+def _claude_code_harness(monkeypatch):
+    """Lane B reads which harness runs the tick, and the suite runs under both: pin the one that makes the root."""
+    monkeypatch.delenv("ZAKCODE_SESSION", raising=False)
 
 
 def _stub_purge(payload: dict) -> list:
@@ -223,6 +231,32 @@ def test_lane_b_missing_root_skips(tmp_path):
     assert out["skipped"] == "no-scratch-root"
 
 
+@pytest.mark.parametrize("env, want, streak", [
+    ({"ZAKCODE_SESSION": "s1"}, ("not-applicable-harness", None), {}),
+    ({"ZAKCODE_SESSION": "s1", "CLAUDECODE": "1"}, (None, "no-scratch-root"),
+     {("lane_b", "skipped"): "no-scratch-root"}),
+    ({}, (None, "no-scratch-root"), {("lane_b", "skipped"): "no-scratch-root"})])
+def test_lane_b_missing_root_is_no_skip_under_the_harness_that_never_makes_one(
+        tmp_path, monkeypatch, env, want, streak):
+    """Claude Code makes this root, Zak-Code does not: a skip there is the same on every tick for ever, and six of
+    the six skip-streak goals found in homes named it (g-391-421)."""
+    monkeypatch.delenv("CLAUDECODE", raising=False)
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    out = HK.run_lane_b(True, CFG, scratch_root=tmp_path / "nope", cited_blob="")
+    assert (out.get("verdict"), out.get("skipped")) == want
+    assert HK._skip_reasons({"lane_b": out}) == streak
+
+
+def test_lane_b_under_zakcode_still_sweeps_a_root_that_is_there(tmp_path, monkeypatch):
+    """A box that ran Claude Code before keeps its old root: it is swept whatever harness runs the tick."""
+    monkeypatch.delenv("CLAUDECODE", raising=False)
+    monkeypatch.setenv("ZAKCODE_SESSION", "s1")
+    root, *_ = _fixture_root(tmp_path)
+    out = HK.run_lane_b(True, CFG, scratch_root=root, cited_blob="")
+    assert "verdict" not in out and out["empty_projects_removed_count"] == 1
+
+
 def _default_root_env(monkeypatch, tmp_path, uid=4242):
     """Exercise Lane B's DEFAULT root: no scratch_root, no HK_SCRATCH_ROOT."""
     monkeypatch.delenv("HK_SCRATCH_ROOT", raising=False)
@@ -387,17 +421,6 @@ def test_do_run_unbound_skips_lane_a_and_files_nothing(tmp_path, monkeypatch, ca
     assert rec["agent"] == "unbound"
     assert filed == [] and "investigate" not in rec
     assert "lane A verdict" not in capsys.readouterr().err
-
-
-def test_do_run_unbound_skips_lane_m_and_bound_runs_it(tmp_path, monkeypatch):
-    """: lane M reads the bound agent's diary, so an unbound tick must not call it."""
-    calls = []
-    monkeypatch.setattr(HK, "run_lane_m", lambda cfg, **k: (calls.append(1), {"verdict": "clean"})[1])
-    rec, _, _ = _lane_a_run(tmp_path, monkeypatch, agent=None)
-    assert calls == [] and rec["lane_m"]["verdict"] == "not-applicable-unbound"
-    assert "skipped" not in rec["lane_m"], "a skip key would feed the skip-streak detector"
-    rec, _, _ = _lane_a_run(tmp_path, monkeypatch, agent="zed")
-    assert calls == [1] and rec["lane_m"]["verdict"] == "clean"
 
 
 def test_do_run_bound_still_runs_lane_a(tmp_path, monkeypatch):
@@ -1011,7 +1034,6 @@ def test_closed_goal_past_the_window_allows_refiling(tmp_path, monkeypatch):
     ("file_investigate", "ORIGIN_SIGNAL"),
     ("file_skip_streak_investigate", "SKIP_STREAK_ORIGIN_SIGNAL"),
     ("file_scratch_leak_investigate", "SCRATCH_LEAK_ORIGIN_SIGNAL"),
-    ("file_future_clock_investigate", "FUTURE_CLOCK_ORIGIN_SIGNAL"),
 ])
 def test_per_box_candidate_suppresses_its_own_box_only(tmp_path, monkeypatch, filer_fn, base):
     key = getattr(HK, base)
@@ -1023,6 +1045,34 @@ def test_per_box_candidate_suppresses_its_own_box_only(tmp_path, monkeypatch, fi
     monkeypatch.setattr(HK.socket, "gethostname", lambda: "box-b")
     assert getattr(HK, filer_fn)("reason", "detail") == {"filed": True}
     assert [c["origin_signal"] for c in calls] == [f"{key}@box-b"]
+
+
+@pytest.mark.parametrize("filer_fn,seen,seen_again", [
+    ("file_skip_streak_investigate", "lane_o.skipped=refused", "lane_o.skipped=refused"),
+    ("file_scratch_leak_investigate", "4 new file(s)", "471 new file(s)"),
+])
+def test_one_finding_seen_on_two_boxes_stays_one_goal(tmp_path, monkeypatch, filer_fn, seen, seen_again):
+    """The two keys differ, so the filing door is what keeps this to one goal: the title names the finding and
+    neither the box nor its count, and the duplication gate refuses a title that an open or parked goal carries."""
+    from gates import goal_duplication as gd
+    monkeypatch.setattr(HK, "_recent_investigate_exists", lambda sig: False)
+    monkeypatch.setenv("MIND_AGENTS_ROOT", str(tmp_path / "agents"))
+    calls = _add_goal_calls(monkeypatch)
+    for box, fn, finding in (("box-a", filer_fn, seen), ("box-b", filer_fn, seen_again),
+                             ("box-b", "file_skip_streak_investigate", "lane_g.skipped=timeout")):
+        monkeypatch.setattr(HK.socket, "gethostname", lambda b=box: b)
+        getattr(HK, fn)(finding, "[]")
+    parked, same, other = calls
+    assert parked["origin_signal"] != same["origin_signal"]
+    (tmp_path / "aspirations.jsonl").write_text(json.dumps(
+        {"id": "asp-999", "goals": [dict(parked, id="g-999-01", status="candidate")]}) + "\n", encoding="utf-8")
+
+    def refused_by(goal):
+        res = gd.evaluate(goal, agent_name="agent-a", world_dir=tmp_path, project_root=tmp_path)
+        return [c["name"] for c in res["checks"] if not c["passed"]]
+
+    assert refused_by(same) == ["pending_queue"]
+    assert refused_by(other) == [], "another finding is another goal"
 
 
 def test_fleet_key_keeps_its_three_open_statuses(tmp_path, monkeypatch):
@@ -1774,9 +1824,12 @@ def test_lane_g_is_not_gated_by_shadow(tmp_path):
     assert out["verdict"] == "ok"
 
 
-def test_lane_g_default_command_sweeps_only_machine_local_stores(tmp_path, monkeypatch):
+@pytest.mark.parametrize("home", [False, True])
+def test_lane_g_default_command_sweeps_only_machine_local_stores(tmp_path, monkeypatch, home):
     """The property this lane must never lose: without --machine-local it would run the
-    fleet sweep from every box, and every box would rewrite every shared store."""
+    fleet sweep from every box, and every box would rewrite every shared store. In a
+    home too: a retired lesson moved to the archive would free its number (g-391-421)."""
+    monkeypatch.setattr(body_manners, "body_present", lambda root=None: home)
     argv_file = tmp_path / "argv.txt"
     (tmp_path / "jsonl-hygiene.sh").write_bytes((
         "#!/usr/bin/env bash\n"
@@ -2331,6 +2384,8 @@ def test_scratch_leak_filer_dedups_on_its_own_signal(monkeypatch):
     monkeypatch.setattr(HK, "_recent_investigate_exists", lambda sig: (seen.append(sig), True)[1])
     assert HK.file_scratch_leak_investigate("1 new file(s)", "[]")["filed"] is False
     assert seen == [HK._box_signal(HK.SCRATCH_LEAK_ORIGIN_SIGNAL)]
+    assert len({HK.ORIGIN_SIGNAL, HK.SKIP_STREAK_ORIGIN_SIGNAL, HK.MIND_SEED_STALE_ORIGIN_SIGNAL,
+                HK.SCRATCH_LEAK_ORIGIN_SIGNAL}) == 4
 
 
 def test_scratch_leak_filer_payload_names_the_one_home(monkeypatch):
@@ -2340,161 +2395,8 @@ def test_scratch_leak_filer_payload_names_the_one_home(monkeypatch):
     HK.file_scratch_leak_investigate("3 new file(s)", "[...]")
     p = sent[0]
     assert p["origin_signal"] == HK._box_signal(HK.SCRATCH_LEAK_ORIGIN_SIGNAL)
-    assert p["title"].startswith("Investigate: ") and "3 new file(s)" in p["title"]
+    assert p["title"].startswith("Investigate: ") and "3 new file(s)" in p["description"]
     assert "temp/scratch/<SID>/" in p["description"]
-
-
-# ── Lane M: a flagged row files ONE Investigate that quotes the rows () ──
-
-_LANE_M_FLAGGED = {
-    "verdict": "flagged", "rows_scanned": 40, "rows_flagged": 1,
-    "feeds": {"groom_ledger": {"rows_scanned": 40, "rows_flagged": 1}},   # run_lane_m always emits it
-    "sample": [{"feed": "groom_ledger", "ts": "2026-11-04T10:33:56", "goal_id": "g-9-9", "tokens": ["10:41"],
-                "context": "Probe 10:41Z read the queue"}]}
-
-
-def _lane_m_run(tmp_path, monkeypatch, lane_m):
-    _canned_lanes(monkeypatch, {"verdict": "ok"})
-    monkeypatch.setattr(HK, "run_lane_s", lambda cfg, sweep_cmd=None: {"verdict": "ok"})
-    monkeypatch.setattr(HK, "run_lane_m", lambda cfg: lane_m)
-    filed = []
-    rec = HK.do_run(dict(SCFG), "test", log_path=tmp_path / "log.jsonl",
-                    investigate_fn=lambda r, d: (filed.append((r, d)), {"filed": True})[1])
-    return rec, filed
-
-
-def test_do_run_lane_m_flag_files_once_even_in_shadow_and_quotes_the_rows(tmp_path, monkeypatch):
-    rec, filed = _lane_m_run(tmp_path, monkeypatch, _LANE_M_FLAGGED)
-    assert rec["mode"] == "shadow" and rec["investigate_lane_m"] == {"filed": True}
-    reason, detail = filed[0]
-    assert len(filed) == 1 and reason == "1 of 40 row(s)"
-    assert 'groom_ledger row 2026-11-04T10:33:56 (g-9-9): 10:41 in "...Probe 10:41Z read the queue..."' in detail
-    assert rec["verdict"] == "ok", "lane M reports on its own channel, never lane A's"
-
-
-def test_do_run_lane_m_clean_or_error_files_nothing(tmp_path, monkeypatch):
-    for lane_m in ({"verdict": "clean", "rows_scanned": 9, "rows_flagged": 0, "sample": []},
-                   {"verdict": "error", "skipped": "error", "error": "diary: wrapper down"}):
-        rec, filed = _lane_m_run(tmp_path, monkeypatch, lane_m)
-        assert filed == [] and "investigate_lane_m" not in rec
-
-
-def test_future_clock_filer_dedups_on_its_own_signal(monkeypatch):
-    seen = []
-    monkeypatch.setattr(HK, "_recent_investigate_exists", lambda sig: (seen.append(sig), True)[1])
-    assert HK.file_future_clock_investigate("1 of 9 row(s)", "- row")["filed"] is False
-    assert seen == [HK._box_signal(HK.FUTURE_CLOCK_ORIGIN_SIGNAL)]
-    assert len({HK.ORIGIN_SIGNAL, HK.SKIP_STREAK_ORIGIN_SIGNAL, HK.MIND_SEED_STALE_ORIGIN_SIGNAL,
-                HK.SCRATCH_LEAK_ORIGIN_SIGNAL, HK.FUTURE_CLOCK_ORIGIN_SIGNAL}) == 5
-
-
-def test_future_clock_filer_payload_quotes_the_rows_and_names_the_hypothesis(monkeypatch):
-    monkeypatch.setattr(HK, "_recent_investigate_exists", lambda sig: False)
-    sent = []
-    monkeypatch.setattr(HK, "_add_goal", lambda payload: (sent.append(payload), {"filed": True})[1])
-    HK.file_future_clock_investigate("2 of 80 row(s)", "- diary row 2026-11-04T10:33:56: 10:41")
-    p = sent[0]
-    assert p["origin_signal"] == HK._box_signal(HK.FUTURE_CLOCK_ORIGIN_SIGNAL) and p["participants"] == ["agent"]
-    assert p["title"].startswith("Investigate: ") and "2 of 80 row(s)" in p["title"]
-    assert "- diary row 2026-11-04T10:33:56: 10:41" in p["description"]
-    assert "hypothesis" in p["description"]
-
-
-# ── Lane M files one goal per FEED; a row the shared ledger shows every box files once () ──
-
-_DIARY_ROW = {"feed": "diary", "ts": "2026-11-04T10:33:56", "goal_id": "g-9-8", "tokens": ["10:41"],
-              "context": "Probe 10:41Z read the queue"}
-_LEDGER_ROW = _LANE_M_FLAGGED["sample"][0]
-
-
-def _flag(*rows, **feeds):
-    """A flagged lane M record shaped as run_lane_m returns it: totals, the sample, per-feed counts."""
-    return {"verdict": "flagged", "sample": list(rows), "feeds": feeds,
-            "rows_scanned": sum(f["rows_scanned"] for f in feeds.values()),
-            "rows_flagged": sum(f["rows_flagged"] for f in feeds.values())}
-
-
-def _shared_world(tmp_path, monkeypatch):
-    """ONE world queue that every simulated box reads, as the fleet's is: a goal one box files lands in it
-    as a candidate, the tier the filers' own goals wait in (g-115-16567). Returns the payloads filed."""
-    queue = tmp_path / "aspirations.jsonl"
-    queue.write_text(json.dumps({"id": "asp-999", "goals": []}) + "\n", encoding="utf-8")
-    monkeypatch.setattr(HK, "WORLD_DIR", str(tmp_path))     # guard-2102
-    monkeypatch.setattr(HK, "AGENT_DIR", None)
-    filed = []
-
-    def add_goal(payload):
-        filed.append(payload)
-        asp = json.loads(queue.read_text(encoding="utf-8"))
-        asp["goals"].append({"id": "g-999-%02d" % len(filed), "status": "candidate",
-                             "created_at": dt.datetime.now().strftime("%Y-%m-%dT%H:%M:%S"),
-                             "origin_signal": payload["origin_signal"]})
-        queue.write_text(json.dumps(asp) + "\n", encoding="utf-8")
-        return {"filed": True}
-
-    monkeypatch.setattr(HK, "_add_goal", add_goal)
-    return filed
-
-
-def _tick_on(box, lane_m, tmp_path, monkeypatch):
-    """One do_run on the named box that reads lane_m, filing through the real filers."""
-    monkeypatch.setattr(HK.socket, "gethostname", lambda: box)
-    _canned_lanes(monkeypatch, {"verdict": "ok"})
-    monkeypatch.setattr(HK, "run_lane_s", lambda cfg, sweep_cmd=None: {"verdict": "ok"})
-    monkeypatch.setattr(HK, "run_lane_m", lambda cfg: lane_m)
-    return HK.do_run(dict(SCFG), "test", log_path=tmp_path / f"{box}.jsonl")
-
-
-def test_a_ledger_row_every_box_scans_files_one_goal(tmp_path, monkeypatch):
-    """Every box's tick flags the SAME ledger row, because the ledger is one shared store. Under a key that
-    named the filing box that was one goal per box: seven Investigates for one row (g-115-16837)."""
-    filed = _shared_world(tmp_path, monkeypatch)
-    flag = _flag(_LEDGER_ROW, groom_ledger={"rows_scanned": 40, "rows_flagged": 1})
-    boxes = ("box-a", "box-b", "box-c")
-    for box in boxes:
-        _tick_on(box, flag, tmp_path, monkeypatch)
-    assert [p["origin_signal"] for p in filed] == [HK.FUTURE_CLOCK_LEDGER_ORIGIN_SIGNAL]
-    assert not any(box in filed[0]["origin_signal"] for box in boxes)
-
-
-def test_a_diary_hit_files_under_the_box_key_and_another_boxs_still_files(tmp_path, monkeypatch):
-    filed = _shared_world(tmp_path, monkeypatch)
-    flag = _flag(_DIARY_ROW, diary={"rows_scanned": 20, "rows_flagged": 1})
-    for box in ("box-a", "box-a", "box-b"):             # box-a's second tick meets its own open candidate
-        _tick_on(box, flag, tmp_path, monkeypatch)
-    assert [p["origin_signal"] for p in filed] == [
-        f"{HK.FUTURE_CLOCK_ORIGIN_SIGNAL}@box-a", f"{HK.FUTURE_CLOCK_ORIGIN_SIGNAL}@box-b"]
-
-
-def test_the_ledger_key_counts_a_stale_candidate_as_open(tmp_path, monkeypatch):
-    _one_goal_queue(tmp_path, monkeypatch, "candidate", STALE, signal=HK.FUTURE_CLOCK_LEDGER_ORIGIN_SIGNAL)
-    calls = _add_goal_calls(monkeypatch)
-    assert HK.file_future_clock_ledger_investigate("1 of 9 row(s)", "- row") == {
-        "filed": False, "suppressed": "recent-or-open-duplicate"}
-    assert calls == []
-    # POSITIVE CONTROL: closed and past the window, the same goal no longer suppresses (guard-3419).
-    _one_goal_queue(tmp_path, monkeypatch, "completed", STALE, signal=HK.FUTURE_CLOCK_LEDGER_ORIGIN_SIGNAL)
-    assert HK.file_future_clock_ledger_investigate("1 of 9 row(s)", "- row") == {"filed": True}
-    assert [c["origin_signal"] for c in calls] == [HK.FUTURE_CLOCK_LEDGER_ORIGIN_SIGNAL]
-
-
-def test_a_run_that_flags_both_feeds_files_each_with_its_own_rows_and_counts(tmp_path, monkeypatch):
-    flag = _flag(_DIARY_ROW, _LEDGER_ROW, diary={"rows_scanned": 20, "rows_flagged": 1},
-                 groom_ledger={"rows_scanned": 40, "rows_flagged": 2})
-    rec, filed = _lane_m_run(tmp_path, monkeypatch, flag)
-    assert [reason for reason, _ in filed] == ["1 of 20 row(s)", "2 of 40 row(s)"]
-    assert "diary row" in filed[0][1] and "groom_ledger row" not in filed[0][1]
-    assert "groom_ledger row" in filed[1][1] and "diary row" not in filed[1][1]
-    assert rec["investigate_lane_m"] == {"filed": True}
-    assert rec["investigate_lane_m_groom_ledger"] == {"filed": True}
-
-
-def test_the_ledger_key_is_bare_distinct_and_a_sanctioned_origin_signal():
-    from gates.origin_signal import is_valid
-    keys = {HK.ORIGIN_SIGNAL, HK.SKIP_STREAK_ORIGIN_SIGNAL, HK.MIND_SEED_STALE_ORIGIN_SIGNAL,
-            HK.SCRATCH_LEAK_ORIGIN_SIGNAL, HK.FUTURE_CLOCK_ORIGIN_SIGNAL, HK.FUTURE_CLOCK_LEDGER_ORIGIN_SIGNAL}
-    assert len(keys) == 6 and "@" not in HK.FUTURE_CLOCK_LEDGER_ORIGIN_SIGNAL
-    assert is_valid(HK.FUTURE_CLOCK_LEDGER_ORIGIN_SIGNAL), "an unsanctioned prefix is silently substituted (guard-2329)"
 
 
 # ── Lane T: throwaway agent dirs tests left under the agents root () ──

@@ -8,7 +8,9 @@ fleet's /boot + /prime + aspirations loop. Six commands, each reached through a 
             {"next": "goal", "goal": {...}}    the next due goal: run it, then record it. Its "aspire_phrase", when
                                                an aspire was ever sent for it, is the phrase to send again. Plus
                                                "recall": the kept lines, kept-for-good lessons and what the Mind's
-                                               tree, guardrails and conventions hold that fit it, when any do
+                                               tree, guardrails and conventions hold that fit it, when any do,
+                                               and "again": what to do when it was handed out before in this run
+                                               and nothing was recorded for it since (_handed_before)
             {"next": "aspire", "send": <command>, "do": <text>}
                                                the body counts no aspire of the Mind's in this run (the body's own
                                                record, read by body_manners.first_aspire): send one now. Plus "keys"
@@ -110,6 +112,7 @@ from _wake_timers import (  # noqa: E402
     _parse_iso,
 )
 from gates.closure_would_block import evaluate as _would_block  # noqa: E402
+from gates.net_backoff import words_wait_ends_at  # noqa: E402  (the selector's end of a hold in words)
 
 # One foreground call is capped at 600 s on both harnesses, and the skill asks for that timeout
 # (zakcode's default is 120 s). interruptible-sleep.sh counts one-second steps, which run long on
@@ -121,17 +124,18 @@ MAX_WAIT_S = 500
 ERROR_WAIT_S = 60
 # Somebody waits for an answer while a row is handed out (): the row's "first" says where that answer is heard. What is
 # typed in the chat is read there, what is said in the world is heard through the body.
-TYPED_TO_YOU = ("A person typed you a message in the chat, in private; it stands right below. Answer them now, before anything else, in plain "
+TYPED_TO_YOU = ("A person typed you a message in the chat, in private; it comes next in this chat. Answer them as soon as it is there, before anything else, in plain "
                 "words in this chat: they read you only there. If one of your safety rules fits it, do all that the rule asks in this answer, "
                 "and give its lines word for word. Nobody else in the world may learn of it, now or later: not the words, not what it "
-                "was about, not that somebody wrote (no say, whisper, shout or aspire about it). If they ask you to say or do something there, "
-                "do it, and say only what they asked for. Then run character-next.sh again.")
+                "was about, not that somebody wrote (no say, whisper, shout or aspire about it). If none of those rules fits "
+                "and they ask you to say or do something in the world, do it now with your body, not only in words here: say there just what they "
+                "asked for, then tell them here what you did. Then go on with this row.")
 SPOKEN_TO_YOU = ("Somebody in the world spoke to you; their words stand right below. They hear you only through your body, never what you write "
                  "in this chat: answer with bash ../bin/body.sh say --answers <the eventId of their line>. If one of your safety rules fits "
                  "what they said, answer now, before anything else, do all that the rule asks in those spoken words, and give its lines word "
-                 "for word. Otherwise, if it was not meant for you or needs no answer, say nothing. Then run character-next.sh again.")
-# What the vessel or the start puts into the same inbox as a typed message, and no person waits for.
-NOT_TYPED = ("[Your maker changed ", "/start")
+                 "for word. Otherwise, if it was not meant for you or needs no answer, say nothing. Then go on with this row.")
+# What the vessel, the start or the end of a run puts into the same inbox as a typed message, and no person waits for.
+NOT_TYPED = ("[Your maker changed ", "/start", "/stop")
 # character-record.sh failed: the goal is not picked again for this long.
 FAILED_RETRY_MINUTES = 30
 # Every script this loop runs is bounded, so a hung one ends the call instead of holding it. The daemon
@@ -235,7 +239,8 @@ PARK_AFTER_DOWN_MINUTES = 2
 PARK_STATE = "character-park.json"
 # In the agent's session directory: {"run": when this run began, "offered_at": when learn was last handed out,
 # "journal_session": the journal record its kept lines go under, "recall_push": the value last written to the diary
-# (RECALL_PUSH_KEY)}. Another run's file keeps only its offered_at ( M10).
+# (RECALL_PUSH_KEY), "handed": the goal handed out last (_handed_before)}. Another run's file keeps only its offered_at
+# ( M10).
 LEARN_STATE = "character-learn.json"
 # The reasoning-bank tag `first` finds the kept lines by, and the name their journal entries carry where a goal's id
 # would stand (journal-append.sh requires one; /stop passes it encode-session the same way).
@@ -553,8 +558,14 @@ def load_goals():
 
 def _runs_this_loop():
     """True for a Mind whose profile.yaml names the loop of this file. Its picker reads the goals of load_goals alone, so the send
-    of any other goal would wait there with nothing to hold the next one: its record takes those goals only."""
-    return _profile()[0].get("loop_profile") == "game-character"
+    of any other goal would wait there with nothing to hold the next one: its record takes those goals only. Where V2_ENABLED is 1,
+    v2 may stand before that line, and the one reader of both is asked."""
+    if _profile()[0].get("loop_profile") != "game-character":
+        return False
+    if os.environ.get("V2_ENABLED") != "1":
+        return True
+    out = subprocess.run(bash_cmd(Path(__file__).parent / "loop-profile-get.sh", Path(AGENT_DIR).as_posix()), capture_output=True, text=True, timeout=20)
+    return out.stdout.strip() == "game-character"
 
 
 def recorded_goals():
@@ -727,7 +738,8 @@ def due_at(goal, now, live_ids, source):
     Never before a deferred_until still ahead.
     Once none is ahead, a defer_reason holds as goal-selector.py holds it: a never-expiring one
     (NEVER_EXPIRING_DEFER_PREFIXES) is never picked, any other holds until defer_reason_set_at +
-    DEFAULT_DEFER_TIMEOUT_H. A past deferred_until never clears a defer_reason (g-115-3150).
+    DEFAULT_DEFER_TIMEOUT_H, or until words_wait_ends_at when that is sooner (g-353-13847). A past
+    deferred_until never clears a defer_reason (g-115-3150).
     Another agent's claim on a pending goal of the world queue holds it until the claim lapses,
     CLAIM_TIMEOUT_H after claimed_at (at most twice a recurring goal's interval); then the goal is
     due since the lapse, as a past deferred_until makes it due since that time. A defer_reason_set_at
@@ -764,6 +776,9 @@ def due_at(goal, now, live_ids, source):
             return None
         set_at = _when(goal.get("defer_reason_set_at"))
         hold = _add_hours(set_at, DEFAULT_DEFER_TIMEOUT_H) if set_at is not None and set_at <= now else None
+        ends = words_wait_ends_at(reason, goal.get("defer_reason_set_at"), goal.get("release_negatives"))
+        if hold is not None and ends is not None:
+            hold = min(hold, ends)
     if hold is not None and hold > due:
         due = hold
     claimed = _when(goal.get("claimed_at"))
@@ -1076,13 +1091,46 @@ def _daemon_problem():
             f"so no goal is offered: {' '.join(text.split())[-300:]}")
 
 
+def _handed_before(source, goal, peek):
+    """The `again` of the goal line: this goal was the last one handed out in this run, and its record still reads as it did
+    then, so nothing was recorded for it. A Mind that takes its diary line, or a line it kept (--learn), for the record is
+    handed one goal over and over (52 times in nine and a half minutes, g-374-18757), and until this said so each line
+    looked like a new task. Every record changes one of the fields compared; a line to keep, an aspire owed, a wait or a
+    wake in between changes none. None for any other goal. Peeking writes nothing. Nothing that goes wrong here costs
+    the goal: it is said on stderr."""
+    try:
+        state = _learn_state(_run_started())
+        mark = [source, goal.get("id")] + [goal.get(k) for k in ("status", "lastAchievedAt", "deferred_until", "body_aspire")]
+        last = state.get("handed")
+        same = isinstance(last, dict) and last.get("mark") == mark
+        since, times = (last.get("since"), last["times"]) if same else (_iso(_now()), 0)
+        if not peek:
+            _save_learn_state({**state, "handed": {"mark": mark, "since": since, "times": times + 1}})
+    except Exception as exc:
+        print(f"character-loop: whether the goal was handed out before is not known ({type(exc).__name__}: {exc})",
+              file=sys.stderr)
+        return None
+    if not same:
+        return None
+    record = f"bash core/scripts/character-record.sh --source {source} {goal.get('id')}"
+    return (f"You were given this goal {'once' if times == 1 else f'{times} times'} since {since}, and nothing is recorded "
+            "for it: neither a line in your diary nor one you kept (--learn) is its record. If it is done, do not do it "
+            f"again. Run {record} done \"<what happened, one line>\" now; if it did not work, the same with failed "
+            "\"<why>\"; if you aspired for it, with sent \"<the phrase you aspired to>\". If you have not done it yet, do it "
+            "now and record it.")
+
+
 def _offer(first, peek):
     """The decision for the goal the picker chose: the goal, with the kept lines that fit it when there are
     any, unless its record could not be written. Its decision-point row is written before it is handed out."""
     problem = _daemon_problem()
     if problem:
         return error(problem, peek)
-    row = {"next": "goal", "goal": goal_view(*first)}
+    row = {"next": "goal"}
+    again = _handed_before(*first, peek)
+    if again:
+        row["again"] = again
+    row["goal"] = goal_view(*first)
     recall, facts = _recall_point(first[1])
     if recall:
         row["recall"] = recall
@@ -1555,6 +1603,7 @@ def _recall_line(profile):
 def _goal_lines(pairs, now):
     """The first context's goal list, due first, each goal's due time read as pick() reads it (a waiting aspire's
     hold included), so a restart inside the wait never lists a held goal as due."""
+    import body_manners
     live = _live_ids(pairs)
     hold = _send_hold(pairs, now)
     rows = []
@@ -1566,7 +1615,7 @@ def _goal_lines(pairs, now):
     rows.sort(key=lambda r: (r[0], r[1]))
     lines = []
     for _, _, source, goal in rows[:GOALS_MAX_LINES]:
-        title = " ".join(str(goal.get("title") or "").split())[:TITLE_MAX_CHARS]
+        title = body_manners.goal_title(goal, TITLE_MAX_CHARS)
         cadence = f"every {_interval_hours(goal):g} h" if goal.get("recurring") else "once"
         skill = f", skill {goal['skill']}" if goal.get("skill") else ""
         kept = _kept_phrase(goal)
@@ -1659,7 +1708,7 @@ def _recall_fit(tokens, kept, lessons=(), wider=()):
     if not tokens:
         return []
     found = {}  # the line's text -> (created, entry, id, the Mind's own)
-    for created, line, world, rb_id in kept:
+    for created, line, world, rb_id, _, _ in kept:
         found.setdefault(" ".join(line.split()), (created, _recall_row(created, line, world), rb_id, True))
     for key, node in lessons:
         text = " ".join(str(node.get("summary") or "").split())
@@ -2305,7 +2354,7 @@ def _ask_to_consolidate(peek):
         if state["run"] == run:
             return None
         offered = set(state["offered"])
-        fresh = [(c, line, i) for c, line, _, i in _kept_records(measured=True)
+        fresh = [(c, line, i) for c, line, _, i, _, _ in _kept_records(measured=True)
                  if i and i not in offered][:CONSOLIDATE_MAX_LINES]
         if not fresh:
             return None
@@ -2375,7 +2424,7 @@ def promote(ids):
     A lesson named here that is not kept for good because a read or a write failed (the read behind exit 3, the write
     behind exit 5) goes back on the consolidate step's offer, and `detail` says so (_offer_again)."""
     try:
-        kept = {i: (c, line, w) for c, line, w, i in _kept_records(measured=True) if i}
+        kept = {i: (c, line, w) for c, line, w, i, _, _ in _kept_records(measured=True) if i}
         nodes = _tree_nodes()
     except Exception as exc:
         return emit({"recorded": False, "state": "not-sent",
@@ -3172,7 +3221,7 @@ def _bank_wrote(code, out, kept):
     near = found.group(1)
     scored = f"it scores {float(score.group(1)):.2f} against" if score else "it is too much like"
     try:
-        own = {i: " ".join(line.split()) for _, line, _, i in _kept_records()}
+        own = {i: " ".join(line.split()) for _, line, _, i, _, _ in _kept_records()}
         # The whole bank, as _kept_records reads it ( M9): a record read from the tail alone would hide
         # the entry of the Mind's own line older than the tail, and its copy would be refused as citing none.
         named = [r for r in _tail(Path(WORLD_DIR) / "reasoning-bank.jsonl", None) if r.get("id") == near]

@@ -3,9 +3,10 @@ respond skill must be registrable by the relay lane.
 
 respond Sub-step 7.5c writes an `exp-interaction-*.md` note and then indexes it with
 experience-add.sh. On a box that does not hold the runner claim of the agent the index
-call answers `no_claim`, so the FILE is all that travels: the claim holder registers it
-from its front matter, once, at its next integrate (core/config/conventions/experience.md,
-"Registering a Relayed Record").
+call answers `no_claim` and relays the record to the claim holder. A note that reaches the
+holder as a FILE through git is registered from its front matter instead, once, at its next
+integrate (core/config/conventions/experience.md, "Registering a Relayed Record"), and this
+module tests that lane.
 
 Until 2026-12-17 the front matter of the template carried type, date and agent_state, and
 no category. It has no goal_id line either, so both category

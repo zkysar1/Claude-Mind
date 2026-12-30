@@ -99,8 +99,7 @@ Both directories will be created on first `/start` if they don't exist yet.
 
 Pick where you want to keep the framework itself. This is a different folder
 from the world/meta directories — it holds the code, not the agent's memory.
-Its full path may not have a space in it (`C:/Users/Jo Doe/...` won't do): the
-hooks don't run from there, and the check at the end of this step says so.
+Its full path may have a space in it (`C:/Users/Jo Doe/...` works).
 
 ```bash
 git clone <this-repo> my-mind-project

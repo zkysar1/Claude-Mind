@@ -48,14 +48,16 @@ single good sample (one batched pair) is NOT evidence the arm fires correctly
 in aggregate — only a transcript-wide tally is. This is the automated version
 of that tally, per the Stage-3 plan.
 
-Transcript-resolution helpers (_default_transcripts_dir, _load_agent_map,
-_parse_ts) are imported from `aspirations-rejection-audit.py` — single source
-of truth shared with the sibling Layer-C detective. Do NOT re-inline them.
+Helpers `_load_agent_map` and `_parse_ts` are imported from
+`aspirations-rejection-audit.py` — single source of truth shared with the
+sibling Layer-C detective. Do NOT re-inline them. Without `--transcripts-dir`
+it reads this project's transcripts in every Claude Code settings folder of
+this machine (`_claude_records.project_dirs`).
 
 Run modes:
   --since-hours <N>           # window (default 24)
   --json                      # machine-readable JSON
-  --transcripts-dir <p>       # override default Claude Code projects dir
+  --transcripts-dir <p>       # read this one folder instead
   --exit-on-noncompliance     # exit 1 if any FLAGGED agent is REFUSED, ORPHANS,
                               #   NOT-ARMING or QUIET in window (recurring/cron shape)
 """
@@ -68,6 +70,8 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 SCRIPT_DIR = Path(__file__).resolve().parent
+sys.path.insert(0, str(SCRIPT_DIR))
+from _claude_records import project_dirs  # noqa: E402
 
 # Single source of truth: reuse the sibling detective's transcript helpers.
 # importlib-load (the filename is hyphenated, so a plain import is impossible).
@@ -77,7 +81,6 @@ _src = SCRIPT_DIR / "aspirations-rejection-audit.py"
 _spec = _ilu.spec_from_file_location("_arja_helpers", _src)
 _arja = _ilu.module_from_spec(_spec)
 _spec.loader.exec_module(_arja)
-_default_transcripts_dir = _arja._default_transcripts_dir
 _load_agent_map = _arja._load_agent_map
 _parse_ts = _arja._parse_ts
 
@@ -109,10 +112,7 @@ def _parse_args():
     p.add_argument("--project-root", type=Path, default=default_root)
     p.add_argument("--transcripts-dir", type=Path, default=None)
     p.add_argument("--exit-on-noncompliance", action="store_true")
-    args = p.parse_args()
-    if args.transcripts_dir is None:
-        args.transcripts_dir = _default_transcripts_dir(args.project_root)
-    return args
+    return p.parse_args()
 
 
 def _flagged_agents(project_root: Path) -> dict:
@@ -356,7 +356,9 @@ def _verdict(flagged: bool, total: int, orphan: int, reentries: int = 0,
     return "ARMED-OK"         # arming + loop re-enters every time (batched and/or split)
 
 
-def _build_report(transcripts_dir: Path, project_root: Path, since_hours: int) -> dict:
+def _build_report(transcripts_dir, project_root: Path, since_hours: int) -> dict:
+    """`transcripts_dir` None: this project's folder in every settings folder."""
+    dirs = [transcripts_dir] if transcripts_dir else project_dirs(project_root.resolve())
     cutoff = datetime.now(timezone.utc) - timedelta(hours=since_hours)
     sid_to_agent = _session_to_agent(project_root)
     flagged = _flagged_agents(project_root)
@@ -369,7 +371,7 @@ def _build_report(transcripts_dir: Path, project_root: Path, since_hours: int) -
     for agent in flagged:
         per_agent[agent] = _blank(flagged[agent])
     try:
-        files = sorted(transcripts_dir.glob("*.jsonl"))
+        files = sorted(p for d in dirs for p in d.glob("*.jsonl"))
     except OSError:
         files = []
     for path in files:
@@ -425,8 +427,8 @@ def _build_report(transcripts_dir: Path, project_root: Path, since_hours: int) -
     totals = {
         "since_hours": since_hours,
         "cutoff_utc": cutoff.isoformat(),
-        "transcripts_dir": str(transcripts_dir),
-        "transcripts_dir_exists": transcripts_dir.exists(),
+        "transcripts_dir": ", ".join(str(d) for d in dirs),
+        "transcripts_dir_exists": any(d.exists() for d in dirs),
         "flagged_agents": sorted(a for a, v in flagged.items() if v),
         "noncompliant_agents": sorted(bad),
     }

@@ -151,6 +151,20 @@ than deferring it. That is acceptable **only** because the gate carries the
 mechanism to the moment of use. Do not generalize the choice — generalize the
 question: *if this rule never loads again, what still enforces it?*
 
+## Worked example: three behavioral rules, two scoped (2026-12-26)
+
+**A broad glob saves nothing.** Every session reads files under `core/` and
+`.claude/` in its first minutes, so a rule scoped to `core/**` is back for the
+rest of the session. Name the few files that belong to the rule's own moment.
+
+| rule | its moment | what reaches the Mind then |
+|---|---|---|
+| `git-pull-rebase` | the rebase command | The gate's refusal, which carries the whole instruction: the own-merge lane, which also clears a rebase already begun, that a plain `git pull` is safe, never `--abort`, and the logged override. Scoped to the gate's own files. |
+| `promotion-cycle` | promoting; and three decisions that touch no file | Scoped to the promotion scripts, runbooks and skills. The decisions (where a framework change goes, no "promote X" goal, no sign-off for infrastructure) are one paragraph in `CLAUDE.md`, because a glob cannot match them. |
+| `perception-reaction` | a perception frame arriving mid-turn | **Not scoped.** A frame touches no file, and nothing here shows how Zak-Code treats a rule with both `paths:` and `alwaysApply: true`. Scoping it is worth another 4.6 KB per Claude Code call once either Zak-Code is shown to honor the pin over `paths:`, or the frame itself names the rule. |
+
+`core/scripts/tests/test_scoped_rule_moments.py` holds all three.
+
 ## Choosing what to scope
 
 Ranked by how safe the trade is:

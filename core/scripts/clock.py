@@ -21,6 +21,8 @@ REGISTRY. core/config/clock-registry.yaml (the framework's; empty as shipped) an
       box_requires: ["command:git"]   # optional: file:<path>, command:<name>, module:<name>
       timeout_s: 600                  # the run is killed after this long (keep it under the period)
       alert_after_minutes: 30         # check judges a slot this long after the last candidate's delay
+      first_slot: 2026-05-04T06:30    # optional, UTC: the first slot that counts. Give it to a new job, or check
+                                      # reports the slot before it was registered as missed
       enabled: true
 
 ONE FIRE PER SLOT. The lease is named clock/<job>/<slot> after the SCHEDULED time, never the wake time. With the
@@ -78,7 +80,7 @@ wjt = _load_tick()
 
 EPOCH = _dt.datetime(1970, 1, 1)
 JOB_KEYS = frozenset({"name", "script", "args", "slot", "candidates", "catch_up_minutes", "box_requires",
-                      "timeout_s", "alert_after_minutes", "enabled"})
+                      "timeout_s", "alert_after_minutes", "first_slot", "enabled"})
 CATCH_UP_CAP_MIN = 720
 TICK_SLACK_S = 120        # the timer fires once a minute: a slot this late is still on time
 RUN_MARGIN_S = 300        # a run lease outlives the job's own timeout by this much
@@ -95,6 +97,7 @@ class Job(NamedTuple):
     box_requires: tuple
     timeout_s: int
     alert_after_minutes: int
+    first_slot: _dt.datetime    # no slot before it is run or judged (EPOCH when the entry names none)
     enabled: bool
 
 
@@ -185,6 +188,9 @@ def parse_job(ent, sdir: Path | None, where: str) -> Job:
             isinstance(r, str) and r.partition(":")[0] in ("file", "command", "module") and r.partition(":")[2]
             for r in requires):
         raise ValueError("box_requires entries are file:<path>, command:<name> or module:<name>")
+    first = parse_naive_iso(ent["first_slot"]) if "first_slot" in ent else EPOCH
+    if first is None:
+        raise ValueError("first_slot must be a UTC time like 2026-05-04T06:30")
     enabled = ent.get("enabled", True)
     if not isinstance(enabled, bool):
         raise ValueError("enabled must be true or false")
@@ -194,7 +200,7 @@ def parse_job(ent, sdir: Path | None, where: str) -> Job:
                tuple(requires),
                _int(ent.get("timeout_s", 600), 10, 3600, "timeout_s"),
                _int(ent.get("alert_after_minutes", 30), 1, 10080, "alert_after_minutes"),
-               enabled)
+               first, enabled)
 
 
 def read_registry(path: Path | None, sdir: Path | None, where: str):
@@ -410,6 +416,9 @@ def tick(jobs, box: str, now: _dt.datetime, spawn, dry: bool = False) -> list:
         delay = _dt.timedelta(minutes=delays[key])
         slot = latest_slot(job.slot, now - delay)
         sid = slot_id(slot)
+        if slot < job.first_slot:
+            out.append((job.name, sid, "not-yet"))
+            continue
         path = state_dir() / f"{job.name}.json"
         st = wjt.load_state(path)
         if st.get("slot") != sid:
@@ -519,6 +528,8 @@ def check(jobs, leases, now: _dt.datetime, fires=read_fires) -> list:
             continue
         late = max(d for _, d in job.candidates) + job.alert_after_minutes
         slot = latest_slot(job.slot, now - _dt.timedelta(minutes=late))
+        if slot < job.first_slot:
+            continue
         sid = slot_id(slot)
         ran = [r for r in fires(job.name, slot) if r.get("slot") == sid and r.get("event") == "fire"]
         if ran:

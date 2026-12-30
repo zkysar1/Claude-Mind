@@ -27,9 +27,14 @@ and the compacted turn carried none of the skill's text, so Lane 1.5 never ran. 
 Its step 1.5 b writes it in one bash call after the journal row and before any skill loads, and At-Stop Mode no
 longer runs Lane 1.5. Three tests run that block from the skill text, with the writer stubbed, and check the row
 with the real writer's validation.
+
+On 2026-12-26 a stop on a box without the agent's runner claim showed what the block still missed: the add is
+refused there, only the .md travels, and it had no front matter to make a row from. It now writes `type` and
+`category`, and one test takes a refused note through the claim holder's own registration.
 """
 from __future__ import annotations
 
+import importlib.util
 import json
 import re
 import subprocess
@@ -46,6 +51,11 @@ ENCODE_MAINTENANCE = REPO / "core" / "config" / "encode-session-lanes" / "mainte
 
 sys.path.insert(0, str(REPO / "core" / "scripts"))
 import experience  # noqa: E402
+
+_SPEC = importlib.util.spec_from_file_location(
+    "experience_reconcile", REPO / "core" / "scripts" / "experience-reconcile.py")
+reconcile = importlib.util.module_from_spec(_SPEC)
+_SPEC.loader.exec_module(reconcile)
 
 
 def _text(path: Path) -> str:
@@ -118,20 +128,26 @@ _STUB = r'''experience_stub() {
 }
 '''
 
+# The writer on a box that does not hold the agent's runner claim: it stores nothing.
+_REFUSING_STUB = "experience_stub() { cat > /dev/null; echo no_claim; return 1; }\n"
 
-def _run_experience_block(cwd: Path, note: str, record: str) -> subprocess.CompletedProcess:
+# What step b puts above the note: the two fields a row is made from when only the file reaches the claim holder.
+_FRONT_MATTER = "---\ntype: chat_session\ncategory: research\n---\n"
+
+
+def _run_experience_block(cwd: Path, note: str, record: str, stub: str = _STUB) -> subprocess.CompletedProcess:
     # Runs step b's block exactly as the skill prints it, in the given directory: the two heredoc bodies hold the
-    # given note and record, the placeholders name a test agent and slug, and the writer is the stub above.
+    # given note and record, the placeholders name a test agent, slug and category, and the writer is a stub.
     lines = _experience_lines()
     note_at, record_at = _body_at(lines, "XM"), _body_at(lines, "XJ")
     body = [note if i == note_at else record if i == record_at else
-            line.replace("<agent>", "tagent").replace("<slug>", "pin")
+            line.replace("<agent>", "tagent").replace("<slug>", "pin").replace("<category>", "research")
                 .replace("bash core/scripts/experience-add.sh", "experience_stub")
             for i, line in enumerate(lines)]
     # Run from a file, not -c: from a native Windows python, MSYS bash halves every backslash pair in
     # a -c script (guard-7532), so the heredocs would not hold the bytes given here.
     script = cwd / "step-b.sh"
-    script.write_bytes((_STUB + "\n".join(body)).encode("utf-8"))
+    script.write_bytes((stub + "\n".join(body)).encode("utf-8"))
     return subprocess.run([BASH, script.name], cwd=cwd, capture_output=True, text=True, timeout=30)
 
 
@@ -277,11 +293,26 @@ def test_the_experience_block_writes_the_note_then_the_row_and_counts_it(tmp_pat
     assert out.stdout.splitlines()[-1] == "1"
     [md] = _saved(tmp_path)
     assert re.fullmatch(r"exp-encode-session-\d{4}-\d{2}-\d{2}-\d{6}-pin", md.stem)
-    assert md.read_text(encoding="utf-8") == note + "\n"
+    assert md.read_text(encoding="utf-8") == _FRONT_MATTER + note + "\n"
     row = json.loads((tmp_path / "agents/tagent/experience.jsonl").read_text(encoding="utf-8"))
     assert row["id"] == md.stem and row["content_path"] == f"agents/tagent/experience/{md.stem}.md"
     row["content_path"] = str(tmp_path / row["content_path"])
     experience.validate_record(row)
+
+
+def test_a_note_whose_row_was_refused_is_registered_by_the_claim_holder(tmp_path, monkeypatch):
+    # A note that reaches the holder as a file is examined once by its integrate lane: a note without a type
+    # it defers for good, so the chat's record is never found again.
+    out = _run_experience_block(tmp_path, "asked for one fact; found it", _record(), stub=_REFUSING_STUB)
+    assert "no_claim" in out.stdout
+    agent_dir = tmp_path / "agents" / "tagent"
+    assert len(_saved(tmp_path)) == 1 and not (agent_dir / "experience.jsonl").exists()
+    (agent_dir / "experience.jsonl").write_text("", encoding="utf-8")
+    monkeypatch.setattr(reconcile, "PROJECT_ROOT", tmp_path)
+    monkeypatch.setattr(reconcile, "_agent_dir", lambda name: agent_dir)
+    monkeypatch.setattr(reconcile, "load_goal_index", lambda: {})
+    actions = reconcile.reconcile_agent("tagent", apply=False)["actions"]
+    assert (actions["jsonl_records_backfilled"], actions["deferred"]) == (1, 0)
 
 
 def test_a_second_save_the_same_day_lands_its_own_row(tmp_path):
@@ -293,7 +324,8 @@ def test_a_second_save_the_same_day_lands_its_own_row(tmp_path):
     assert first.returncode == 0 and second.returncode == 0, (first.stderr, second.stderr)
     assert first.stdout.splitlines()[-1] == "1" and second.stdout.splitlines()[-1] == "1"
     mds = _saved(tmp_path)
-    assert [md.read_text(encoding="utf-8") for md in mds] == ["first save\n", "second save\n"]
+    assert [md.read_text(encoding="utf-8") for md in mds] == [_FRONT_MATTER + "first save\n",
+                                                              _FRONT_MATTER + "second save\n"]
     rows = (tmp_path / "agents/tagent/experience.jsonl").read_text(encoding="utf-8").splitlines()
     assert [json.loads(row)["id"] for row in rows] == [md.stem for md in mds]
 
@@ -306,7 +338,7 @@ def test_the_experience_block_passes_hostile_text_through_unparsed(tmp_path):
     out = _run_experience_block(tmp_path, hostile, record)
     assert out.returncode == 0, out.stderr
     [md] = _saved(tmp_path)
-    assert md.read_text(encoding="utf-8") == hostile + "\n"
+    assert md.read_text(encoding="utf-8") == _FRONT_MATTER + hostile + "\n"
     stored = (tmp_path / "agents/tagent/experience.jsonl").read_text(encoding="utf-8")
     assert stored == record.replace("@ID@", md.stem) + "\n"
     assert not marker.exists()
@@ -318,7 +350,7 @@ def test_a_second_experience_note_line_is_dropped_and_never_runs(tmp_path):
     out = _run_experience_block(tmp_path, f"{first}\ntouch {marker}\n$(touch {marker})", _record())
     assert out.returncode == 0, out.stderr
     [md] = _saved(tmp_path)
-    assert md.read_text(encoding="utf-8") == first + "\n"
+    assert md.read_text(encoding="utf-8") == _FRONT_MATTER + first + "\n"
     assert out.stdout.splitlines()[-1] == "1"
     assert not marker.exists()
 

@@ -109,6 +109,7 @@ from pathlib import Path
 SCRIPT_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPT_DIR))
 import _iteration_commit_result  # noqa: E402  the commit-result parse, shared with session-close-flush.py
+from _claude_records import find_records  # noqa: E402
 try:
     from _paths import PROJECT_ROOT as _PR  # type: ignore
     PROJECT_ROOT = Path(_PR)
@@ -389,13 +390,13 @@ def _slashes(text):
 
 
 def find_transcript(sid, home=None):
-    """This session's own record on this box, or None. It is matched by the session id alone,
-    so the folder name the harness derives from the project path is never guessed."""
+    """This session's own record on this box, or None: the longest copy, in whichever settings
+    folder it lies. `home`: one records folder to read instead."""
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9-]{7,63}", sid or ""):
         return None
-    root = Path(home) if home else Path(os.path.expanduser("~")) / ".claude" / "projects"
     try:
-        hits = [p for p in root.glob("*/%s.jsonl" % sid) if p.is_file()]
+        hits = ([p for p in Path(home).glob("*/%s.jsonl" % sid) if p.is_file()] if home
+                else find_records(sid))
         return max(hits, key=lambda p: p.stat().st_size) if hits else None
     except OSError:
         return None

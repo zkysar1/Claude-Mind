@@ -4,7 +4,7 @@
 # selection, blocker-recheck, AND quiescence. With --apply, files ONE
 # deduplicated reconcile Investigate. See reason-less-blocked-check.py docstring
 # for full semantics and the  /  lineage.
-# Sibling pattern: defer-drift-check.sh (detective), blocker-recheck.sh (apply).
+# Sibling pattern: blocker-recheck.sh (apply).
 #
 # Usage: reason-less-blocked-check.sh [--apply] [--output json|human]
 #                                     [--investigate-aspiration asp-NNN]

@@ -182,6 +182,22 @@ the work is lost behind one warning.
 Python child by name in `core/` or `mind_api/src/`, fails the suite unless the
 test's `ALLOWED` or `PY_ALLOWED` table names the file with a reason.
 
+**A background process gets a hidden console on Windows, never no console**:
+`creationflags=0x08000000 | 0x00000200` (`CREATE_NO_WINDOW |
+CREATE_NEW_PROCESS_GROUP`) there, `start_new_session=True` elsewhere.
+`DETACHED_PROCESS` starts a process that has no console, and Windows gives each
+console program that process then starts (python, git, powershell) a new one: a
+window that opens on the signed-in person's screen and takes the keyboard.
+Passing both flags does not help, because Windows ignores `CREATE_NO_WINDOW`
+next to `DETACHED_PROCESS`. The process outlives the shell that started it
+either way (24 of 24 runs, 2026-12-26, g-115-17775).
+`core/scripts/tests/test_background_spawn_opens_no_window.py` fails the suite on
+a new `DETACHED_PROCESS`. A Windows scheduled task in the signed-in person's
+session has the same problem, because Task Scheduler opens a window for a `.cmd`
+file or `python.exe`: let it run `pyw.exe -3 core/scripts/run-hidden.py
+<command>`, which hides the command and keeps its exit code as the task's Last
+Result.
+
 ### 4. NEVER — raw `python3 -c "..."` from a Bash tool call
 
 If you write `python3 -c "import json; ..."` as a direct Bash tool call,

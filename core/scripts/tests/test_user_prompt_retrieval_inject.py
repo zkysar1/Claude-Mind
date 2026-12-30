@@ -19,7 +19,9 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from _runtime_bash import bash_cmd  # noqa: E402  guard-580: never bare "bash"
+import _owner_prompt  # noqa: E402
 import _proc_tree  # noqa: E402
+from _typed_prompt import PERSON, row  # noqa: E402
 
 SCRIPT = Path(__file__).resolve().parent.parent / "user-prompt-retrieval-inject.sh"
 
@@ -197,10 +199,12 @@ def test_the_pre_fix_user_input_key_is_still_heard(tmp_path):
     assert _owner_prompt_notice(r)
 
 
-def test_an_owner_message_in_a_loop_session_is_recorded_for_a_prompt_cite(tmp_path):
+def test_an_owner_message_is_recorded_in_its_own_session_in_every_mode(tmp_path):
     """P7 review B3 (2026-12-01): what the owner types into a session that runs the loop is
     recorded in that session's own log, and the notice names the record it wrote, so a goal
-    filed for the message can cite prompt:<id>. Nothing else is recorded."""
+    filed for the message can cite prompt:<id>. Since 2026-12-26 a session the owner is talking
+    to is recorded too, where the add path looks for the words a goal quotes; it gets the
+    pre-pass and no notice, because it has nothing to cite. Nothing else is recorded."""
     sid = "hook-test-sid-0004"
     env = _binding_tree(tmp_path, sid, "autonomous", "autonomous")
     pid = _owner_prompt_notice(_run_env(sid, env))
@@ -208,17 +212,79 @@ def test_an_owner_message_in_a_loop_session_is_recorded_for_a_prompt_cite(tmp_pa
     (rec,) = [json.loads(ln) for ln in log.read_text(encoding="utf-8").splitlines() if ln.strip()]
     assert rec["id"] == pid
     assert rec["text"] == "a substantive domain question long enough to pass every text gate"
-    # an observer session gets the pre-pass and records nothing
-    sid2 = "hook-test-sid-0005"
-    env2 = _binding_tree(tmp_path, sid2, "assistant", "autonomous")
-    assert json.loads(_run_env(sid2, env2).stdout)["dryrun"] is True
-    assert not (tmp_path / "agents" / "tau" / "sessions" / sid2 / "owner-prompts.jsonl").exists()
+    # a session the owner is talking to gets the pre-pass, no notice, and its own record
+    for n, mode in enumerate(("assistant", "reader")):
+        sid2 = f"hook-test-sid-005{n}"
+        env2 = _binding_tree(tmp_path, sid2, mode, "autonomous")
+        out = _run_env(sid2, env2).stdout
+        assert json.loads(out)["dryrun"] is True and "prompt:" not in out
+        (rec2,) = [json.loads(ln) for ln in (tmp_path / "agents" / "tau" / "sessions" / sid2
+                                             / "owner-prompts.jsonl").read_text(
+                                                 encoding="utf-8").splitlines() if ln.strip()]
+        assert rec2["text"] == rec["text"]
     # a perception frame is the vessel reporting, never the owner: no record, no notice
     r = subprocess.run(bash_cmd(SCRIPT), input=json.dumps(_payload(
         "[perception — from your vessel, not from a person] envelope=e1 the world moved", sid=sid)),
         capture_output=True, text=True, timeout=60, env=env)
     assert r.returncode != 2 and r.stdout.strip() == ""
     assert len(log.read_text(encoding="utf-8").splitlines()) == 1
+
+
+def _paste(text, n=1):
+    """What the user pastes, as the host hands it to this hook: between two lines of its own (hooks
+    reference, "UserPromptSubmit input"; read 2026-12-27)."""
+    return f'<pasted_content id="{n}">\n{text}\n</pasted_content id="{n}">'
+
+
+ASK = "please look at the garden gate, it squeaks and needs to be oiled"
+
+
+def test_what_the_owner_pastes_is_recorded_without_the_hosts_frame(tmp_path):
+    """2026-12-27: the frame's "<" made a pasted message read as machine text, so the first owner
+    request filed on the new door proved nothing and was parked. Only this frame comes off. What a
+    person pastes may open with "<" or "/" and be of any length, and what they type after it counts.
+    A line that an operator's script types can come framed as a paste too, and is still no person's."""
+    page, log_text = "<p>the gate squeaks again</p>", "/var/log/gate: a line of the log " * 600
+    recorded = {
+        _paste(ASK): ASK,
+        f"see this:\n{_paste(ASK)}\nthanks": f"see this: {ASK} thanks",
+        _paste(ASK, 1) + "\n" + _paste("and the back door as well", 2): f"{ASK} and the back door as well",
+        '<pasted_content id="1" path="/tmp/paste-1.txt">\n' + ASK + "\n</pasted_content>": ASK,
+        _paste(page): page,
+        _paste(log_text) + ASK: log_text + ASK,
+    }
+    refused = (_paste("too short to tie a goal"), _paste(f"[operator relaunch 2026-12-27] {ASK}"),
+               f'<cross-session-message from="s2">{_paste(ASK)}</cross-session-message>')
+    for n, prompt in enumerate([*recorded, *refused]):
+        sid = f"hook-test-sid-006{n}"
+        env = _binding_tree(tmp_path, sid, "assistant", "assistant")
+        r = subprocess.run(bash_cmd(SCRIPT), input=json.dumps(_payload(prompt, sid=sid)),
+                           capture_output=True, text=True, timeout=60, env=env)
+        assert r.returncode == 0, prompt
+        log = tmp_path / "agents" / "tau" / "sessions" / sid / "owner-prompts.jsonl"
+        lines = log.read_text(encoding="utf-8").splitlines() if log.exists() else []
+        assert [json.loads(ln)["text"] for ln in lines] == (
+            [recorded[prompt]] if prompt in recorded else []), prompt[:80]
+
+
+def test_a_message_proves_an_ask_once_the_transcript_says_a_person_sent_it(tmp_path):
+    """The seam, hook to add path: the payload does not say who sent a message, so the record names
+    the transcript and its length, and the row the app writes there next decides."""
+    goal = {"title": "Oil the garden gate", "description": f"Owner: {ASK}"}
+    for sid, origin, proven in (("hook-test-sid-0070", PERSON, True), ("hook-test-sid-0071", None, False)):
+        env = _binding_tree(tmp_path, sid, "assistant", "assistant")
+        transcript = tmp_path / f"{sid}.jsonl"
+        transcript.write_text(row("the session's own earlier wakeup", origin=None), encoding="utf-8")
+        r = subprocess.run(bash_cmd(SCRIPT), capture_output=True, text=True, timeout=60, env=env,
+                           input=json.dumps(_payload(_paste(ASK), sid=sid, transcript_path=str(transcript))))
+        assert r.returncode == 0
+        log_dir = tmp_path / "agents" / "tau" / "sessions" / sid
+        rec = json.loads((log_dir / "owner-prompts.jsonl").read_text(encoding="utf-8"))
+        assert (rec["transcript"], rec["size"]) == (str(transcript), transcript.stat().st_size)
+        assert not _owner_prompt.quotes_any(log_dir, goal)      # the row is not there yet
+        with open(transcript, "a", encoding="utf-8") as f:
+            f.write(row(_paste(ASK), origin=origin))
+        assert _owner_prompt.quotes_any(log_dir, goal) is proven, sid
 
 
 # --- session dedup + latency budget ( outcomes 2 and 3) -------------

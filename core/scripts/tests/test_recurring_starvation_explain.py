@@ -170,7 +170,7 @@ def test_trace_details_carry_what_the_loop_measured(monkeypatch, tmp_path):
     # explains the age, and the trace says both facts ( defect 3).
     assert t["g-t-supp"] == {
         "disposition": "within-threshold", "age_hours": pytest.approx(30.0, abs=0.1),
-        "basis_hours": 20.0, "basis_reason": "recent_actual_p50",
+        "limit_hours": 60.0, "basis_hours": 20.0, "basis_reason": "recent_actual_p50",
         "basis_measured": True, "basis_suppressed": True}
     within = t["g-t-within"]
     assert within["basis_hours"] == pytest.approx(6.0)

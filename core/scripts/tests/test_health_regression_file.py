@@ -90,7 +90,7 @@ def test_trip_files_one_investigate_with_the_composed_description():
                  "revert_eligible: True", "dedup:health-regression:tree_writes:2026-12-02"):
         assert part in d, part
     q = run.calls[0]
-    assert q[1] == ("--goal-status", "pending,in-progress", "--goal-field", "origin_signal",
+    assert q[1] == ("--goal-status", "candidate,pending,in-progress,blocked", "--goal-field", "origin_signal",
                     "investigate:health-regression-tree_writes")
 
 
@@ -117,7 +117,7 @@ def test_calibration_edge_files_once_and_dedups_on_completed_too():
     assert g["origin_signal"] == "idea:health-ledger-calibration-complete"
     assert g["participants"] == ["agent", "user"] and g["status"] == "pending"
     assert "(31 days / 57 records)" in g["description"]
-    assert run.calls[0][1][:2] == ("--goal-status", "pending,in-progress,completed")
+    assert run.calls[0][1][:2] == ("--goal-status", "candidate,pending,in-progress,blocked,completed")
     run2 = Fake(existing={"idea:health-ledger-calibration-complete"})
     assert hrf.file_goals(v, run2)["calibration"] == "exists" and run2.added == []
 

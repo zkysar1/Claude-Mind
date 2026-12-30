@@ -5,7 +5,7 @@ blocked until somebody reads the queue by hand.
 
 THE GAP THIS FILLS. The precheck sweep family keys on `defer_reason`
 (precondition-defer-recheck, defer-recheck, credential-defer-recheck,
-defer-drift-check, ...). None of them looks at the OTHER block shape — the
+...). None of them looks at the OTHER block shape — the
 `blocked_by` / `blocker_ref` pair of the Blocker Reference Schema. A goal
 blocked on that pair stays blocked after its dependency completes, invisible
 to every automated sweep. Canonical cost: g-335-144 sat blocked 7 days after
@@ -100,7 +100,7 @@ Verdicts (only the first four are reported; still_blocked is the quiet case):
 
 Exit always 0 except the guard-383 fatal on a source read error (a silent empty
 aggregate would hide real hits behind a "0 found" lie — same fatal-source-read
-contract as defer-drift-check.py / precondition-defer-recheck.py).
+contract as precondition-defer-recheck.py).
 
 JSON output:
   {
@@ -135,7 +135,7 @@ JSON output:
            blocker_ref_why, resolution_basis, blocked_by_raw_type,
            already_routed_age_hours, routing_suppressed}
 
-Sibling pattern (rb-428 bash-consolidation family): defer-drift-check.py,
+Sibling pattern (rb-428 bash-consolidation family):
 reason-less-blocked-check.py, unblock-parent-status-sweep.py. Guards honored:
 guard-420 (tolerant datetime parse), guard-645 (every field read via .get with
 a default), guard-614 (structured JSON output), guard-365 (bash wrapper),

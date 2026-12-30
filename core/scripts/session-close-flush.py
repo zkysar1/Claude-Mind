@@ -40,8 +40,12 @@ READBACK = {0: "OK", 1: "DRIFT or WEDGED", 2: "blind (not clean)", 3: "PULL-FAIL
 def _run(cmd: list[str], timeout: int = 600) -> subprocess.CompletedProcess:
     if cmd and cmd[0].endswith(".sh"):
         cmd = bash_cmd(SCRIPTS / cmd[0], *cmd[1:])
+    # _platform.sh exported MSYS_NO_PATHCONV=1 for this script's own start. A child wrapper that inherits
+    # it hands its /c/... path to Windows python unconverted, and the read-back goes blind (rb-103455).
+    env = {k: v for k, v in os.environ.items() if k != "MSYS_NO_PATHCONV"}
     try:
-        return subprocess.run(cmd, cwd=str(PROJECT_ROOT), capture_output=True, text=True, timeout=timeout)
+        return subprocess.run(cmd, cwd=str(PROJECT_ROOT), capture_output=True, text=True, timeout=timeout,
+                              env=env)
     except (OSError, subprocess.TimeoutExpired) as e:
         return subprocess.CompletedProcess(cmd, 124, "", str(e))
 

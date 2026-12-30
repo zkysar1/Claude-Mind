@@ -312,8 +312,8 @@ def test_dry_mode_never_applies_and_apply_reaches_only_the_lanes_that_take_it(ca
     assert "--apply" not in flat(dry) and "--post-board" not in flat(dry)
     # abandoned-claim-check.sh joined 2026-11-17 (claim take-back change 2): its
     # --apply releases only the rows it marks RELEASABLE, each re-read first.
-    for script in ("credential-defer-recheck.sh", "defer-drift-check.sh",
-                   "reason-less-blocked-check.sh", "abandoned-claim-check.sh"):
+    for script in ("credential-defer-recheck.sh", "reason-less-blocked-check.sh",
+                   "abandoned-claim-check.sh"):
         assert "--apply" in app.lane_argvs()[script], script
     for script in ("l1-skew-check.sh", "scar-tissue-check.sh", "completed-not-closed-triage.sh"):
         assert "--post-board" in app.lane_argvs()[script], script
@@ -321,6 +321,9 @@ def test_dry_mode_never_applies_and_apply_reaches_only_the_lanes_that_take_it(ca
     for script in ("parent-supersession-sweep.sh", "unblock-parent-status-sweep.sh",
                    "routing-audit-target-status-sweep.sh"):
         assert "--apply" not in dry.lane_argvs()[script] + app.lane_argvs()[script], script
+    # : one of them keeps the note and has a form that closes false alarms only
+    healing = [s for s, argv in app.lane_argvs().items() if "--apply-healed" in argv]
+    assert healing == ["unblock-parent-status-sweep.sh"] and "--apply-healed" not in flat(dry)
 
 
 def test_ratchets_record_only_under_apply(capsys):
@@ -1946,37 +1949,15 @@ def test_every_lane_that_can_fire_files_a_fingerprint_with_its_finding():
 
 
 def test_the_run_report_carries_the_fingerprint_beside_the_finding(capsys):
-    out = json.dumps({"scanned": 10, "drift_count": 1, "uncovered_ids": [],
-                      "drifted": [{"goal_id": "g-1-1", "hours_past": 3.0}], "now": "t"})
-    rep = _run(capsys, runner=Rec(responses={"defer-drift-check.sh": (0, out, None, "")}))
+    out = _reasonless("g-1-1", 10, "t")
+    rep = _run(capsys, runner=Rec(responses={"reason-less-blocked-check.sh": (0, out, None, "")}))
     found = {f["name"]: f for f in rep["findings"]}
-    assert _FP_SHAPE.fullmatch(found["defer-drift-check"]["fp"])
+    assert _FP_SHAPE.fullmatch(found["reason-less-blocked-check"]["fp"])
 
 
 def test_a_clean_lane_files_no_fingerprint():
     assert _judged("hand-command-audit", "scanned 1 transcript(s), 5 assistant text block(s)\n"
                    "command blocks handed to the user: 0\n")["fp"] is None
-
-
-def _drift(goal="g-1-1", hours=12.5, scanned=5153, now="2026-11-16T16:00:35"):
-    return json.dumps({"scanned": scanned, "drift_count": 1, "uncovered_ids": [],
-                       "drifted": [{"goal_id": goal, "hours_past": hours,
-                                    "classification": "x"}],
-                       "on_schedule_expiry_count": 0, "on_schedule_expiry": [], "now": now})
-
-
-def test_a_scan_counter_and_an_age_do_not_move_a_json_lane_fingerprint_a_new_member_does():
-    """Measured: `scanned` read 5153 then 5155 on an unchanged lane, and `hours_past` grows with
-    the clock. The member that crossed the line stays in the fingerprint."""
-    base = _fp_of("defer-drift-check", _drift())
-    assert _fp_of("defer-drift-check", _drift(hours=13.6, scanned=5155, now="2026-11-16T16:02:00")) == base
-    assert _fp_of("defer-drift-check", _drift(goal="g-2-2")) != base
-    audits = json.loads(_drift())
-    audits.update(audits_moot=["g-9-9"], audits_kept={"held": 2},
-                  retire_skipped="the ledger does not cover it (3 run(s) inside it)")
-    assert _fp_of("defer-drift-check", json.dumps(audits)) == base
-    audits["audits_retired"] = [{"goal_id": "g-9-9"}]
-    assert _fp_of("defer-drift-check", json.dumps(audits)) != base
 
 
 def _reclaim(c_goal="g-c-1", a_goals=3, scanned_at="2026-11-16T16:03:03", unknown=0):
@@ -2162,11 +2143,12 @@ def test_a_view_hands_back_a_shape_it_does_not_recognise_whole(view):
         assert view(odd) is odd
 
 
-def _unblock(candidate, scanned, eligible, resolved, parent_status):
+def _unblock(candidate, scanned, eligible, resolved, parent_status, healed=()):
+    row = lambda gid: {"goal_id": gid, "parent_id": "g-2-2", "parent_status": "completed"}  # noqa: E731
     return json.dumps({
-        "scanned": scanned, "eligible": eligible, "applied": 0, "skipped_age_uncomputable": 0,
+        "scanned": scanned, "eligible": eligible, "applied": len(healed), "skipped_age_uncomputable": 0,
         "archive_degraded": False, "archived_ids_resolved": resolved,
-        "candidates": [{"goal_id": candidate, "parent_id": "g-2-2", "parent_status": "completed"}],
+        "candidates": [row(candidate)] if candidate else [], "healed": [row(g) for g in healed],
         "details": [{"goal_id": "g-4-4", "parent_status": parent_status, "reason": parent_status}]})
 
 
@@ -2191,7 +2173,7 @@ _MOVED = {
         _reasonless("g-9-9", 5153, "2026-11-16T16:00:49")),
     "unblock-parent-status-sweep": (
         0, _unblock("g-1-1", 55, 31, 6311, "active"),
-        _unblock("g-1-1", 56, 32, 6313, "completed"),
+        _unblock("g-1-1", 56, 32, 6313, "completed", healed=("g-5-5",)),
         _unblock("g-7-7", 55, 31, 6311, "active")),
     "check-tests-no-live-agent-wm": (
         1, _CENSUS % (2077, 220, 18, 28, 12, 4, 38) + "FAIL: tests/test_a.py writes working memory\n",
@@ -2223,7 +2205,7 @@ _MOVED = {
         "[precondition-sweep] DRY-RUN advanced g-1-1 (world): lastAchievedAt -> "
         "2026-11-16T16:04:38 [shelved]\n[precondition-sweep] advanced=1 skipped_on_error=2\n"),
 }
-_PINNED_ABOVE = {"defer-drift-check", "reclaim-defer-audit", "hardcoded-scope-audit",
+_PINNED_ABOVE = {"reclaim-defer-audit", "hardcoded-scope-audit",
                  "abandoned-claim-check", "closed-against-own-note-check", "dropped-field-audit",
                  "hand-command-audit", "narrative-clobber-audit"}
 
@@ -2235,6 +2217,12 @@ def test_what_a_lanes_rule_declares_volatile_does_not_move_its_fingerprint_its_c
     fp = _fp_of(name, base, rc=rc)
     assert _fp_of(name, volatile, rc=rc) == fp
     assert _fp_of(name, changed, rc=rc) != fp
+
+
+def test_an_alarm_that_the_sweep_closed_itself_leaves_nothing_to_judge():
+    # Closed alarms are news for the findings board, not a finding this lane still owes.
+    closed_only = _unblock(None, 1, 1, 1, "x", healed=("g-5-5",))
+    assert not _judged("unblock-parent-status-sweep", closed_only)["detail"]
 
 
 def test_every_fingerprint_rule_is_pinned_by_a_moved_pair_of_its_own():

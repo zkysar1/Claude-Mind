@@ -75,19 +75,15 @@ ALLOWLIST = {
     # DOC. This script IS the add-goal CLI; the literal is a usage example
     # inside its own --help heredoc, not a filing call.
     "core/scripts/aspirations-add-goal.sh": "doc: usage example in the --help heredoc",
-    # MINTED. The seed goal goes under the aspiration this script created one call earlier
-    # through aspirations-add.sh, whose queue is the world. A resolved source could name an
-    # agent queue that happens to hold the same id; test_followup_capture.py pins the pair.
-    "core/scripts/followup-capture.py": "the id was minted in the world queue by this script",
     # The four QUARANTINE entries that stood here (stall-goal-filer,
-    # insight-trigger-gate, inactivity-detector, cargo-cult-detector) were
+    # inactivity-detector, cargo-cult-detector and a script since removed) were
     # deleted 2026-09-07 when  wired all four through the resolver.
     # The WRONG-FIX entry for cross-world-inject-goal.sh went with 
     # site 5: its default now resolves in the TARGET world through
     # `escalation-target.sh --world-dir` (never this deployment's queue), so the
     # predicate guards that file too. Deleting entries is the point: the
-    # predicate tightens on its own, so this ALLOWLIST now holds only the two
-    # sites that must NEVER be wired.
+    # predicate tightens on its own, so this ALLOWLIST now holds only the one
+    # site that must NEVER be wired.
 }
 
 

@@ -26,7 +26,8 @@ garbage and an entry cannot be dropped to get past it.
 
 THE LIVENESS CHECK (g-115-15631). `liveness_problems(new, old, own_id, status_of)` is the
 second write check: an entry that re-defers an outcome must name a goal that can still carry
-it (pending or in-progress, the closing side's live set). `evaluate` reads only the id's
+it and that is committed (`closure_evidence.COMMITTED_STATUSES`): the outcome was handed on once
+already, and nobody is due to do a parked goal. `evaluate` reads only the id's
 SHAPE, so a typo, a goal that does not exist and a goal already closed all pass it as
 addressed, and the outcome sits un-owned (g-382-59 to g-382-111, 14 h 46 min). This check
 tells them apart at the write, while the closer is still there to fix it. The module stays
@@ -57,7 +58,8 @@ from __future__ import annotations
 
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-from gates.closure_evidence import CARRIER_ID_RE  # type: ignore  # the goal-id grammar has one home
+from gates.closure_evidence import (  # type: ignore  # the goal-id grammar and the statuses have one home
+    CARRIER_ID_RE, COMMITTED_STATUSES, PARKED)
 
 FIELD = "deferred_outcomes"
 DISPOSITIONS = ("met", "not-met", "re-deferred")
@@ -181,16 +183,11 @@ def liveness_problems(new: Any, old: Any, own_id: str,
     Only an entry this write ADDS or CHANGES is looked up, so an unrelated write to the field
     never trips over a target that closed since its entry was accepted. `status_of(goal_id)`
     returns that goal's status, or None when no goal has the id, and may raise when it cannot
-    look. A lookup that raised, or the live set being unreadable, is never a refusal
-    (guard-142): the entry passes and `notes` carries the sentinel the caller logs, so a
-    check that did not run does not read as one that passed. An entry with no goal-id-shaped
-    target, or one naming this goal itself, has nothing to look up: `evaluate` names both.
+    look. A lookup that raised is never a refusal (guard-142): the entry passes and `notes`
+    carries the sentinel the caller logs, so a check that did not run does not read as one that
+    passed. An entry with no goal-id-shaped target, or one naming this goal itself, has nothing
+    to look up: `evaluate` names both.
     """
-    try:
-        from gates.residual_work import ACTIVE_STATUSES  # the live set has one definition
-    except Exception as e:  # our own fault: never a refusal (guard-142)
-        return [], [f"re_deferred_to liveness NOT CHECKED, the live statuses could not be read ({str(e)[:80]}); "
-                    "the write proceeds"]
     if not isinstance(new, list):
         return [], []
     try:
@@ -217,13 +214,15 @@ def liveness_problems(new: Any, old: Any, own_id: str,
                 notes.append(f"re_deferred_to liveness NOT CHECKED for {target}, its lookup failed "
                              f"({type(e).__name__}: {str(e)[:80]}); the write proceeds")
         status = looked[target]
-        if status is _UNREAD or status in ACTIVE_STATUSES:
+        if status is _UNREAD or status in COMMITTED_STATUSES:
             continue
         what = ("names no goal in the world or agent queue" if status is None
-                else f"is {status}, which is not live (pending or in-progress)")
+                else "is parked, so nobody is due to do it" if status == PARKED
+                else f"is {status}, which is closed")
         problems.append(
-            f"entry {number}: re_deferred_to {target} {what}, so nothing owns this outcome. Name a live "
-            f"goal that carries it, or answer the entry not-met with its evidence")
+            f"entry {number}: re_deferred_to {target} {what}, so nothing owns this outcome. It was handed on "
+            f"once already: name a committed goal that carries it (raising a parked one to HIGH commits it), "
+            f"or answer the entry not-met with its evidence")
     return problems, notes
 
 

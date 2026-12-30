@@ -24,7 +24,7 @@ birth-skills nodes). Why each piece looks the way it does: `core/config/rational
 | Where | `agents/<id>/profile.yaml`, one top-level line: `loop_profile: game-character` |
 |---|---|
 | Default | absent file, absent line, or any other value: the fleet loop. No Mind changes until it is written. |
-| Reader | `bash core/scripts/loop-profile-get.sh [<agent-dir>]` prints `game-character` or `fleet`. Pure bash; the one reader. |
+| Reader | `bash core/scripts/loop-profile-get.sh [<agent-dir>]` prints `game-character` or `fleet`, or `v2` where `V2_ENABLED=1` is set (skill v2-run). Pure bash; the one reader. |
 | Writer | the vessel's birth recipe, for per-character Minds only: at the Mind's birth, after `init-agent.sh` (which seeds only a missing or empty profile.yaml: a line written before it would keep the rest of the template out), and on every later boot, then this line alone. The framework never writes it. |
 
 The line is a plain scalar: quotes and a trailing comment are allowed, indentation is not.
@@ -65,7 +65,7 @@ business.
 
 | `next` | Meaning | The skill then |
 |---|---|---|
-| `goal` | `goal` = {id, title, skill, priority, recurring, source}: the next due goal, plus `aspire_phrase` = the phrase of the last aspire sent for it, in this body or an earlier one, when one was ever sent ("A goal keeps its phrase", section 4), plus `sent` = {phrase, at} when an aspire sent for it still has no proof and its wait has ended (section 4), plus `recall_reads_per_hour` = {at_least, at_most} when the goal sets a recall floor (section 7) | runs it, records it |
+| `goal` | `goal` = {id, title, skill, priority, recurring, source}: the next due goal, plus `aspire_phrase` = the phrase of the last aspire sent for it, in this body or an earlier one, when one was ever sent ("A goal keeps its phrase", section 4), plus `sent` = {phrase, at} when an aspire sent for it still has no proof and its wait has ended (section 4), plus `recall_reads_per_hour` = {at_least, at_most} when the goal sets a recall floor (section 7), plus `again` = how often and since when this same goal was handed out in this run with nothing recorded for it since, and the commands that record it (neither a diary line nor a kept line is the record, g-374-18757) | runs it, records it |
 | `aspire` | the body counts no aspire of the Mind's in this run ("The aspire owed", below): `send` = the command, `keys` = what may go in place of its `<key>` (no `keys` when `send` is whole), `do` = what to do, in words, and `goals` = the goals to choose from, as the first context lists them. When an aspire already waits for its proof, `goal_id` and `source` name its goal instead of `goals`: that same aspire is sent once more, and nothing is recorded | does what `do` says, runs next again |
 | `learn` | one line worth keeping is asked for: `since` = when it was last asked in this run, or when the run began ("The line to keep", below) | keeps one line (section 4) or nothing, runs next again |
 | `woke` | a wake signal broke the wait; `wake_source` names it when the sleep script named it (the signal's name, and for `perception-received` the staged envelope's kind as `perception-received:change` or `perception-received:farewell`; absent when the sleep printed no name) | answers what was delivered, runs next again |
@@ -186,7 +186,8 @@ too, and it never reads as due now); a recurring goal that never ran, and a one-
 holds as `goal-selector.py` holds it: one opening `human_blocked:` or `member_paused:` is never
 picked; any other holds until `defer_reason_set_at` + 120 h (`aspirations.yaml`
 `multi_agent.defer_reason_timeout_hours`; the selector reads no per-goal timeout, and neither
-does the picker), and not at all with no set time or one still ahead (the selector's
+does the picker), a `precondition_unmet:` hold in words only until its own end when that is sooner
+(`gates/net_backoff.py` `words_wait_ends_at`), and not at all with no set time or one still ahead (the selector's
 `hours_since` reads neither). A past `deferred_until` never clears a `defer_reason` (g-115-3150).
 Another agent's claim on a pending goal of the world queue holds it until the claim lapses 4 h
 after `claimed_at` (`multi_agent.claim_timeout_hours`; at most twice a recurring goal's
@@ -683,7 +684,7 @@ its `--source` is the goal's queue and belongs to that call alone
 | Part | Source | Cap |
 |---|---|---|
 | Who you are | `agents/<id>/self.md`, body after the front matter | 1200 chars |
-| Your goals | the picked goals (section 3), due first; id, priority, title, cadence, skill, source, and `aspire as "<phrase>"` for a goal that has one ("A goal keeps its phrase", section 4), then one line saying what that is when any listed goal has one | 10 lines, titles 100 chars; a phrase is never cut, since it is sent as written |
+| Your goals | the picked goals (section 3), due first; id, priority, title, cadence, skill, source, and `aspire as "<phrase>"` for a goal that has one ("A goal keeps its phrase", section 4), then one line saying what that is when any listed goal has one | 10 lines, titles 100 chars, a cut one ends in dots; a phrase is never cut, since it is sent as written |
 | What you kept | the newest lines this agent kept with `--learn` that are not retired, newest first, each with its date and the world it came from ("in this world" for the one the Mind is in); no part at all when there are none, when the reasoning bank cannot be read, or when `recall_push` is off (section 3) | 5 lines of 200 chars |
 | Your body | the `description:` line of the file named by `body_skill:` in profile.yaml (a path relative to the workspace root) | one line |
 | The keys | the body's own units list (`body.sh units`): each key with its unit's name, without the Mind's own character; no part when no key is to be chosen (no aspire asked for, or the waiting one sent once more as it was), or when the list was not read or names nothing with a key | 10 keys, names 40 chars |
@@ -809,7 +810,7 @@ asking for a refusal at its own start, which is where it knows it started two.
 | `core/scripts/character-record.sh` | `record`, and `learn` with `--learn` |
 | `core/scripts/character-recall.sh` | `recall`: the Mind's own lookup (section 4, "The Mind's own recall") |
 | `core/scripts/reasoning-bank-add.sh`, `core/scripts/journal-append.sh` | the two writers of a kept line (section 4) |
-| `agents/<id>/session/character-learn.json` | when this run was last asked for a line, and the journal record its lines go under (section 3) |
+| `agents/<id>/session/character-learn.json` | when this run was last asked for a line, the journal record its lines go under, and the goal handed out last (section 3) |
 | `agents/<id>/session/body-manners.json` | when this run's aspire was last asked for, how often, and which body process took one (section 3, "The aspire owed") |
 | `agents/<id>/session/character-turn.json` | the run's decision-turn counter (section 4, "The decision-point row") |
 | `agents/<id>/session/character-recall.json` | the Mind's calls to its own recall verb that no row has listed yet (section 4, "The Mind's own recall") |

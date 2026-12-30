@@ -395,7 +395,7 @@ STAGES = (
         "covers": (
             "parent-supersession-sweep", "unblock-parent-status-sweep",
             "routing-audit-target-status-sweep", "credential-defer-recheck",
-            "defer-drift-check", "reason-less-blocked-check", "fresh-eyes-cadence",
+            "reason-less-blocked-check", "fresh-eyes-cadence",
             "fresh-eyes-program-cadence", "fresh-eyes-tree-cadence", "strategic-scan-cadence",
             "felt-sense-cadence", "curriculum-cadence", "evolution-cadence",
             "l1-skew-cadence", "scar-tissue-cadence", "completed-not-closed-cadence",

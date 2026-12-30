@@ -8,8 +8,8 @@ the next unit, which deletes from its plan, is the only caller allowed to.
 WHAT THESE PINS ARE FOR. 'Reads only' and 'listed everything' are both ABSENCE-shaped claims, and an absence
 is also what a dead component produces (guard-4166). So each runs against a log of every S3 call the backend
 makes (`_Wire`), and carries a control that can fail: the wire demonstrably records a delete, the listing
-test adds more objects than one page holds, a head that moves mid-pass is abandoned while the same call
-without the move plans. Every scenario runs against BOTH an in-memory S3 and moto (real prefix, pagination,
+test adds more objects than one page holds, a head that moves mid-pass keeps the names both reads hold.
+Every scenario runs against BOTH an in-memory S3 and moto (real prefix, pagination,
 ETag and timestamp semantics: guard-919), through the real backend class.
 
 Coverage:
@@ -18,7 +18,7 @@ Coverage:
   2. the call sequence is GET head, LIST, HEAD head and nothing else, and the local mirror is untouched
   3. the listing is read to the end of its pagination, with a continuation token on every later page; a
      truncated listing with no token is an error, never a short answer or a loop
-  4. a head that moved or vanished mid-pass abandons it: nothing planned, nothing to delete
+  4. a head that moved mid-listing keeps every name either read holds; one that vanished abandons the pass
   5. refusals: store not on the allowlist (no S3 call at all), head missing, not a head (no listing), a
      segment the head names that is not in the store
   6. names are relative to the segment directory; a foreign object is reported and never planned; a
@@ -202,22 +202,30 @@ def test_a_listing_that_is_truncated_without_a_token_is_an_error_not_a_loop(tmp_
 # ---- 4. a head that moves --------------------------------------------------------------------------
 
 
-def test_a_head_that_moved_during_the_pass_abandons_it(s3, tmp_path):
+def test_a_head_that_moved_during_the_listing_keeps_what_either_read_names(s3, tmp_path):
     w = _two_commits(tmp_path, s3)
-    ledger = _aged(w)
+    (dropped,) = w.names2 - _names(_state((2, 100), (3, 5)))  # named at the first read, not at the second
+    ledger = {**_aged(w), dropped: time.time() - 100 * DAY}
     w.wire.after["list_objects_v2"] = lambda: _publish(s3, w.key, _state((2, 100), (3, 5)), old_head=w.head2)
     out = _enumerate(w, ledger)
-    assert out.plan.refused == ["head-moved-during-enumeration"]
-    assert out.plan.delete == [] and out.items == {} and out.head_etag is None
-    assert out.plan.ledger == ledger and out.plan.ledger is not ledger
-    assert _enumerate(w, ledger).plan.refused == []  # control: the same call on the settled store plans
+    assert out.plan.refused == [] and out.plan.delete == [w.orphan] and dropped not in out.plan.ledger
+    assert out.head_etag != w.etag and out.head_etag == s3.head_object(Bucket=BUCKET, Key=w.key)["ETag"]
+
+
+def test_a_head_that_names_the_orphan_again_during_the_listing_keeps_it(s3, tmp_path):
+    w = _two_commits(tmp_path, s3)
+    w.wire.after["list_objects_v2"] = lambda: _publish(s3, w.key, _state(), old_head=w.head2)
+    out = _enumerate(w, _aged(w))
+    assert out.plan.refused == [] and out.plan.delete == [] and w.orphan not in out.plan.ledger
 
 
 def test_a_head_that_vanished_during_the_pass_abandons_it(s3, tmp_path):
     w = _two_commits(tmp_path, s3)
+    ledger = _aged(w)
     w.wire.after["list_objects_v2"] = lambda: s3.delete_object(Bucket=BUCKET, Key=w.key)
-    out = _enumerate(w, _aged(w))
-    assert out.plan.refused == ["head-moved-during-enumeration"] and out.plan.delete == []
+    out = _enumerate(w, ledger)
+    assert out.plan.refused == ["head-changed-layout"] and out.plan.delete == [] and out.items == {}
+    assert out.head_etag is None and out.plan.ledger == ledger and out.plan.ledger is not ledger
 
 
 # ---- 5. refusals -----------------------------------------------------------------------------------

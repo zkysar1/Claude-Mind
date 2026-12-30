@@ -180,7 +180,8 @@ GOAL_KNOWN_FIELDS = frozenset({
     # READER: displaced-id-audit.py (the pre/post split). Never write it by hand.
     'displaced_at',                      # 0 (new: going-forward stamp, no backfill)
     'displaced_claims',                  # 1 (: sessions a same-agent claim take-over displaced;
-                                         # written by the claim path, never by hand)
+                                         # : claims a release, a recurring close or a take-back
+                                         # ended, with `ended`; written by the claim paths, never by hand)
     'displaced_from',                    # 14
     'dispatch_lane',                     # 0 --  always-run lane opt-in
                                          # ("always-run" or "always-run:<agent>");
@@ -317,10 +318,14 @@ GOAL_KNOWN_FIELDS = frozenset({
     # introduction BY CONSTRUCTION -- registered in the change that ships its writer
     # (rule (a)).
     'owner_approval',                    # 0 (new)
-    # P7 (2026-11-30). owner_ask_provenance is WRITTEN only by the add path
+    # P7 (2026-11-30). owner_ask_provenance is WRITTEN by the add path
     # (_goal_source.apply_owner_provenance, called by both routing twins), never by a
-    # caller: {kind: interactive|cited|question|none, session_mode}. READ by
-    # goal-flow-report.py filing_door (kind none -> the unvetted user_unproven door).
+    # caller: {kind, session_mode, reason[, quotes_owner]} (goal-schemas.md); and, as
+    # {kind: inherited, reason}, by _goal_source.inherit_owner_ask: at the door on a part
+    # or a leftover, and by a completed close on each committed goal that takes its rest over.
+    # READ by goal-flow-report.py filing_door and gates/intake_route.py through
+    # _goal_source.owner_label_unproven (the door reads kind inherited too, and commits
+    # it), and by gates/residual_work.py and groom.py's demote through _goal_source.owner_asked.
     # owner_cites is the caller's pointer to where the owner asked (a board message or
     # goal id), READ by the same stamp. Both 0 at introduction BY CONSTRUCTION --
     # going-forward fields registered in the change that ships their writer (rule (a)).
@@ -760,6 +765,7 @@ def command_succeeds_allowlist_error(verification, goal_id=None,
         return None
     try:
         import predicate as _predicate
+        from gates.net_backoff import holds_already
     except Exception:
         return None  # fail OPEN
     stored = stored_preconditions if isinstance(stored_preconditions, list) else []
@@ -767,8 +773,8 @@ def command_succeeds_allowlist_error(verification, goal_id=None,
     for pc in preconditions:
         if not isinstance(pc, dict):
             continue
-        if pc in stored:
-            continue  # already stored as given: this write introduces nothing
+        if holds_already(stored, pc):
+            continue  # already stored: this write introduces nothing
         canon = _predicate.normalize_check(pc)
         if canon.get("type") != "command_succeeds":
             continue

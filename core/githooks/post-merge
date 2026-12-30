@@ -37,6 +37,15 @@
 ROOT="$(git rev-parse --show-toplevel 2>/dev/null)" || exit 0
 [ -n "$ROOT" ] || exit 0
 
+# Put back what this merge removed from disk because the incoming side stopped
+# tracking it AND ignores it (g-399-08): a plain git pull has no untrack-ahead step.
+# git runs the hook of the MERGED tree, so the pull that brings an untrack brings
+# this too. Before the linked-worktree exit: a worktree loses files the same way.
+# Fail-open: a merge never fails here.
+if [ -f "$ROOT/core/scripts/untrack-restore-after-merge.sh" ]; then
+    ( cd "$ROOT" && bash core/scripts/untrack-restore-after-merge.sh ORIG_HEAD ) || true
+fi
+
 # Never restart a daemon from a LINKED WORKTREE (g-115-14294). core.hooksPath is
 # relative, so git runs this hook inside a worktree too, with ROOT = the
 # worktree. A restart there starts a second daemon rooted in that scratch tree

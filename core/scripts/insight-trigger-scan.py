@@ -1,15 +1,15 @@
 #!/usr/bin/env python3
-"""Insight-trigger scan for /aspirations-select (cross-agent findings on our goals).
+"""Insight-trigger scan for /aspirations-select: the findings that ask this agent.
 
-Every iteration, select read 24 hours of the findings board and, for each
-finding tagged insight_trigger, had the model parse severity / affects /
-requires_action_by / action_type from the tags, drop triggers not addressed to
-this agent (no requires_action_by matches no one; the @env-qualified form
-counts, as in insight-trigger-gate.py) or already replied to by this agent, and look up each affected
-goal's status so a trigger whose goals have all gone terminal is acked as stale
-instead of acted on (g-115-2969). All of that is parsing, filtering and
-lookups; this script does it. Responding to an actionable trigger (an
-Investigate goal, a constraint note, ...) stays with the model.
+Every pass, over the last 72 hours of the findings board (the window of the
+coordination scan, board-triage.sh): a finding is listed when one of its
+requires_action_by tags names this agent, bare or @env-qualified, and this agent
+has not replied to it. The insight_trigger tag is not needed for that; a finding
+that carries it and names nobody asks nobody. Each affected goal's status is
+looked up, so a finding whose goals have all gone terminal is acked as stale
+instead of acted on (g-115-2969). All of that is parsing, filtering and lookups;
+this script does it. Responding to an actionable finding (a note on the goal it
+affects) stays with the model.
 
 One board read (no --type, so this agent's replies are visible too; guard-6755)
 covers both the triggers (type == finding) and the reply check (a post by this
@@ -19,15 +19,14 @@ eviction-census tombstone (terminal_status). A superseded copy never counts.
 Terminal = completed, skipped, expired. A goal no store can place is
 `unknown` and is kept with the live ones, so it is never silently dropped.
 
-A trigger without a valid severity tag counts as `informs`, as in
-insight-trigger-gate.py.
+A trigger without a valid severity tag counts as `informs`.
 
 Output: actionable (id, severity, action_type, affected_live,
 affected_terminal, affected_unknown, text), stale (id, affected), and counts of
 skipped_other_agent / skipped_replied. With --ack-stale the fixed stale ack is
 posted as a reply to each stale trigger (`acked` lists them).
 
-Usage: insight-trigger-scan.py [--since 24h] [--ack-stale] [--board-file F] [--status-file F]
+Usage: insight-trigger-scan.py [--since 72h] [--ack-stale] [--board-file F] [--status-file F]
 Exit 0 with JSON; exit 2 with {"error": ...} when the board cannot be read.
 """
 import argparse
@@ -77,9 +76,10 @@ def _tags(post):
 
 def parse_trigger(post):
     tags = _tags(post)
-    if "insight_trigger" not in tags:
+    asked = [t.partition(":")[2] for t in tags if t.startswith("requires_action_by:")]
+    if "insight_trigger" not in tags and not asked:
         return None
-    out = {"id": post.get("id"), "severity": "informs", "affects": [], "requires_action_by": None,
+    out = {"id": post.get("id"), "severity": "informs", "affects": [], "requires_action_by": asked,
            "action_type": None, "text": post.get("text", "")}
     for t in tags:
         key, sep, val = t.partition(":")
@@ -89,8 +89,6 @@ def parse_trigger(post):
             out["severity"] = val
         elif key == "affects" and val and val not in out["affects"]:
             out["affects"].append(val)
-        elif key == "requires_action_by":
-            out["requires_action_by"] = val
         elif key == "action_type":
             out["action_type"] = val
     return out
@@ -132,8 +130,7 @@ def scan(posts, self_name, status_of, targets=_targets):
         trig = parse_trigger(p)
         if trig is None:
             continue
-        rab = trig["requires_action_by"]
-        if not rab or not targets(rab, self_name):
+        if not any(targets(asked, self_name) for asked in trig["requires_action_by"]):
             out["skipped_other_agent"] += 1
             continue
         if str(trig["id"]) in replied:
@@ -159,7 +156,7 @@ def ack_stale(stale):
         msg = (f"Stale insight trigger — affected goal(s) {', '.join(s['affected'])} already "
                f"terminal at scan time; no action taken (g-115-2969)\n")
         try:
-            p = _run("board-post.sh", "--reply-to", str(s["id"]), stdin=msg)
+            p = _run("board-post.sh", "--channel", "findings", "--reply-to", str(s["id"]), stdin=msg)
         except (OSError, subprocess.TimeoutExpired):
             continue
         if p.returncode == 0:
@@ -169,7 +166,7 @@ def ack_stale(stale):
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("--since", default="24h")
+    ap.add_argument("--since", default="72h")
     ap.add_argument("--ack-stale", action="store_true")
     ap.add_argument("--board-file", help="read findings posts from a file (tests)")
     ap.add_argument("--status-file", help="JSON {goal_id: status} instead of queries (tests)")

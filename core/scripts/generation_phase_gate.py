@@ -290,7 +290,7 @@ def _first_line_addresses(text, me: str) -> bool:
     name = re.escape(me)
     vocative = re.search(
         r"^\W*(?:[a-z0-9 '\-]{0,40}?[,;:\u2014\u2013]\s*)?@?" + name
-        + r"\s*(?:[:,\u2014\u2013]|-{1,2}|\s(?:you|your|please)\b)",
+        + r"\s*(?:[:,\u2014\u2013]|-{1,2}(?![a-z0-9])|\s(?:you|your|please)\b)",
         first,
     )
     routed = re.search(

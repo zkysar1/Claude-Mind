@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # IRREDUCIBLY LOCAL -- per-tool-call latency budget / hook critical path. Keep local: never add MCP or remote-service indirection here.
 # hook-dispatcher.sh -- the one PreToolUse or PostToolUse slot that runs every registered hook for the call itself.
-# Usage (settings.json): bash $CLAUDE_PROJECT_DIR/core/scripts/hook-dispatcher.sh pre|post
+# Usage (settings.json): bash "$CLAUDE_PROJECT_DIR"/core/scripts/hook-dispatcher.sh pre|post
 # Why one slot, what it folds and how: core/config/conventions/hook-dispatcher.md. The engine is hook_dispatch.py. It is
 # started through hook-dispatch-entry.py, which imports it, so the interpreter runs its cached bytecode.
 # The interpreter starts with -S (no site import): the engine needs only the standard library and this is the per-call path.

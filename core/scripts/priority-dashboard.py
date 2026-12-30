@@ -23,16 +23,22 @@ the model.
       Then pipes {asp_id, priority, score} for every active aspiration (both
       queues) to priority-review-mismatch.sh, which keeps its own history in
       meta/ (skipped with --no-mismatch). An all-zero payload is refused by the
-      detector; that is reported as `mismatch_skipped`, not a failure.
+      detector; that is reported as `mismatch_skipped`, not a failure. When
+      either aspiration read failed (or gave no JSON list) the detector is not
+      called either, also named in `mismatch_skipped`: it purges the history of
+      every aspiration missing from its payload, so one queue alone would wipe
+      the other queue's streaks.
       World rows sort by aggregate score (descending, then id); agent-local rows
       follow in the same order, numbered on. Source is user or agent as
       _goal_source.infer reads the record's origin_signal. A row is NEW when its created_at
       is at or after the bound session's binding.yaml started_at.
 
 Output: JSON {world, agent, pending_question_ids, high_median,
-mismatch_skipped, new_since, failures, text}. `text` is the dashboard as
-Phase 2 draws it. Exit: 0 ok; 1 a read failed (`failures` says which; the
-dashboard still draws from what was read); 2 usage.
+mismatch_skipped, new_since, ranked_goals, failures, text}. `text` is the
+dashboard as Phase 2 draws it. `ranked_goals` is the number of goals the
+select read ranked, null when that read failed or gave no JSON list. Exit: 0
+ok; 1 a read failed (`failures` says which; the dashboard still draws from what
+was read); 2 usage.
 """
 from __future__ import annotations
 
@@ -208,11 +214,12 @@ def _render(world, agent, flagged, pending_ids, agent_name):
 def build(no_mismatch=False):
     failures = []
     world_asps = _read_json("aspirations-read.sh", "--active-compact",
-                            failures=failures, label="world aspirations") or []
+                            failures=failures, label="world aspirations")
     agent_asps = _read_json("agent-aspirations-read.sh", "--active-compact",
-                            failures=failures, label="agent aspirations") or []
+                            failures=failures, label="agent aspirations")
     ranking = _read_json("goal-selector.sh", "select",
-                         failures=failures, label="goal-selector select") or []
+                         failures=failures, label="goal-selector select")
+    ranked_goals = len(ranking) if isinstance(ranking, list) else None
     pq = _read_json("pending-questions-read.sh", "--type", "priority-review",
                     "--status", "pending", failures=failures, label="pending questions") or []
     vel = _read_json("meta-read.sh", "improvement-velocity.yaml", "--json",
@@ -240,6 +247,9 @@ def build(no_mismatch=False):
     flagged, high_median, mismatch_skipped = {}, None, None
     if no_mismatch:
         mismatch_skipped = "--no-mismatch"
+    elif not (isinstance(world_asps, list) and isinstance(agent_asps, list)):
+        mismatch_skipped = ("an aspiration read failed: the detector purges every aspiration"
+                            " missing from its payload")
     else:
         payload = [{"asp_id": r["id"], "priority": r["priority"]
                     if r["priority"] in PRIORITIES else "MEDIUM", "score": r["score"]}
@@ -268,7 +278,7 @@ def build(no_mismatch=False):
     return {
         "world": world, "agent": agent, "pending_question_ids": pending_ids,
         "high_median": high_median, "mismatch_skipped": mismatch_skipped,
-        "new_since": new_since, "failures": failures, "text": text,
+        "new_since": new_since, "ranked_goals": ranked_goals, "failures": failures, "text": text,
     }
 
 

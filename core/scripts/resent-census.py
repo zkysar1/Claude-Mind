@@ -13,7 +13,11 @@ whose text starts the harness's continuation notice.
 Usage: resent-census.py [--transcript FILE]... [--last N] [--json] [--top K]
 Exit: 0 printed, 2 usage or no readable transcript or zero windows (never a clean empty).
 """
-import argparse, glob, json, os, sys
+import argparse, json, os, sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from _claude_records import records_roots  # noqa: E402
 
 SUMMARY_MARK = "continued from a previous conversation"
 
@@ -84,7 +88,7 @@ def main(argv):
     ap.add_argument("--top", type=int, default=10)
     ap.add_argument("--json", action="store_true")
     ns = ap.parse_args(argv)
-    paths = ns.transcript or sorted(glob.glob(os.path.expanduser("~/.claude/projects/*/*.jsonl")),
+    paths = ns.transcript or sorted((str(p) for root in records_roots() for p in root.glob("*/*.jsonl")),
                                     key=os.path.getmtime)[-1:]
     paths = [p for p in paths if os.path.isfile(p)]
     if not paths:

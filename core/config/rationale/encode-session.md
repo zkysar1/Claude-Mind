@@ -2,7 +2,7 @@
 
 Referenced from `.claude/skills/encode-session/SKILL.md` (JSON Construction Policy,
 At-Stop Mode, Lanes 1.1 and 1.5, Phase Final, Phase Final.5, the Concurrency Note,
-Return Protocol). Most paragraphs below moved here verbatim on 2026-11-28 and
+Return Protocol) and from `core/config/encode-session-lanes/full-pass.md` (Lane 5.1). Most paragraphs below moved here verbatim on 2026-11-28 and
 2026-11-29 (g-386-06), so that the skill fits its 65,536 B injection
 ceiling (`core/config/hot-path-budget.yaml`, set `on-demand-skills`). A skill over
 that ceiling reaches the model truncated, and this one's tail holds Phase Final.5,
@@ -197,10 +197,9 @@ holds one line (what was asked, what the session found, which notes hold it) whe
 Lane 1.5 wrote a summary, decisions and excerpts: the stop reserve has no room for
 more, and the tree notes hold the findings. At-Stop
 Mode no longer runs Lane 1.5, so the stop has one writer for the row, and the no_claim
-rule moved with it (keep the .md, file nothing, never retry). The .md sits under
-`agents/<agent>/`, which Final.5 step 1 stages without the session allowlist it applies
-elsewhere (`iteration-commit.sh --session-sid`), so a checkout with a remote still
-commits it when the pass reaches Final.5.
+rule moved with it (keep the .md, file nothing, never retry). The .md under
+`agents/<agent>/experience/` is not in git (g-399-08): a refused add relays the record
+and its text instead.
 
 `test_stop_save_flag.py` runs the block from the skill text with the writer stubbed
 (the .md, then the row, then the count; a second save the same day; hostile text; a
@@ -219,6 +218,80 @@ It is no longer LOST (g-115-8667): digest Section E step 5 carries the
 and the sweep re-applies onto a fresh read. Follow the digest's retry — the
 token alone detects the collision without resolving it. Same for
 `aspirations-consolidate` Step 2.25, which routes through the same step.
+
+## Why Lane 5.1 covers tracked files and tree nodes only
+
+These paragraphs were Lane 5.1's comments in `core/config/encode-session-lanes/full-pass.md`,
+moved here word for word on 2026-12-26, when the lane's `git status --short`, its by-eye
+filter, `session-binding-read.sh` and `tree-edit-since.py --list` became one call,
+`goal-framework-scope.sh --session`. "Here" and "below" mean that lane, `$sess` is the
+session start the script now reads from the binding, and `git status --short` is now the
+by-hand fallback when the script exits 2.
+
+Single source of truth: working-tree (uncommitted) scope. Same reasoning
+as Phase 1 — chat sessions usually have not committed yet, so any
+commit-relative range would be empty.
+(Corrected 2026-07-30, g-115-3539: this comment used to say the
+aspirations-spark sq-018 handler uses HEAD@{1}..HEAD "because it runs
+post-commit in the loop". BOTH halves were wrong — guard-1320 fires that
+spark inline BEFORE state-update commits, and the range was a defect
+rather than a design: it spanned iteration-push merges and attributed a
+PARTNER's files to the goal. It now resolves the goal's own commits and
+falls back to this same working-tree scope. See guard-2001 / rb-5942.)
+
+world/ and meta/ are deliberately NOT listed: they are external gitignored
+paths (.gitignore `/world/`, `/meta/`, `/.mind-data/`), so `git status
+--short` can never report them. Listing them would look like coverage
+while matching nothing — the same dead arm removed from sq-018 in
+g-115-3539 (rb-5942).
+
+WHAT COVERS THEM INSTEAD (g-115-3392): nothing here does, and nothing
+here can. A convention or knowledge-tree edit made this session reaches
+Lane 5 ONLY through your own in-context memory of having made it —
+Phase 1 step 4's conversation-scope pass is the sole path. So the SKIP
+below means "no TRACKED framework file changed", NOT "no framework-
+relevant work happened": if you edited a convention or a tree node this
+session and Lane 5 would have proposed a check for it, propose that
+check anyway. An empty `git status` is not permission to skip.
+
+Do NOT try to close this with `git -C "$WORLD_PATH" status` — MEASURED
+and it fails SILENTLY (2026-08-02): `--show-toplevel` from
+inside the world dir resolves to the PARENT repo, which has that path
+ignored, so it returns 0 lines at rc=0 and reads exactly like a clean
+tree. An mtime sweep is unsound for a different reason — under
+own-cloud the local tree is a read-through cache, so a PARTNER's synced
+edit moves local mtimes and cannot be told from your own. The mtime
+sweep is only sound where an authorship filter exists: 1269/1335 (95%)
+of tree nodes carry `last_update_trigger.session`, but only 6 of 66
+conventions carry ANY front matter, so no such filter exists for the
+conventions half.
+
+THE TREE HALF IS NOW PROBED FOR REAL (g-115-4714). That asymmetry used
+to be the reason NO probe was built here; it is now the reason the probe
+is tree-ONLY. `--list` returns the nodes this session encoded, filtered
+by `last_update_trigger.session` — the authorship filter that makes an
+mtime sweep sound under own-cloud. It reuses the boolean detector's own
+attribution function rather than reimplementing it, so the two cannot
+drift apart.
+
+rc 0 = attributable nodes on stdout, one relative path per line.
+rc 1 = none. Nodes another session stamped are counted out and reported
+on stderr, so a peer's synced edit cannot be read as your own.
+
+ITS SCOPE IS TREE-ONLY AND MUST BE REPORTED THAT WAY. Conventions stay
+in-context-only — there is no authorship filter to run on 6-of-66 front
+matter, and none can be built from data that does not exist. Calling
+this output "world/ coverage" would rebuild this lane's original defect
+in a new place: a probe covering half the surface reading as coverage of
+all of it. Say "tree nodes"; never "world files".
+
+$sess = THIS session's own start (its binding), not the agent-wide WM
+session_start (weeks old here: 113 nodes listed vs 7, g-115-12539).
+EMPTY $sess = BLIND, NOT CLEAN (guard-1947): fall back to in-context memory.
+
+EITHER source non-empty → continue to 5.2. A session that encoded tree
+nodes but touched no tracked file is precisely the case the old
+git-status-only SKIP dropped in silence.
 
 ## Why Final.5 and the NO_CLAIM branch are not mirrored into /aspirations-spark
 
@@ -251,7 +324,9 @@ goal sits pending over a row that already exists. Measured 2026-12-21: four rela
 goals for rows dated 2026-12-06 to 2026-12-20 (g-378-17444, g-378-18033,
 g-378-19052, g-370-12474) were pending and unclaimed while all four rows read
 `reconciled_by: experience-reconcile.py`. The front matter and first heading the
-branch now asks for are what that reconcile builds the row from.
+branch asks for are what a file-only reconcile builds the row from. Since g-399-08
+the file no longer travels through git: the refused add relays the record and its
+text, and the holder's daemon registers it (conventions/experience.md).
 
 At-Stop Mode (`--quick --at-stop`) is likewise encode-session-only. It is a chat
 session's last turn under a host's stop reserve, and the loop has no such turn:

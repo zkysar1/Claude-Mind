@@ -66,8 +66,8 @@ def _normalize_request_body(raw: bytes) -> bytes:
     We re-decode invalid bytes as cp1252 (which maps 0x97 -> U+2014 em-dash)
     then re-encode UTF-8, RECOVERING the intended character rather than
     blanking it to U+FFFD. cp1252 has 5 undefined byte positions; errors=
-    "replace" covers only those rare cases. Symmetric with the response-side
-    surrogatepass in Response.text/json. (Lodestar B5; reinforced by rb-739:
+    "replace" covers only those rare cases. The response side answers in valid
+    UTF-8 too (Response.text/json). (Lodestar B5; reinforced by rb-739:
     the cp1252<->utf-8 transform is the canonical mojibake recovery.)
     """
     if not raw:
@@ -97,17 +97,18 @@ class Response:
 
     @classmethod
     def text(cls, s: str, status: int = 200, content_type: str = "text/plain") -> "Response":
-        #  FIX A: surrogatepass — the aspirations/read endpoint emits
-        # JSON via Response.text(json.dumps(..., ensure_ascii=False)); a
-        # rehydrated lone surrogate (persisted U+DC9D) must not nuke the whole
-        # response with a strict-utf-8 UnicodeEncodeError. Mirrors line 54.
-        return cls(status, s.encode("utf-8", "surrogatepass"), content_type)
+        #  FIX A: a lone surrogate (persisted U+DC9D) must not nuke the
+        # whole response with a UnicodeEncodeError. backslashreplace answers with
+        # its escape, \udc9d: valid UTF-8, and in JSON, which most callers send
+        # through here, the same value. surrogatepass sent bytes that are not
+        # UTF-8, and a script that decodes strictly died on them.
+        return cls(status, s.encode("utf-8", "backslashreplace"), content_type)
 
     @classmethod
     def json(cls, obj: Any, status: int = 200) -> "Response":
         return cls(
             status,
-            json.dumps(obj, ensure_ascii=False).encode("utf-8", "surrogatepass"),
+            json.dumps(obj, ensure_ascii=False).encode("utf-8", "backslashreplace"),
             "application/json",
         )
 

@@ -109,7 +109,8 @@ def test_description_quotes_only_flags_the_engine_has():
 def test_description_numbers_match_the_engine():
     desc = _grooming_goal()["description"]
     d = groom.SPEC_DEFAULTS
-    assert int(re.search(r"HARD CAP of (\d+) promotions", desc).group(1)) == d["promote_cap_per_firing"]
+    # The cap of a firing follows the flow (groom.flow_cap): the text names the field, no number.
+    assert "The engine caps the promotions of a firing (`promote_budget`" in desc
     assert int(re.search(r"the <= (\d+) candidates", desc).group(1)) == d["groom_bite"]
     assert int(re.search(r"within the last (\d+) hours", desc).group(1)) == d["touch_stale_hours"]
     quoted = dict(re.findall(

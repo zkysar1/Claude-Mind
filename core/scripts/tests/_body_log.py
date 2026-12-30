@@ -1,9 +1,10 @@
 """_body_log.py -- a body log for the tests: what `bash ../bin/body.sh log` answers, by the rules of the real one.
 
 Two parts of the game server make those rules. BodyLog.read: the entries past the reader's cursor, in order, at most
---max of them and 12 KiB; a filter passes over the other kinds, except `end` and `retract`; no answer spans a hole; a cursor of
-another log starts over (reset); `gap` names what was evicted before the first entry given. And the verb, body.sh: its text, and
-its count: every read is one of the Mind's hourly recalls, except the one-entry lookup (--since, --log-id and --max 1).
+--max of them and 12 KiB; a filter passes over the other kinds, except `end` and `retract`; no answer spans a hole, unless
+the log `keeps`; a cursor of another log starts over (reset); `gap` names what was evicted before the first entry given. And
+the verb, body.sh: its text, and its count: every read is one of the Mind's hourly recalls, except the one-entry lookup
+(--since, --log-id and --max 1).
 
 Run as a script, `_body_log.py <file> <words>...` answers for a stand-in of the verb: the file is what BodyLog.save wrote, and one
 that holds anything else is printed as it is.
@@ -22,11 +23,12 @@ def is_counted(words):
 
 class BodyLog:
     """One body's log. `entries` keep the seq they carry, and every other seq up to the last is a `change` entry, as on a busy
-    body. `first` is the oldest seq the log still holds; `past`, the seq of the one entry kept however old it is. Called as
+    body. `first` is the oldest seq the log still holds; `past`, the seq of the one entry kept however old it is. A log that
+    `keeps` is the game server's since g-374-18698: only the `change` entries below `first` are gone. Called as
     body_manners.own_look's `run`: answers in `instead` come first, one a call. `asked` holds the words of every call."""
 
-    def __init__(self, *entries, log_id="rowan-1.a", first=1, past=None, instead=()):
-        self.log_id, self.first, self.past = log_id, first, past
+    def __init__(self, *entries, log_id="rowan-1.a", first=1, past=None, instead=(), keeps=False):
+        self.log_id, self.first, self.past, self.keeps = log_id, first, past, keeps
         self.entries, self.last = {}, 0
         self.instead, self.asked = list(instead), []
         self.add(*entries)
@@ -52,7 +54,7 @@ class BodyLog:
         return 0, self.answer(self.asked[-1][1:])
 
     def _held(self):
-        seqs = list(range(self.first, self.last + 1))
+        seqs = [seq for seq in sorted(self.entries) if self.keeps and seq < self.first] + list(range(self.first, self.last + 1))
         if self.past is not None and self.past < self.first:
             seqs.insert(0, self.past)
         for seq in seqs:
@@ -70,7 +72,7 @@ class BodyLog:
             if entry["seq"] <= since:
                 continue
             wanted, room = not kinds or entry["kind"] in (*kinds, "end", "retract"), len(json.dumps(entry))
-            if (first is not None and entry["seq"] != cursor + 1) or (
+            if (first is not None and entry["seq"] != cursor + 1 and not self.keeps) or (
                     wanted and (len(page) >= want or (page and size + room > MAX_BYTES))):
                 more = "true"
                 break

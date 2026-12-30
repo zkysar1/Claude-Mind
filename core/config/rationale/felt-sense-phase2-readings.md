@@ -10,6 +10,11 @@ read-the-sub-population-counts sentence. Both blocks are kept here whole, verbat
 as of that move (main at 8cc44e0f76), so the measurements and derivations behind each rule stay
 findable. The dated readings themselves stay in `world/readings/felt-sense-readings.md`.
 
+LLM-reduction item 573 (2026-12-27) added two more blocks, word for word: Phase 5b's closing note on
+the paths and checks the scanner exempts (appended to § Phase 5b below), and the skill's
+Relationship to Existing Mechanisms section (the last section here). The skill keeps a pointer
+line to the second in its Chaining list.
+
 ## Phase 2: reading the two queries
 
 Note (2026-12-25, item 504): the mechanism in the first paragraph below has changed since it was
@@ -157,6 +162,16 @@ assertions / 0 parse-lines; `--all-skills` = 90 skills / 3648 assertions /
 +46% assertion coverage plus the only coverage the parse-line lane will
 ever get.
 
+The paragraph that closed the skill's Phase 5b, moved word for word by item 573.
+`verify-learning-staleness.py` applies both exemptions itself (its external-path note and
+`is_negative_assertion`), so the sweep has nothing to do with them:
+
+Note: meta/ and world/ paths are excluded from L1 by design — they
+live at user-supplied external paths per `agents/<agent>/local-paths.conf`
+and would always fail a local-repo existence check. Negative-
+assertion checks ("MUST NOT exist", "test ! -f", "Phase X absent")
+are also exempt — those verify correct removal of artifacts.
+
 ## Multi-Agent Safety Rule: why the name alone is not ownership, the g-115-683 origin and the sibling-scan audit
 
 Moved verbatim from the skill's Phase 2 Multi-Agent Safety Rule by LLM-reduction item 523 (main at
@@ -193,3 +208,20 @@ mutate status" pattern class:
 | `/aspirations-learning-gate` | No | Phase 9.5 audits retrieval-session.json, no goal mutation |
 | `/agent-completion-report` | No | Read-only report skill |
 | `/reflect-maintain` | Yes (fixed) | Scans `pending|blocked` goals (not `in-progress`), mutates via COMPLETE/SKIP/SCOPE-DOWN/UNBLOCK. Distinct race surface — a partner claiming a pending goal mid-grooming could race the COMPLETE write. Step 3 now has the same claimed_by guard pattern as Phase 2 here (g-115-689 close, 2026-05-13). |
+
+## Relationship to Existing Mechanisms (felt-sense)
+
+Moved word for word from the skill's section of the same name by item 573 (main at db8e0ead0f).
+
+| Mechanism | Scope | Trigger | User-facing? | Writes directly? |
+|-----------|-------|---------|--------------|------------------|
+| `sq-012` | Single-outcome self-purpose | Post-goal | Only on material change | Yes (Self) |
+| `strategic-scan` S3b | Category coverage | Autonomous (5 goals / 4h) | No | Yes (aspirations) |
+| `/fresh-eyes-review` | Self + portfolio | Cadence (25 goals) | No — local audit | No — autonomous |
+| `/priority-review` | Portfolio ranking | User pull | Yes, pull-only | Yes (priorities) |
+| `/felt-sense-checkin` | **7-lane self-audit** | **Cadence (75 goals)** | **Notify only on material Self change** | **Yes — 6 stores + Self** |
+
+Felt-sense is the structured sweep that writes. The others either ask,
+observe narrowly, or cover a single slice. None of them run the full
+"hygiene + completions + unblocks + backlog + verify + meta + felt"
+check as one atomic pass.

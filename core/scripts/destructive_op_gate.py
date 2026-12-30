@@ -1029,12 +1029,19 @@ _COPY_VALUE_OPTS = frozenset({"-t", "--target-directory", "-S", "--suffix"})
 _TRUNCATE_VALUE_OPTS = frozenset({"-s", "--size", "-r", "--reference", "-o", "--io-blocks"})
 
 
+def _is_long_opt(arg, name, least):
+    """True when arg is the long option name, whole or shortened: GNU takes any part from least on, which names only one."""
+    head = arg.split("=", 1)[0]
+    return head.startswith(least) and name.startswith(head)
+
+
 def _forces(args):
     """True when a cp, ln or mv option list replaces an existing destination: force, remove-destination or a backup."""
     for a in args:
         if a == "--":
             break
-        if a in ("--force", "--remove-destination") or a.startswith("--backup"):
+        if (_is_long_opt(a, "--force", "--f") or _is_long_opt(a, "--remove-destination", "--rem")
+                or _is_long_opt(a, "--backup", "--b")):
             return True
         if len(a) > 1 and a[0] == "-" and a[1] != "-" and any(ch in "fFb" for ch in a[1:]):
             return True
@@ -1046,10 +1053,10 @@ def _target_dir(args):
     for i, a in enumerate(args):
         if a == "--":
             break
-        if a in ("-t", "--target-directory"):
+        if a == "-t" or _is_long_opt(a, "--target-directory", "--t"):
+            if "=" in a:
+                return a.split("=", 1)[1]
             return args[i + 1] if i + 1 < len(args) else None
-        if a.startswith("--target-directory="):
-            return a.split("=", 1)[1]
     return None
 
 

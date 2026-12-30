@@ -420,8 +420,6 @@ class NoClaimError(Exception):
 # remedy is the delivery-first order (/encode-session NO_CLAIM BRANCH,
 # g-115-10122); it replaced "relay to the coordination board", because five
 # board relays sat undelivered 5-21h while a routed goal landed in ~3.5h.
-# action_type:land-write is the relay verb insight-trigger-sweep.py floors at
-# MEDIUM (RELAY_ACTION_TYPES); test_no_claim_error.py pins the pair together.
 # _no_claim_message formats it with a dict: a template that fails to format raises
 # inside _put's fail-open consult and would let the refused write through.
 _NO_CLAIM_DIAGNOSIS = (
@@ -434,18 +432,18 @@ NO_CLAIM_MESSAGE = _NO_CLAIM_DIAGNOSIS + (
     "Deliver it instead: (1) run the same "
     "write on the holder's box (runner-claim.sh status --agent %(agent)s names "
     "it); (2) else file a world goal with the payload inline and "
-    "intended_agent + handoff_to set to that agent. A board post alone is not "
-    "delivery; if you post one, tag it requires_action_by, "
-    "action_type:land-write, severity.")
-# g-378-19559. A NEW experience record needs neither step above: the claim holder
-# registers each pushed experience .md itself (conventions/experience.md,
-# "Registering a Relayed Record"). Told to deliver it, writers filed relay goals
-# that sat pending over rows that already existed (4 counted on 2026-12-21).
+    "intended_agent + handoff_to set to that agent. A board post is not delivery.")
+# g-378-19559. A NEW experience record needs neither step above: the add relays
+# it under world/ and the claim holder registers it (experience_relay.py,
+# conventions/experience.md "Registering a Relayed Record"). Told to deliver it,
+# writers filed relay goals that sat pending over rows that already existed (4
+# counted on 2026-12-21). Git stopped carrying agent files (g-399-08), so a
+# commit-and-push instruction would deliver nothing.
 NO_CLAIM_EXPERIENCE_MESSAGE = _NO_CLAIM_DIAGNOSIS + (
-    "A NEW experience record needs no relay: keep its .md in that agent's "
-    "experience/ (front matter: type, category), commit and push it, and the "
-    "holder registers the row. To change a row that exists, run the write on "
-    "the holder's box (runner-claim.sh status --agent %(agent)s names it).")
+    "Add a NEW record with experience-add.sh: it relays it to the holder (its "
+    "reply says RELAYED or NOT RELAYED), so file no relay goal. To change a row "
+    "that exists, run the write on the holder's box (runner-claim.sh status "
+    "--agent %(agent)s names it).")
 
 
 def _no_claim_message(path: PathLike, agent: str) -> str:
@@ -1429,8 +1427,8 @@ class OwnCloudBackend:
         # (2) Single-part only: a multipart ETag ('<hex>-N') is not a content
         # md5, so the proof above is unavailable.
         try:
-            from owncloud_sync import (_etag_is_multipart, _load_manifest,
-                                       _manifest_entry)
+            from owncloud_sync import (_etag_is_multipart, _manifest_entry,
+                                       _manifest_peek)
         except Exception:
             return None  # no helpers -> no proof -> full GET (never fail open)
         if _etag_is_multipart(etag):
@@ -1461,8 +1459,7 @@ class OwnCloudBackend:
         except OSError:
             return None
         try:
-            _mtime, baseline_md5 = _manifest_entry(
-                _load_manifest().get(rel))
+            _mtime, baseline_md5 = _manifest_entry(_manifest_peek(rel))
         except Exception:
             return None
         if not baseline_md5:
@@ -1502,8 +1499,8 @@ class OwnCloudBackend:
 
         WHY THIS IS SAFE TO PUT IN THE HOT READ PATH:
         the caller has already HEADed S3 and holds the authoritative `etag`, so
-        this asks a content-addressed store for one specific content hash. The
-        cache can only answer with bytes stored under that exact ETag. A hit is
+        this asks a content-addressed store for one specific content hash, and
+        the caller takes the answer only when it has the md5 that HEAD names. A hit is
         therefore byte-equivalent to `get_object`; it is not a freshness
         judgement and no staleness window applies (distinct from `cache_ttl`
         above it, which IS time-based — guard-1578/guard-5617).
@@ -1652,18 +1649,19 @@ class OwnCloudBackend:
                                max_delete: int = _composite.GC_MAX_DELETE) -> _composite.GcEnumeration:
         """g-358-202 (U2e): the READ-ONLY half of orphan collection for the composite store at `path`: what
         a later delete pass may remove, and the evidence for it. It GETs the head, lists the segment
-        directory to the END of its pagination, then HEADs the head again, and hands the three to
+        directory to the END of its pagination, reads the head again, and hands the listing and both reads to
         `_owncloud_composite.plan_gc`. It never PUTs, deletes or copies, never touches the local mirror, and
         does not consult the writer flag (a box whose flag is unset can still enumerate what a flagged box
         wrote).
 
-        An orphan is only defined against the head the listing was taken under, so a head that moved (or
-        vanished) between the first read and the last abandons the pass: refused
-        `head-moved-during-enumeration`, nothing planned. The other refusals are `store-not-allowlisted` (no
-        S3 call is made), `head-missing`, and the planner's own (a head that is not a composite head is
-        refused without listing anything). An S3 error propagates: a pass that failed has no plan.
+        A head that moved during the listing does not abandon the pass (g-374-18143: the live head is written every
+        few seconds and the listing takes minutes, so it abandoned most passes): every name EITHER read holds is
+        kept, and the delete pass looks at the head again right before each delete. A head that is gone, or no longer
+        a head, at the second read abandons it: refused `head-changed-layout`. The other refusals are
+        `store-not-allowlisted` (no S3 call is made), `head-missing`, and the planner's own (a head that is not a
+        composite head is refused without listing anything). An S3 error propagates: a pass that failed has no plan.
 
-        Returns a GcEnumeration: the plan, the head ETag it was computed against, and for each name the plan
+        Returns a GcEnumeration: the plan, the ETag of the later head read, and for each name the plan
         would delete its size, last_modified (epoch), ETag and first_seen, which is the enumeration
         archive-before-delete step 1 asks for (names and sizes, not a bare count, guard-6063)."""
         key = self._s3_key(path)
@@ -1685,19 +1683,13 @@ class OwnCloudBackend:
             plan = _composite.plan_gc([], head, ledger, now, grace_s=grace_s, max_delete=max_delete)
             return _composite.GcEnumeration(plan, etag, {})
         found = self._composite_segment_listing(key)
-        try:
-            after = self.s3.head_object(Bucket=self.bucket, Key=key)["ETag"]
-        except ClientError as e:
-            if e.response["Error"]["Code"] not in _NOT_FOUND:
-                _reraise_access_denied(e, "composite GC head HeadObject")
-                raise
-            after = None
-        if after != etag:
-            return refused("head-moved-during-enumeration")
+        later = self._gc_table_look(key, (etag, frozenset()))  # unchanged: the planner already keeps what `head` names
+        if later is None:
+            return refused("head-changed-layout")
         plan = _composite.plan_gc([(n, m["last_modified"], m["size"]) for n, m in found.items()], head, ledger,
-                                  now, grace_s=grace_s, max_delete=max_delete)
+                                  now, grace_s=grace_s, max_delete=max_delete, also_named=later[1])
         items = {n: {**found[n], "first_seen": plan.ledger[n]} for n in plan.delete}
-        return _composite.GcEnumeration(plan, etag, items)
+        return _composite.GcEnumeration(plan, later[0], items)
 
     def _composite_segment_listing(self, key: str) -> dict:
         """name -> {size, last_modified (epoch seconds), etag} for every object under the segment directory
@@ -1793,6 +1785,28 @@ class OwnCloudBackend:
         """Is there a current object at `key`? A delete marker reads as absent (composite GC)."""
         return self._gc_head(key) is not None
 
+    def _gc_table_look(self, key: str, seen: Optional[tuple] = None) -> Optional[tuple]:
+        """g-374-18143: (ETag, names) of the composite table at `key` as it is NOW, or None when there is no table
+        there (gone, or no longer a head). `seen` is an earlier look: an unchanged ETag is an unchanged table, so its
+        names are not read again and the look costs one HeadObject."""
+        if seen is not None:
+            now = self._gc_head(key)
+            if now is None:
+                return None
+            if now["ETag"] == seen[0]:
+                return seen
+        try:
+            obj = self.s3.get_object(Bucket=self.bucket, Key=key)
+        except ClientError as e:
+            if e.response["Error"]["Code"] in _NOT_FOUND:
+                return None
+            _reraise_access_denied(e, "composite GC head GetObject")
+            raise
+        head = _codec_decode_response(obj, key=key)
+        if not _composite.is_head(head):
+            return None
+        return obj["ETag"], _composite.head_object_names(head)
+
     def _gc_delete(self, key: str, version_id: Optional[str] = None) -> None:
         """One DeleteObject for an orphan (composite GC): the key itself, or exactly the version `version_id`.
         A version that is already gone is the state asked for, not an error (S3 answers 204; a store that says
@@ -1886,7 +1900,7 @@ class OwnCloudBackend:
     def composite_gc_apply(self, path: PathLike, ledger, now: float, *,
                            grace_s: float = _composite.GC_GRACE_S,
                            max_delete: int = _composite.GC_MAX_DELETE,
-                           batch: int = _composite.GC_DELETE_BATCH) -> _composite.GcApplied:
+                           deadline: Optional[float] = None) -> _composite.GcApplied:
         """g-358-202 (U2e): the DESTRUCTIVE half of orphan collection for the composite store at `path`.
 
         Inert unless OWNCLOUD_COMPOSITE_GC names this environment (`_composite.should_gc`): with the flag unset it
@@ -1896,15 +1910,16 @@ class OwnCloudBackend:
         The pass: enumerate (`composite_gc_enumerate`, read-only: any refusal there stops the pass with nothing
         done); ARCHIVE every object the plan names to `_composite.gc_archive_key` and read the copy back, keeping
         an object whose bytes do not hash to the md5 its name carries or whose copy reads back different; write
-        the run's RECEIPT.json; only then delete, by single `delete_object` calls in batches of `batch`, reading
-        the head before each batch and keeping any name it now lists, HEADing each object just before its delete
-        and keeping one re-written since the listing (a writer's re-PUT of an old segment it found present,
-        `moved_since_listing`), and reading each delete back; finally
-        `composite_gc_restore`, which puts back from the archive any deleted name the head names after all (the
-        writer treats a 412 on a segment PUT as 'already there' and re-PUTs only an old one, so a head can still
-        commit over an object this pass deletes in the gap between that HEAD and the delete). What is deleted is
-        the archive's manifest, never the plan: an object the archive does not
-        verifiably hold is never deleted.
+        the run's RECEIPT.json; only then delete, name by name, by single `delete_object` calls: look at the table
+        (`_gc_table_look`, g-374-18143) and keep a name it now holds, then HEAD the object, last before the delete,
+        and keep one re-written since the listing (a writer's re-PUT of an old segment it found present,
+        `moved_since_listing`), and read each delete back; finally `composite_gc_restore`, which puts back from the
+        archive any deleted name the head names after all (the writer treats a 412 on a segment PUT as 'already there'
+        and re-PUTs only an old one, so a head can still commit over an object this pass deletes in the gap between
+        that HEAD and the delete). What is deleted is the archive's manifest, never the plan: an object the archive
+        does not verifiably hold is never deleted. `deadline` is a `time.monotonic()` value: at it the pass stops
+        deleting and lists each name it did not reach as skipped `time-budget`; every delete it made was read back,
+        so the receipt still reads `done` and the run prunes like any other (g-374-18143).
 
         On a VERSIONED store (the archive's GET returns a VersionId) the pass lists each archived object's chain
         of versions and delete markers (`_composite_object_versions`, recorded in the receipt before any delete)
@@ -2010,49 +2025,50 @@ class OwnCloudBackend:
         restored: list = []
         stopped = None
         status = "done"
-        step = max(1, int(batch))
+        table = None  # the last look at the table: (ETag, names)
+        look_s = 0.0
         names = [n for n in plan.delete if n in archived]
         try:
-            for i in range(0, len(names), step):
-                head = self._gc_read_head(key)
-                if head is None or not _composite.is_head(head):
+            for i, name in enumerate(names):
+                if deadline is not None and time.monotonic() >= deadline:
+                    stopped = "time-budget"  # every delete made was read back, so the run is whole as far as it went
+                    skipped.update(dict.fromkeys(names[i:], stopped))
+                    break
+                rec = archived[name]
+                t_look = time.monotonic()
+                table = self._gc_table_look(key, table)  # a fresh look before this delete
+                look_s += time.monotonic() - t_look
+                if table is None:
                     stopped = "head-changed-layout"
                     status = "stopped: " + stopped
                     break
-                named = _composite.head_object_names(head)
-                for name in names[i:i + step]:
-                    if name in named:
-                        skipped[name] = "re-referenced"
+                if name in table[1]:
+                    skipped[name] = "re-referenced"
+                    continue
+                current = self._gc_head(rec["source_key"])  # last before the delete: a writer's re-PUT up to here is seen
+                if current is None:
+                    skipped[name] = "gone-since-archive"
+                    continue
+                versioned = rec["version_id"] not in (None, "null")
+                if versioned:  # a versioned store: remove exactly the versions listed
+                    verdict = _composite.plan_version_delete(rec["versions"], rec["last_modified"],
+                                                             current.get("VersionId"), rec["etag"])
+                    if verdict.keep:
+                        skipped[name] = verdict.keep
                         continue
-                    rec = archived[name]
-                    current = self._gc_head(rec["source_key"])
-                    if current is None:
-                        skipped[name] = "gone-since-archive"
-                        continue
-                    if rec["version_id"] not in (None, "null"):  # a versioned store: remove exactly the versions listed
-                        verdict = _composite.plan_version_delete(rec["versions"], rec["last_modified"],
-                                                                 current.get("VersionId"), rec["etag"])
-                        if verdict.keep:
-                            skipped[name] = verdict.keep
-                            continue
-                        for vid in verdict.order:
-                            self._gc_delete(rec["source_key"], vid)
-                        after = self._gc_head(rec["source_key"])
-                        if after is None:
-                            deleted.append(name)
-                        elif after.get("VersionId") in {v["version_id"] for v in rec["versions"]}:
-                            skipped[name] = "delete-not-effective"
-                        else:  # present, but as a version the listing never saw: a writer's re-PUT, which survives
-                            skipped[name] = "rewritten-since-listing"
-                        continue
-                    if _composite.moved_since_listing(rec["last_modified"], _last_modified_epoch(current)):
-                        skipped[name] = "rewritten-since-listing"
-                        continue
-                    self._gc_delete(rec["source_key"])
-                    if self._gc_present(rec["source_key"]):
-                        skipped[name] = "delete-not-effective"
-                    else:
-                        deleted.append(name)
+                elif _composite.moved_since_listing(rec["last_modified"], _last_modified_epoch(current)):
+                    skipped[name] = "rewritten-since-listing"
+                    continue
+                for vid in (verdict.order if versioned else [None]):
+                    self._gc_delete(rec["source_key"], vid)
+                after = self._gc_head(rec["source_key"])
+                if after is None:
+                    deleted.append(name)
+                elif versioned and after.get("VersionId") not in {v["version_id"] for v in rec["versions"]}:
+                    # present, but as a version the listing never saw: a writer's re-PUT, which survives
+                    skipped[name] = "rewritten-since-listing"
+                else:
+                    skipped[name] = "delete-not-effective"
         except BaseException as exc:  # not Exception: a KeyboardInterrupt or SystemExit must not leave the receipt at 'done'
             status = "stopped: " + type(exc).__name__
             # what the pass had done when it stopped, for a caller that must say so: these are the lists the final
@@ -2060,10 +2076,20 @@ class OwnCloudBackend:
             exc.gc_progress = {"run_id": run_id, "deleted": deleted, "skipped": skipped}
             raise
         finally:
-            tm["delete_s"] = round(time.monotonic() - t_phase, 3)  # head reads, per-object looks, deletes and read-backs
+            tm["look_s"] = round(look_s, 3)  # the looks at the table, one before each delete
+            tm["delete_s"] = round(time.monotonic() - t_phase - look_s, 3)  # per-object HEADs, deletes and read-backs
             t_phase = time.monotonic()
             try:
-                restored = self.composite_gc_restore(path, run_id)
+                try:
+                    restored = self.composite_gc_restore(path, run_id)
+                except _composite.PartialRestoreError as partial:
+                    # g-374-18173 note 2b: the names that went back are recorded, and the ones that did not are
+                    # named as skipped, so the receipt and the result both say what is still missing. Not a stop.
+                    restored = list(partial.restored)
+                    for name, why in sorted(partial.failures.items()):
+                        skipped[name] = "restore-failed: %s" % why
+                    if status == "done":
+                        status = "done: %d name(s) could not be restored" % len(partial.failures)
             finally:
                 tm["restore_s"] = round(time.monotonic() - t_phase, 3)
                 receipt.update(status=status, deleted=deleted, restored=restored, skipped=skipped)
@@ -2120,6 +2146,7 @@ class OwnCloudBackend:
             return []
         named = _composite.head_object_names(head)
         restored: List[str] = []
+        failures: dict = {}  # g-374-18173 note 2b: a name that cannot be put back is recorded, and the REST go on
         for name in sorted(objects):
             rec = objects[name]
             if rec["source_key"] != _composite.segment_s3_key(key, name):
@@ -2129,15 +2156,17 @@ class OwnCloudBackend:
             try:
                 raw = self.s3.get_object(Bucket=self.bucket, Key=rec["archive_key"])["Body"].read()
             except ClientError as e:
-                if e.response["Error"]["Code"] in _NOT_FOUND:
-                    # NOT the no-receipt answer: the receipt above was read, so a NotFound escaping here would be taken by a
-                    # caller for 'this run deleted nothing' (the receipt GET's own NotFound means that, and only that one)
-                    raise _composite.CompositeError(
-                        "archive copy %s of run %s is not in the store (GetObject answered %s), while the head names %s "
-                        "and the live store lacks it" % (rec["archive_key"], run_id, e.response["Error"]["Code"], name)) from e
-                raise
+                if e.response["Error"]["Code"] not in _NOT_FOUND:
+                    raise  # anything but a missing copy is not this name's problem: let it through
+                # NOT the no-receipt answer: the receipt above was read, so a NotFound escaping here would be taken by a
+                # caller for 'this run deleted nothing' (the receipt GET's own NotFound means that, and only that one)
+                failures[name] = ("archive copy %s of run %s is not in the store (GetObject answered %s), while the "
+                                  "head names %s and the live store lacks it"
+                                  % (rec["archive_key"], run_id, e.response["Error"]["Code"], name))
+                continue
             if hashlib.md5(raw).hexdigest() != rec["md5"]:
-                raise _composite.CompositeError("archive object %s no longer matches its receipt" % rec["archive_key"])
+                failures[name] = "archive object %s no longer matches its receipt" % rec["archive_key"]
+                continue
             kw = dict(Bucket=self.bucket, Key=rec["source_key"], Body=raw)
             if rec.get("content_encoding"):
                 kw["ContentEncoding"] = rec["content_encoding"]
@@ -2145,6 +2174,16 @@ class OwnCloudBackend:
                 kw["Metadata"] = rec["metadata"]
             self.s3.put_object(**kw)
             restored.append(name)
+        if failures and not restored:
+            # nothing at all went back: raise as before, so every caller that reads a refusal as a refusal still reads one
+            raise _composite.CompositeError("run %s restored nothing: %s" % (
+                run_id, "; ".join("%s: %s" % (n, w) for n, w in sorted(failures.items()))))
+        if failures:
+            # some went back and some did not. The caller must see BOTH: a raise alone would hide the names that were
+            # repaired, and a plain return would hide the ones that were not.
+            raise _composite.PartialRestoreError("run %s restored %d of %d name(s): %s" % (
+                run_id, len(restored), len(failures), "; ".join("%s: %s" % (n, w) for n, w in sorted(failures.items()))),
+                restored, failures)
         return restored
 
     def _composite_run_listing(self, run_id: str) -> dict:
@@ -2350,7 +2389,8 @@ class OwnCloudBackend:
 
     def composite_gc_prune_apply(self, path: PathLike, now: float, *,
                                  prune_after_s: float = _composite.GC_PRUNE_AFTER_S,
-                                 max_runs: int = _composite.GC_PRUNE_MAX_RUNS) -> _composite.PruneApplied:
+                                 max_runs: int = _composite.GC_PRUNE_MAX_RUNS,
+                                 deadline: Optional[float] = None) -> _composite.PruneApplied:
         """g-358-202 (U30): the DESTRUCTIVE half of archive pruning for the composite store at `path`. Nothing calls it yet: it lands
         dark (guard-1301) and is armed by its own flag.
 
@@ -2363,7 +2403,10 @@ class OwnCloudBackend:
         enumeration keeps its run. A run that stays for a reason is skipped and the pass goes on; a run that cannot be finished
         (an object changed, a delete not effective, a tombstone that does not read back) stops the pass. The removal itself is
         `_composite_prune_run`. An S3 error propagates, and a permission failure raises OwnCloudPermissionError; after a death at
-        any point the receipt of every unfinished run still reads `done` and the next pass finishes it."""
+        any point the receipt of every unfinished run still reads `done` and the next pass finishes it. `deadline` is a
+        `time.monotonic()` value: no run starts that would end past it, judged by the time the run before it took (for
+        the first run, by the enumeration's, which lists the segment directory as each run does again), and the pass
+        then stops with `time-budget` and what it had done (g-374-18143)."""
         key = self._s3_key(path)
         rel = self._rel_of_key(key)
 
@@ -2372,7 +2415,9 @@ class OwnCloudBackend:
 
         if not _composite.should_prune_archive(rel, self.env_id):
             return result("prune-not-enabled")
+        at = time.monotonic()
         enum = self.composite_gc_prune_enumerate(path, now, prune_after_s=prune_after_s, max_runs=max_runs)
+        first_s = time.monotonic() - at  # the first run's estimate: it lists the segment directory again, as this did
         plan = enum.plan
         if plan.refused:
             why = plan.refused[0]
@@ -2386,7 +2431,12 @@ class OwnCloudBackend:
             return result("control-failed: %s" % control.failed, plan, control, [], skipped)
         env_root = self._customer_prefix() + self.env_id + "/"
         pruned: list = []
+        began = None  # when the last run started: its time is the estimate of the next one's
         for run_id in todo:
+            at = time.monotonic()
+            if deadline is not None and at + (first_s if began is None else at - began) >= deadline:
+                return result("time-budget", plan, control, pruned, skipped)
+            began = at
             needed, why = self._gc_needed_names(key)
             if needed is None:
                 return result("needed-unknown: %s" % why, plan, control, pruned, skipped)
@@ -2664,6 +2714,19 @@ class OwnCloudBackend:
         # out of the cache's working set. Cheapest-transfer-first is the rule:
         # range GET -> LAN cache -> full S3 GET.
         body = self._cache_fetch(key, etag)
+        if body is not None:
+            # g-353-13867: the answer must have the md5 that the HEAD names: its plain md5, or the ETag where
+            # it has none (a composite head's plain md5 is that of the joined file). The cache once answered
+            # with files still being written, empty or cut short, with a length that agreed. Each became
+            # the mirror file AND its baseline, so nothing fetched it again and the next edit there would
+            # have gone out on top of it (20 empty copies on 26 boxes, 2026-12-28).
+            # A multipart ETag names no md5: taken as before.
+            plain_md5 = None if _composite.is_head(body) else remote_plain_md5
+            if (plain_md5 or "-" not in etag) and not _codec_content_matches(
+                    etag, plain_md5, hashlib.md5(body).hexdigest()):
+                _LOG.warning("owncloud object cache: %s at %s came back as %d other bytes; reading the store",
+                             key, etag, len(body))
+                body = None
         if body is None:
             obj = self.s3.get_object(Bucket=self.bucket, Key=key)
             # g-358-11: the mirror holds DECODED bytes — every consumer above
@@ -3307,9 +3370,9 @@ class OwnCloudBackend:
         removed_local = local.exists()
         if removed_local:
             local.unlink(missing_ok=True)
-        # Drop the freshness stamp with the file — HYGIENE, not a correctness
-        # guard, and the distinction is worth stating because the obvious
-        # reading is wrong. _refresh's freshness-window short-circuit is gated
+        # Drop the freshness stamp with the file — HYGIENE, not a correctness (g-358-99)
+        # guard (g-358-99), and the distinction is worth stating because the
+        # obvious reading is wrong. _refresh's freshness-window short-circuit is gated
         # on `local.exists()` FIRST (see _refresh), and the unlink above has
         # just made that False, so the stamp could not have caused a later read
         # to skip its HEAD whether or not it was popped. The verify below does

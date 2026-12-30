@@ -146,16 +146,18 @@ endpoint), nor over a governed path when it cannot open the store and the file i
 not on this box: that is unknown, not absent, so it warns. It exempts a row that
 asserts absence (removed, deleted, `exists: false`) from the path check. A NOT MET row must say
 `deferred to <goal-id>`, and one goal it names from that phrase to the end of the
-line must be live (`pending` or `in-progress`, the residual-work gate's set) and
-not the goal itself. Each row is checked on its own (g-375-162), because
-`gates/residual_work.py` asks only that some carrier in the whole note be live. A
+line must be live and not the goal itself. Live means open: `pending`,
+`in-progress`, `blocked` or `candidate` (`CARRIER_STATUSES`). A parked goal holds
+what is left, except what the owner asked for (this goal's own ask, or a piece that came to
+it: `inherited` under Owner-ask provenance below). That exception is not this gate's: the
+residual gate (`gates/residual_work.py`) refuses such a close.
+Each row is checked on its own (g-375-162), because
+the residual gate asks only that some carrier in the whole note be live. A
 carrier the gate cannot look up is a warning. A NOT MET row numbered past the goal's
 declared outcomes is checked the same way (g-115-13725): it names a gap whichever
 outcome it numbers. A MET row past them only warns, and so does any row past a
 collaborative goal's agent leg, where the user leg waits on a person that no goal id
-can carry. A carrier that `gates/residual_work.py` files for a refused close declares
-the clause that tripped it as its one `verification.outcomes` entry, so its own close
-has a row to answer. Recurring goals, and goals with no outcomes, are not checked.
+can carry. Recurring goals, and goals with no outcomes, are not checked.
 
 **Which note it reads** is the one that lands: `--outcome-note-file` if given (it
 replaces the record's note), else the record's `outcome_note` (a close never
@@ -164,8 +166,8 @@ fix it in place: append one corrected row per failing outcome with
 `goal-field-append.sh`, then re-run the same close. The refusal, its JSON line
 (`remedy`) and the verify pre-flight print that command filled in, and when a
 NOT MET row has no live carrier, the `aspirations-add-goal.sh` command that files
-one as `pending` (origin `residual:<goal-id>`, the residual-work gate's carrier
-label). Rewriting the whole note
+one (origin `residual:<goal-id>`, MEDIUM, so it parks; when the goal holds what the owner
+asked for, that origin commits it). Rewriting the whole note
 still works: re-run the close with `--outcome-note-file <file>`. That file
 REPLACES the note, and a replacement far shorter than a long note is refused
 (`field_shrink.py`), so put the rows first and keep the note's current text below
@@ -238,7 +240,9 @@ an answer the carrier's closer is writing. A malformed entry, an entry that arri
 repeat of an obligation the record holds (the same `from_goal` and `outcome_index`, or the same text when
 there is no index) are refused with nothing written. The script reads the carrier back from the store and
 says whether it agreed. A daemon older than the form refuses the object: restart it
-(`bash core/scripts/mind-api-start.sh --restart`).
+(`bash core/scripts/mind-api-start.sh --restart`). A completed close appends its own: one entry for each NOT
+MET row that defers, on the first goal the row names that can hold it. A goal in the other queue is left to
+this script, and the close says so on stderr.
 
 **Answering entries.** The carrier's closer sets each entry's disposition with
 `aspirations-update-goal.sh <carrier> deferred_outcomes '<json array>'`, which REPLACES the whole list. Read
@@ -248,7 +252,9 @@ full list back, then read the carrier again. The write is checked by
 already holds, is refused with `deferred_outcomes_invalid`. Entries are never removed; an entry is answered
 by a disposition. Across machines the store merge unions the two lists by (`from_goal`, `outcome_index`), or
 (`from_goal`, `text`) with no index, an answered copy winning (g-115-16174). The closing goal's own
-`deferred to` row stays the record of its side.
+`deferred to` row stays the record of its side. A parked carrier shows a groomer what it owes (`owes` in the
+bite, the whole entries in `groom-kit.sh show`), and a `merge` verdict appends its unanswered entries to the
+survivor.
 
 **The gate.** `status` -> `completed` on a goal holding an entry with no disposition, or a
 disposition missing what it needs (the table above), is refused with
@@ -262,8 +268,8 @@ second remedy to plumb through `iteration-close.sh`.
 
 **Liveness of a re-deferral.** An entry answered `re-deferred` must name a goal that can still carry it. The
 write is refused with `deferred_outcomes_invalid`, the entry named, when `re_deferred_to` names no goal in the
-world or agent queue, or one that is not live (`pending` or `in-progress`, the closing side's own set). The
-remedy is a live goal, or `not-met` with its evidence. `gates/deferred_outcomes.py liveness_problems` does the
+world or agent queue, a closed one, or a parked one: the outcome was handed on once already, and nobody
+picks a parked goal up. The remedy is a committed goal, or `not-met` with its evidence. `gates/deferred_outcomes.py liveness_problems` does the
 check in both write paths, each handing it its own lookup, and an entry already stored with the same target
 is not re-checked. A lookup that cannot run never refuses: the write proceeds and
 `[deferred-outcomes-gate] <goal>: ... NOT CHECKED` is logged.
@@ -308,7 +314,7 @@ to `world/origin-signal-overrides.jsonl`.
 | Prefix | Cites | Typical caller |
 |--------|-------|----------------|
 | `user_directive` | Direct user request | `/respond`, `/create-aspiration from-user` |
-| `board_post:<id>` | Coordination-board post | `insight-trigger-gate.py`, directive-routing |
+| `board_post:<id>` | Coordination-board post | `board_triage.py` (a `GOAL` disposition), directive-routing |
 | `review_request:<id>` | A typed `review-request` post: the Review Gate's ask, an exempt intake head (P4) | `board_triage.py` `goal_origin`, `aspirations-all-blocked` B0 S2 |
 | `pending_question:<id>` | Unanswered user question | pending-question handlers |
 | `failing_test:<id>` | Failing test run | `run-test-circuit` |
@@ -321,7 +327,7 @@ to `world/origin-signal-overrides.jsonl`.
 | `investigate:<ctx>` | Cognitive primitive — investigate | weakness analysis, execution reflection |
 | `idea:<ctx>` | Cognitive primitive — idea | cargo-cult detector, scope-creep deferral |
 | `maintain:<ctx>` | Cognitive primitive — maintain | self-correction framework maintenance |
-| `idle_fallback` | Honest idle exit | `aspirations-all-blocked` B3 |
+| `idle_fallback` | Retired 2026-12-26: an idle agent files no goal; older goals carry it | none |
 
 ## Derivation rules
 
@@ -406,7 +412,7 @@ job, via the sanctioned `chat-goal:` prefix in the table below.
 | Value | Meaning | Typical caller |
 |-------|---------|----------------|
 | `user` | User asked for this goal (CLI directive, email reply, /respond directive, pending-question answer) | `/respond`, `/create-aspiration from-user`, pending-question handlers |
-| `agent-self` | Agent generated this goal autonomously (cognitive primitives, decompose, idle playbook, in-flight observation) | `aspirations-execute`, `/decompose`, `/create-aspiration from-self`, `/create-aspiration from-followup`, `aspirations-all-blocked` |
+| `agent-self` | Agent generated this goal autonomously (cognitive primitives, decompose, in-flight observation) | `aspirations-execute`, `/decompose`, `/create-aspiration from-self`, `aspirations-all-blocked` |
 | `recurring-cycle` | This is a recurring cadence re-fire | `recurring-close.sh`, `aspirations-precheck` recurring re-arming |
 | `cycle-detector` | Filed by a cycle / failure-mode detector based on telemetry (failing test, low-confidence node, resolved hypothesis, drift signal) | `run-test-circuit`, `/review-hypotheses`, `cargo-cult-detector.py`, retrieval-driven follow-up |
 | `forge-skill` | Filed by `/forge-skill` (skill creation + validation pipeline) | `/forge-skill` Step 5 validation goal |
@@ -433,33 +439,56 @@ intake routing (`reason`, added 2026-12-01, at most 600 characters: the route th
 and, for `none`, why each route failed, every missed cite token named with its miss from
 `_owner_cite.check`). The first kind that holds wins: `question` for a `pending_question:` goal;
 `interactive` when the filing session's binding mode is `assistant` or `reader` and that
-binding names the filing agent (a binding read without an agent proves nothing);
+binding names the filing agent (a binding read without an agent proves nothing), and since
+2026-12-26 that stamp also carries `quotes_owner`, true only when the goal's title or
+description quotes 24 characters in a row (40 until 2026-12-27) of a message the owner typed or
+pasted there: a person at the session is not a person who asked for this goal;
 `user_context` for the owner's own world filing (`gates.origin_signal.world_user_context`,
 the predicate intake routing reads); `cited` when `owner_cites` proves the ask; `none`
 otherwise. `core/scripts/_owner_cite.py` reads at most 5 cite tokens from 2048 characters,
 and four shapes prove an ask: the id of a goal on the SAME aspiration in the SAME store
-whose own stamp reads `interactive`, `cited` or `user_context`; `booking:<key>` for the live
-booked run, when its tag is on the goal's own aspiration; `inbound:<name>` for a directive
-this box's drain claimed (the record's file name, percent-encoded as the drain writes it since
-2026-12-01, found in `$INBOUND_SPOOL_ROOT/$INBOUND_ENVIRONMENT_KEY/{processing,processed}/`;
+whose own stamp reads `interactive` (not with `quotes_owner: false`), `cited` or `user_context`;
+`booking:<key>` for the live booked run, when its tag is on the goal's own aspiration;
+`inbound:<name>` for a directive this box's drain claimed (the record's file name, percent-encoded
+as the drain writes it since 2026-12-01, found in
+`$INBOUND_SPOOL_ROOT/$INBOUND_ENVIRONMENT_KEY/{processing,processed}/`;
 an absolute path to the record still reads; the record's `kind` is `directive`, and the
 description opens with the record's text and the drain's footer); and `prompt:<id>` for a
 message the owner typed into the filing session (`core/scripts/_owner_prompt.py`). In a
-session bound to the filing agent in `autonomous` mode, the UserPromptSubmit hook records each
-message of at least 24 characters that does not open like a harness frame (`<`, `/`,
-`[perception`) in that session's `owner-prompts.jsonl` and tells the session the id; the cite
-holds when the record is in the filing session's own log, at most 24 h old, and the goal's
-title or description quotes 40 characters of it in a row (the whole message when shorter),
-whitespace collapsed. A
-board message proves nothing and is no longer read (removed 2026-12-01): the board takes a
-post's author from its caller, and a direct store write can name any author. With the
-candidate tier on, intake routing parks `none` as a candidate, HIGH included, and keeps a
-completed record completed (`gates/intake_route.py`). A caller-supplied stamp is dropped,
+session bound to the filing agent, in any mode (only `autonomous` before 2026-12-26), the
+UserPromptSubmit hook records each message of at least 24 characters that is no machine's text
+(one that opens with `<` or `/`, unless it was pasted, or with one of
+`_owner_prompt.MACHINE_OPENINGS`: a perception, an operator script's relaunch line, a worker's own
+wakeups) in that session's `owner-prompts.jsonl`, drops those older than 24 h there, and in `autonomous` mode tells the session
+the id; the cite holds when the record is in the filing session's own log, at
+most 24 h old, the goal's title or description quotes 24 characters of it in a row, whitespace
+collapsed, and the session's own transcript has those words in a message a person sent in those
+24 h (since 2026-12-27: the hook also runs on what a session schedules for itself and is not told
+who sent a message; Claude Code marks a person's as `"origin": {"kind": "human"}`). The quote of an
+interactive filing passes the same test. A board message proves nothing and is no longer read
+(removed 2026-12-01): the board takes a post's author from its caller, and a direct store write
+can name any author. With the candidate tier on, intake routing parks `none` as a candidate, HIGH included, parks an
+`interactive` goal that quotes nothing the owner typed unless it is HIGH, and keeps a completed
+record completed (`gates/intake_route.py`; the one test of both is
+`_goal_source.owner_label_unproven`). A caller-supplied stamp is dropped,
 and update-goal refuses to write it. After filing, an owner head enters `origin_signal` only
 from an interactive session, except that a whole-aspiration `goals` rewrite may retype an
 owner head within its class (a `pending_question:` head stays one). A `goals` rewrite never
 moves a candidate to an open status: a candidate leaves the tier through update-goal's
 status write, which runs the P5 promote check, or through a groom verdict.
+
+One kind is written on a goal of any head: `inherited`, when the goal holds a piece of what the
+owner asked for. The add path writes it on a part (`decomposition:<goal>`) or a leftover
+(`residual:<goal>`, `successor:<goal>`) of a goal that `_goal_source.owner_asked` answers yes for. A
+completed close writes it on the committed goals that take its rest over (`gates/residual_work.hand_over`):
+those its note names with "deferred to" or "carried by", and those that take one of its outcomes. It passes
+on the same way, so the third goal in a row carries it too. Three readers act on the mark: the door files a
+part or a leftover that carries it into the queue whatever its priority, the residual gate refuses a close
+that leaves its rest with a parked goal (`gates/residual_work.py` says which words it reads), and
+`groom-verdict.sh demote` refuses the goal. It proves no ask (`_owner_cite` does not take it). Limits: a
+close marks goals of its own queue only; an entry added by hand brings the mark only when the owner's goal
+closes naming that goal; a goal filed as `candidate` on purpose stays parked; and a raw status write can
+still park a marked goal.
 
 **Owner promote (P5, proven with P7's cites, 2026-12-01).** `promoted_by: owner` written from
 a session the owner is not at must be proven: by the owner's interactive session, or by
@@ -480,11 +509,17 @@ these stores and records is a notebook. Neither guard stops a process that
 writes outside those tools, or a Bash write whose target the guard cannot read off
 the command (a path built inside a program, a `cd` followed by a bare name). Signing the
 records would not close that gap on a box where the agent and the writers run as one user,
-since the agent can read any key the writers can, so no signature is built. A prompt the loop
-schedules for itself (ScheduleWakeup, a cron job) is not told apart from a typed one, so it can
-be recorded and cited as the owner's. A goal filed before the stamp existed cannot be cited.
-`goal-flow-report.py` books a
-`none` filing under the unvetted `user_unproven` door (`UNVETTED_DEF` 3). Both fields are
+since the agent can read any key the writers can, so no signature is built. The transcript is
+Claude Code's own file and no guard covers it; a row added there by hand proves nothing alone,
+since the record must hold the words too. Text another seat or a program types into this
+session's terminal is marked as a person's, so it can be cited as the owner's; in a session whose
+transcript has no such marks, nothing typed proves an ask.
+A quote proves that the owner typed those words, not that they asked for this goal:
+one message can stand behind several goals, and the quote is there for a reader to judge. The
+log keeps each message in plain text; 24 h limits its use, not its life. A goal filed before
+the stamp existed cannot be cited.
+`goal-flow-report.py` books an
+unproven owner label under the unvetted `user_unproven` door (`UNVETTED_DEF` 6). Both fields are
 registered in `core/scripts/_goal_fields.py`.
 
 Variant prefixes (`investigation:` vs canonical `investigate:`, `user-directed:`
@@ -594,7 +629,8 @@ from its caller), so `ref` is an auditable pointer and the trust anchor is the w
 - update-goal from an interactive session (binding mode `assistant` or `reader`, bound to the
   writing agent): a chat body recording the owner's words after the owner said them;
 - update-goal from any session with `cite: "prompt:<id>"`, naming a message the owner typed
-  into THAT session (`owner-prompts.jsonl`, at most 24 h old, containing the quote);
+  into THAT session (`owner-prompts.jsonl`, at most 24 h old, containing the quote, and sent by a
+  person as for `owner_cites`);
 - a clear (`null`, `""` or `{}`) from any session, since it only takes an approval away.
 
 The loop never approves a goal on its own. add-goal drops a marker its caller supplies, and a
@@ -892,7 +928,7 @@ Goals that re-fire on a schedule use these fields:
 - `longestWindowStreak`: integer (default 0) — best window streak ever.
 - `windowStreakMultiplier`: integer (default 7) — how many intervals can elapse before window streak resets. 7 is suitable for daily-ish goals expected to fire at least weekly; raise for quarterly cadences, lower for stricter.
 - `consecutive_routine`: integer (default 0, schema-additive) — cross-session count of consecutive `outcome=routine` closes via `recurring-close.sh`. Increments on routine, resets on deep, resets to 0 again after `cargo-cult-detector.py` files an Idea. Distinct from `loop_state.routine_streaks[goal_id]` which is per-session anti-drift; this counter survives session boundaries so a recurring goal that returns nothing actionable across multiple sessions is detectable.
-- `consecutive_deep`: integer (default 0, schema-additive) — mirror counter to `consecutive_routine`. Increments on `outcome=deep` closes, resets on routine. Drives auto-contract: when `consecutive_deep >= recurring.deep_streak_contract_threshold` (default 3), `cargo-cult-detector.py --contract-mode` divides `interval_hours` by `recurring.deep_streak_contract_divisor` (default 1.5) — capped at `recurring.contract_floor_ratio × original_interval_hours` (default 0.33). Past the floor, files an Idea proposing config-level rebase. Origin: LifingPolls plan item 4 (2026-05-08).
+- `consecutive_deep`: integer (default 0, schema-additive) — mirror counter to `consecutive_routine`. Increments on `outcome=deep` closes, resets on routine. Drives auto-contract: when `consecutive_deep >= recurring.deep_streak_contract_threshold` (default 3), `cargo-cult-detector.py --contract-mode` divides `interval_hours` by `recurring.deep_streak_contract_divisor` (default 1.5) — capped at `recurring.contract_floor_ratio × original_interval_hours` (default 0.33). Past the floor, or when the goal really fires far less often than its interval says, the interval stays, the counter goes back to 0 and nothing is filed. Origin: LifingPolls plan item 4 (2026-05-08).
 
 ---
 
@@ -1030,13 +1066,13 @@ Auto-designation: Phase 2.5 designates goals as `exploration` when the goal's ca
 Goals that should not execute until a specific future time use these fields:
 
 - `deferred_until`: `YYYY-MM-DDTHH:MM:SS` or `null` — ISO 8601 timestamp. Goal is filtered out of COLLECT if `now < deferred_until`. One-shot: not reset after execution. **Precedence once the time passes (g-115-3150, `goal-selector.py` defer arm):** a PAST `deferred_until` releases the goal ONLY when no `defer_reason` is set. If a `defer_reason` is also set, the goal stays suppressed while that reason is inside `defer_reason_timeout_hours` (default 120h) of `defer_reason_set_at`, and a `human_blocked:` or handoff-gated reason never expires; only a FUTURE `deferred_until` is handed to the time gate. So a goal carrying both fields is released at the later of the two, not at `deferred_until`. A grooming promote of a candidate whose date is still ahead is refused (`groom.py` exit 8, `--override-deferred`): the goal would be pending and uncollectable (g-353-13519).
-- `defer_reason`: string or `null` — why this goal is deferred. **Functional filter**: a non-null `defer_reason` prevents the goal from appearing as a candidate in `goal-selector.sh`, regardless of `deferred_until`. Must be explicitly cleared (set to `null`) to re-enable the goal. Cleared automatically by aspiration grooming (check 1e) when the reason is no longer backed by an active decision.
+- `defer_reason`: string or `null` — why this goal is deferred. **Functional filter**: a non-null `defer_reason` prevents the goal from appearing as a candidate in `goal-selector.sh`, regardless of `deferred_until`. Must be explicitly cleared (set to `null`) to re-enable the goal. Cleared automatically by aspiration grooming (check 1e) when the reason is no longer backed by an active decision. **A hold in words ends by itself (g-353-13847, `gates/net_backoff.py` `words_wait_ends_at`):** nothing re-reads a sentence, so a `precondition_unmet: ...` reason stops hiding its goal, a recurring one too, 24, 48 or 96 h (the net-backoff ladder, by the not-due hand-backs since the last progress entry) after `defer_reason_set_at` or the newest not-due release, whichever is later. A later moment the words name (`net`, `by`, `until` or `not before` + a date or a date and time, the same day too) replaces the ladder, but never inside the backoff that the hand-backs before this one had earned. The 120 h timeout stays the cap. The claim that follows says that nobody has recorded the event, unless the goal also carries a stored wait that looks for one.
 
 **Auto-pairing**: when `defer_reason` is set with prose containing a date phrase ("Not before 2026-07-14", "after July 14, 2026", "in 7 days", "tomorrow", etc.) AND `deferred_until` is null, `cmd_update_goal` runs `defer-date-extractor.py` and auto-sets the structured time gate from the earliest future date in the prose. A caller-supplied `deferred_until` that is still in the future wins (extractor skipped). A `deferred_until` that has already LAPSED does not: the write re-derives it from the new prose (a future date there replaces it) or clears it when the prose carries none, so a carefully re-derived `defer_reason` no longer reads as drift (g-115-5131, `gates/defer_date.py` `regate`, shared by `cmd_update_goal` and the daemon's update-goal). Audit trail at `world/defer-date-extractions.jsonl`. Origin: LifingPolls plan item 5 (2026-05-08).
 
 To defer a goal with a time gate that releases when the time passes: set `deferred_until` ALONE: `aspirations-update-goal.sh <goal-id> deferred_until "2026-03-13T20:00:00"`. Adding a `defer_reason` records why but delays the release to the later of the time and the reason's `defer_reason_timeout_hours` expiry (see Precedence above); clear it (`defer_reason null`) at the time if the goal must release exactly then. `defer-date-extractor.py` reads `YYYY-MM-DD` and `YYYY-MM-DDTHH:MM[:SS][Z]` and keeps the time of day.
 To defer indefinitely (until condition resolves): `aspirations-update-goal.sh <goal-id> defer_reason "Dependency not available"` (no `deferred_until` needed).
-To un-defer: `aspirations-update-goal.sh <goal-id> defer_reason null`. A clear also ends a fleet-wide not-due hold on the goal (g-391-49): a Body's `--reason-kind not-due` release holds a non-recurring goal, or a recurring goal while a live `pull_signal` bypasses its schedule (g-353-13714), out of every box's walk for 12 h (`reducer_selection_policy.latest_not_due_release_at`), and when that hold still stands at the clear, the write sets `deferred_until` to its own moment, so the goal is offered at once, and prints one line naming the release it discharged (the daemon returns it in `warnings[]`; the wrapper prints it to stderr). A goal with no such hold keeps every field it had. A `deferred_until null` write gets the same discharge when the goal carries no `defer_reason` and the date it clears was what ended such a hold (g-378-18689): left null, the 12 h hold would come back, so the write sets `deferred_until` to its own moment and prints one line naming the release and the old date. Otherwise it writes null: a hold the old date had not ended stays in force, and a goal still carrying a `defer_reason` is discharged by that field's own clear. Shared by the daemon's update-goal and `cmd_update_goal`, and pinned by `test_defer_clear_discharges_not_due_hold.py`.
+To un-defer: `aspirations-update-goal.sh <goal-id> defer_reason null`. A clear also ends a fleet-wide not-due hold on the goal (g-391-49): a Body's `--reason-kind not-due` release holds a non-recurring goal, or a recurring goal while a live `pull_signal` bypasses its schedule (g-353-13714), out of every box's walk for 12 h (`reducer_selection_policy.latest_not_due_release_at`), or until the moment its `deferred_until` or its hold in words names, and when that hold still stands at the clear, the write sets `deferred_until` to its own moment, so the goal is offered at once, and prints one line naming the release it discharged (the daemon returns it in `warnings[]`; the wrapper prints it to stderr). A goal with no such hold keeps every field it had. A `deferred_until null` write gets the same discharge when the goal carries no `defer_reason` and the date it clears was what ended such a hold (g-378-18689): left null, the 12 h hold would come back, so the write sets `deferred_until` to its own moment and prints one line naming the release and the old date. Otherwise it writes null: a hold the old date had not ended stays in force, and a goal still carrying a `defer_reason` is discharged by that field's own clear. Shared by the daemon's update-goal and `cmd_update_goal`, and pinned by `test_defer_clear_discharges_not_due_hold.py`.
 
 Compatible with all goal types including recurring. A recurring goal with `deferred_until` delays only its first execution; subsequent cycles use `interval_hours` normally.
 
@@ -1391,7 +1427,8 @@ abstention rate in the top model improves overall system quality.
 - `abstained_at`: ISO timestamp — when abstention was recorded. Required for expiry.
   If missing (legacy), abstention expires immediately (fail-open).
 - `defer_reason_set_at`: ISO timestamp — when defer_reason was set. Required for expiry.
-  defer_reason without deferred_until expires after `defer_reason_timeout_hours` (default 120h).
+  defer_reason without deferred_until expires after `defer_reason_timeout_hours` (default 120h);
+  a `precondition_unmet:` one mostly sooner (§ Deferred Goal Fields).
   If missing (legacy), deferral expires immediately (fail-open).
 - `defer_first_set_at`: ISO timestamp or `null` — when the CURRENT defer episode FIRST
   started (g-115-14583). Stamped once by the defer_reason cascade in both writer doors

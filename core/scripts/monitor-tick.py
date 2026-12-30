@@ -9,7 +9,9 @@ cross-platform pure file I/O, self-gating via a per-probe last-run marker in
 
   - NATURAL-GATE (guard-348): core/config/monitor-probes.yaml `enabled_probes` is
     the allowlist. EMPTY => inert (this script scans NOTHING and exits at once).
-    The framework ships inert; probes migrate one id at a time (Phase-3 / Apply-3).
+    Probes migrate one id at a time (Phase-3 / Apply-3).
+  - TWO REGISTRIES, one schema: the framework's own probes stand in core/config/monitor-probes.yaml and
+    reach every world; a world's own stand in world/config/monitor-probes.yaml (g-306-916).
   - A clean probe (exit 0) records its last-run and emits NOTHING -- no goal slot.
   - A tripped probe (exit != 0) is converted to ONE deduped goal via
     monitor-finding-convert.py (origin_signal dedup, target_asp routing).
@@ -49,6 +51,7 @@ if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
 from _dt import parse_naive_iso  # shared tzinfo-stripping naive-ISO parse ()
+from _world_config import load_world_config
 
 DEFAULT_PROBE_TIMEOUT = 60  # seconds per probe (bounded; a hung probe must not stall the tick)
 PROBE_ERROR_STREAK = 3  # probe-error ticks in a row (no measured verdict between) before a detector-dark goal
@@ -69,28 +72,32 @@ def _parse_ts(s):
     return parse_naive_iso(s)
 
 
-def load_registry(registry_path):
-    """Parse monitor-probes.yaml -> (enabled_probes:list, probes_by_id:dict).
-    Fail-open: a missing/unreadable/malformed registry yields ([], {}) (inert)."""
+def load_registry(registry_path, overlay=None):
+    """Parse monitor-probes.yaml -> (enabled_probes:list, probes_by_id:dict), then add this world's own rows
+    (`overlay`: its parsed monitor-probes.yaml). An id that both name is the world's row.
+    Fail-open: a missing/unreadable registry adds no rows, and never stops the world's (none at all = inert)."""
     try:
         import yaml
     except Exception as e:  # pragma: no cover
         print("[monitor-tick] WARN: pyyaml unavailable: %s" % e, file=sys.stderr)
         return [], {}
+    data = {}
     try:
         raw = Path(registry_path).read_text(encoding="utf-8")
         data = yaml.safe_load(raw) or {}
     except FileNotFoundError:
-        return [], {}
+        pass
     except Exception as e:
         print("[monitor-tick] WARN: registry unreadable: %s" % e, file=sys.stderr)
-        return [], {}
-    enabled = data.get("enabled_probes") or []
-    probes = {}
-    for p in (data.get("probes") or []):
-        if isinstance(p, dict) and p.get("id"):
-            probes[str(p["id"])] = p
-    return list(enabled), probes
+    enabled, probes = [], {}
+    for source in (data, overlay):
+        if not isinstance(source, dict):
+            continue
+        enabled += source.get("enabled_probes") or []
+        for p in (source.get("probes") or []):
+            if isinstance(p, dict) and p.get("id"):
+                probes[str(p["id"])] = p
+    return enabled, probes
 
 
 def load_state(state_path):
@@ -243,8 +250,9 @@ def _resolve_script_path(script_rel, project_root, world_dir=None, meta_dir=None
 
 
 def run_tick(registry_path, state_path, *, now=None, project_root=None,
-             probe_runner=None, on_trip_fn=None):
+             probe_runner=None, on_trip_fn=None, overlay=None):
     """Run one monitor-tick. Returns a structured result (guard-614).
+    `overlay` holds this world's own rows (load_registry); None = the registry file alone.
 
     Injection seams (test): `probe_runner(script_abs, args) -> (rc, output)` and
     `on_trip_fn(probe, evidence) -> result_dict`. Defaults exec real scripts /
@@ -275,7 +283,7 @@ def run_tick(registry_path, state_path, *, now=None, project_root=None,
     result = {"inert": False, "due": [], "ran": [], "clean": [], "tripped": [],
               "filed": [], "deduped": [], "skipped_not_due": [], "errors": []}
 
-    enabled, probes = load_registry(registry_path)
+    enabled, probes = load_registry(registry_path, overlay)
     if not enabled:
         result["inert"] = True
         return result  # NATURAL-GATE: empty allowlist -> scan nothing.
@@ -507,14 +515,19 @@ def main(argv=None):
                                  "demoted probes at interval; clean=nothing, "
                                  "tripped=one deduped goal. (g-317-13)")
     ap.add_argument("--tick", action="store_true", help="run one tick and exit")
-    ap.add_argument("--registry", default=str(SCRIPT_DIR.parent / "config" / "monitor-probes.yaml"))
+    ap.add_argument("--registry", default="",
+                    help="read this registry alone, without the world's own rows (default: both)")
     ap.add_argument("--state", default="")
     ap.add_argument("--json", action="store_true", help="print the tick result JSON")
     a = ap.parse_args(argv)
 
     state_path = a.state or str(_resolve_state_path())
     try:
-        result = run_tick(a.registry, state_path)
+        if a.registry:
+            result = run_tick(a.registry, state_path)
+        else:
+            result = run_tick(str(SCRIPT_DIR.parent / "config" / "monitor-probes.yaml"), state_path,
+                              overlay=load_world_config("monitor-probes", default={}))
     except Exception as e:
         # Belt-and-suspenders: run_tick is internally fail-open, but never let a
         # tick fault escape to abort the caller's productivity-check.

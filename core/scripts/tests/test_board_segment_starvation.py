@@ -86,7 +86,7 @@ def _rec(mid: str, gid: str, channel: str) -> dict:
         "type": "claim",
         "text": f"Claiming {gid} (starvation fixture).",
         "reply_to": None,
-        "tags": [gid, AGENT, "insight_trigger", "user-outreach"],
+        "tags": [gid, AGENT, "user-outreach"],
     }
 
 
@@ -132,18 +132,6 @@ def _run_goal_duplication(mod, world):
     return {r.get("id") for r in mod._board_channel_records(world, "coordination")}
 
 
-def _run_trigger_sweep(mod, world):
-    mod.BOARD_DIR = world / "board"
-    return {r.get("id") for r in mod._channel_records("coordination")}
-
-
-def _run_trigger_gate(mod, world):
-    mod._world_dir = lambda: world
-    recs, err = mod._load_findings(48)
-    assert err is None, f"_load_findings errored: {err}"
-    return {r.get("id") for r in recs}
-
-
 def _run_notification_outreach(mod, world):
     since = dt.datetime.now() - dt.timedelta(days=1)
     return {r.get("id") for r in mod._board_outreach_rows(world, since)}
@@ -165,10 +153,6 @@ CASES = [
      lambda: _load("wm_starve", "wm-contamination-check.py"), _run_wm_contamination),
     ("gates/goal_duplication", "coordination",
      lambda: _load("gd_starve", "gates/goal_duplication.py"), _run_goal_duplication),
-    ("insight-trigger-sweep", "coordination",
-     lambda: _load("its_starve", "insight-trigger-sweep.py"), _run_trigger_sweep),
-    ("insight-trigger-gate", "findings",
-     lambda: _load("itg_starve", "insight-trigger-gate.py"), _run_trigger_gate),
     ("notification_outreach", "coordination",
      lambda: _load("no_starve", "notification_outreach.py"), _run_notification_outreach),
     ("session-digest", "coordination",

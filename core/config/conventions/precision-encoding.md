@@ -15,6 +15,8 @@ Each extraction produces a precision manifest — a list of items:
   value: "{exact value — VERBATIM}"
   unit: "{if applicable}"
   context: "{where this applies}"
+  kind: "{measured|reported|derived|... — how the value is known; claim-kinds.md}"
+  source: "{locator: instrument+date+n for measured, source locator for reported}"
 ```
 
 Types:
@@ -53,7 +55,10 @@ is purely qualitative with genuinely no precise values.
 ```
 
 Each entry is a single line. The value is wrapped in backticks to prevent rendering
-ambiguity. Unit and context are optional but strongly encouraged.
+ambiguity. Unit and context are optional but strongly encouraged. A manifest item that
+carries `kind` gains the claim-kinds tag on the line (`[measured] — instrument`, or
+`[reported] — locator`): a value from a page of the past is written as [reported], never
+as [measured] (g-391-426).
 
 ## When to Extract
 

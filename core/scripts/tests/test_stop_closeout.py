@@ -1082,6 +1082,26 @@ def test_a_record_that_cannot_be_read_makes_nothing_this_sessions(sc, repos, tmp
     assert item(res, "fix/unknown-maker")["todo"] is False
 
 
+def test_a_record_in_a_moved_config_folder_is_found(sc, tmp_path, monkeypatch):
+    """A seat started with CLAUDE_CONFIG_DIR keeps its records there, not under ~/.claude. A stop
+    that reads only the default folder calls nothing this session's own and names no leftover."""
+    home, moved = tmp_path / "home", tmp_path / "moved"
+    for name in ("HOME", "USERPROFILE"):
+        monkeypatch.setenv(name, str(home))
+    record = moved / "projects" / "-some-project" / "abcd1234-0000.jsonl"
+    record.parent.mkdir(parents=True)
+    record.write_text("{}\n", encoding="utf-8")
+    monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
+    assert sc.find_transcript("abcd1234-0000") is None
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(moved))
+    assert sc.find_transcript("abcd1234-0000") == record
+    # The default folder is still read, so a record made before the move is found too.
+    older = home / ".claude" / "projects" / "-some-project" / "abcd1234-1111.jsonl"
+    older.parent.mkdir(parents=True)
+    older.write_text("{}\n", encoding="utf-8")
+    assert sc.find_transcript("abcd1234-1111") == older
+
+
 def test_an_unmerged_branch_this_session_made_is_its_to_finish(sc, repos):
     _, work = repos
     for name in ("fix/mine", "fix/theirs"):

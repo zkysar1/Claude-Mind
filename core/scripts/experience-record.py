@@ -16,9 +16,8 @@ things went wrong there, and this script owns them:
   * `created`. The first three passed it; the writer stamps it itself and ignores stdin's
     (experience.py "created is SCRIPT-OWNED"). It is not sent.
   * THE ORDER. The writer refuses a content_path that is not on disk, so the .md is
-    written first. Its front matter carries id, type, category, goal_id and date: the
-    fields experience-reconcile.py builds a row from when the add is refused
-    `no_claim` and only the file travels (conventions/experience.md, "Registering a
+    written first. Its front matter carries id, type, category, goal_id and date, so a
+    row can be rebuilt from the file alone (conventions/experience.md, "Registering a
     Relayed Record").
   * THE READ-BACK. experience-add.sh's rc is not proof the row landed (precheck
     digest 3: it "can exit rc=0 while REFUSING"). The row is read back with
@@ -47,18 +46,14 @@ Prints one JSON object (status, id, content_path, md_kept, detail) and exits:
   3  not landed. md_kept false: the read-back found no such row, so the .md written
      here was removed again. md_kept true: the read-back was unreadable, so whether
      the row landed is unknown and the .md stays (status "unverified")
-  4  no_claim: this box does not hold the agent's runner claim. The .md stays and
-     travels; the holder registers it. Do no more, and never retry the add.
-     The refusal is structural: no retry or refresh can succeed from this box. The
-     holder's iteration-push runs experience-reconcile.py --post-merge after every
-     integrate and adds a row for each experience .md git added since its watermark
-     (conventions/experience.md, "Registering a Relayed Record", g-115-11292), so a
-     later add for the same id on the holder's box is refused 409 duplicate_id, and a
-     relay goal sits pending after its row exists (rb-101613: g-115-15158, filed
-     2026-11-17; g-378-19052, filed 2026-12-17 and still pending on 2026-12-21 while
-     its row read reconciled_by experience-reconcile.py). A holder that starts later
-     seeds its watermark at its own HEAD and never examines the file: a manual
-     experience-reconcile.py --apply sweep registers it then.
+  4  no_claim: this box does not hold the agent's runner claim. The .md stays. The add
+     endpoint relays the record to the claim holder, which registers it, and "detail"
+     says RELAYED, or NOT RELAYED and why (conventions/experience.md, "Registering a
+     Relayed Record"). The refusal is structural: no retry or refresh can succeed from
+     this box. Do no more: a later add of the same id on the holder's box is refused
+     409 duplicate_id, and a relay goal sits pending over a row that exists (rb-101613).
+     The item waits in world/ until a holder runs, so a holder that starts later still
+     registers it.
 """
 from __future__ import annotations
 
@@ -205,9 +200,12 @@ def record(opts, body: str, agent_dir: Path, project_root: Path, run, now: datet
         return 3, out
     rc, a_out, a_err = run("experience-add.sh", [], json.dumps(rec, ensure_ascii=False))
     if rc != 0 and "no_claim" in a_err:  # the refusal body; a landed row may quote the words
+        try:  # the endpoint's own words: whether the record was RELAYED to the holder
+            said = json.loads(a_err[a_err.index("{"):a_err.rindex("}") + 1])["detail"]
+        except (ValueError, KeyError, TypeError):
+            said = a_err.strip()
         out.update(status="no_claim", md_kept=True,
-                   detail="experience-add.sh refused no_claim; the .md travels and the "
-                          "claim holder registers it. Do not retry the add.")
+                   detail=f"experience-add.sh refused no_claim, do not retry. {str(said)[:300]}")
         return 4, out
 
     verdict, detail = read_back(run, rec_id, content_path)

@@ -716,6 +716,20 @@
             ]
           }
         ]
+      },
+      {
+        "matcher": "LS",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/read-path-resolve-hook.sh",
+            "timeout": 30,
+            "path_needles": [
+              "(^|/)world(/|$)",
+              "(^|/)meta(/|$)"
+            ]
+          }
+        ]
       }
     ],
     "PostToolUse": [

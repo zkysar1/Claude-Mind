@@ -8,10 +8,11 @@
 #
 # The choice, in order:
 #   1. a stop is pending                -> Skill(aspirations-graceful-stop)
-#   2. loop_profile is game-character   -> Skill(character-loop), once init-mind.sh and the persona write landed.
+#   2. V2_ENABLED=1                     -> Skill(v2-run), once init-mind.sh and the persona write landed.
+#   3. loop_profile is game-character   -> Skill(character-loop), once init-mind.sh and the persona write landed.
 #                                          init-mind.sh can seed profile.yaml on a first boot, so the profile is read
 #                                          again after it.
-#   3. anything else, and any step above that could not be read or failed -> Skill(boot), which runs both steps itself
+#   4. anything else, and any step above that could not be read or failed -> Skill(boot), which runs both steps itself
 #
 # Rationale (WHY it branches): core/config/rationale/start-handoff-stop-route.md
 # Rationale (WHY game-character skips /boot): core/config/rationale/character-loop.md
@@ -53,15 +54,25 @@ export MIND_AGENT="$AGENT"
 
 _is_character() { [ "$(_cw loop-profile-get.sh)" = game-character ]; }
 
+_told_at_each_start() {
+    # What a Mind with a body kept from before, ahead of its first act (). The small loop prints its own.
+    _cw body-manners.sh kept || true
+    # What a Mind with a body is told about its home's files; nothing without one (). Not in CLAUDE.md: every Mind loads that.
+    _cw body-manners.sh home-files || true
+}
+
 if _cw session-signal-exists.sh stop-requested; then
     echo "═══ /start COMPLETE — $AGENT STOP PENDING ═══"
     echo "NEXT ACTION REQUIRED: invoke Skill(aspirations-graceful-stop) NOW, not Skill(boot) — a stop was raised during /start."
+elif [ "${V2_ENABLED:-}" = 1 ] && [ "$(_cw loop-profile-get.sh)" = v2 ] && _cw init-mind.sh "$AGENT" && _cw session-persona-set.sh true; then
+    _told_at_each_start
+    echo "═══ /start COMPLETE — $AGENT RUNNING (v2) ═══"
+    echo "NEXT ACTION REQUIRED: invoke Skill(v2-run) NOW, not Skill(boot). Do NOT summarize."
 elif _is_character && _cw init-mind.sh "$AGENT" && _is_character && _cw session-persona-set.sh true; then
     echo "═══ /start COMPLETE — $AGENT RUNNING (game-character) ═══"
     echo "NEXT ACTION REQUIRED: invoke Skill(character-loop) NOW, not Skill(boot). Do NOT summarize."
 else
-    # What a Mind with a body kept from before, ahead of its first act (). The small loop prints its own.
-    _cw body-manners.sh kept || true
+    _told_at_each_start
     # The run's first aspire, when it is due: /boot and /prime can outlast the time a vessel gives for it.
     # Rationale (WHY it is asked for before /boot): core/config/rationale/first-aspire.md
     FIRST="$(_cw body-manners.sh first)"

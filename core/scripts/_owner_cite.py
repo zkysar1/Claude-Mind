@@ -9,8 +9,9 @@ first one that resolves, else (False, why each token failed); the add path stamp
 as the provenance reason. verified() is its yes or no. The tokens:
 
   g-NNN-NN        a goal the owner filed (an owner head whose own stamp reads interactive,
-                  cited or user_context) on the same aspiration, in the same store, as the
-                  goal being filed: the owner's ask that goal is part of
+                  cited or user_context, and not one that quotes nothing the owner typed) on
+                  the same aspiration, in the same store, as the goal being filed: the
+                  owner's ask that goal is part of
   booking:<key>   the live booked run with that key (booked_run.py), for a goal filed into
                   that booking's own aspiration (tagged booked-run:<key>)
   inbound:<name>  a directive the inbound drain claimed on this box: the record file of
@@ -21,8 +22,8 @@ as the provenance reason. verified() is its yes or no. The tokens:
                   "directive", whose text is exactly what opens the goal's description, up
                   to the drain's footer
   prompt:<id>     a message the owner typed into the filing session itself, which the
-                  UserPromptSubmit hook recorded (_owner_prompt): at most a day old, and
-                  quoted in the goal
+                  UserPromptSubmit hook recorded (_owner_prompt): at most a day old, sent by
+                  a person as the session's transcript shows, and quoted in the goal
 
 A board message is not a proof (removed 2026-12-01): the board takes a post's author from
 its caller, the owner's words reach the board only as an agent's relay, and every non-agent
@@ -50,7 +51,7 @@ from pathlib import Path
 from urllib.parse import unquote
 
 import _owner_prompt
-from _goal_source import infer
+from _goal_source import infer, owner_label_unproven
 
 #: inbound_drain.PROCESSING and PROCESSED; test_owner_ask_provenance pins them equal
 INBOUND_LANES = ("processing", "processed")
@@ -141,17 +142,17 @@ def _miss(token, goal, project_root, store, asp_id, now, session_dir):
     seen = False
     for g in (_aspiration(store, asp_id) or {}).get("goals") or []:
         if isinstance(g, dict) and g.get("id") == token:
-            if _owner_filed(g):
+            if owner_filed(g):
                 return None
             seen = True
     return "not a goal the owner filed" if seen else f"no such goal on {asp_id} in this store"
 
 
-def _owner_filed(g) -> bool:
+def owner_filed(g) -> bool:
     """g is a goal the owner filed: an owner head carrying a stamp only the add path writes."""
     prov = g.get("owner_ask_provenance")
     return (infer(g.get("origin_signal")) == "user" and isinstance(prov, dict)
-            and prov.get("kind") in _OWNER_KINDS)
+            and prov.get("kind") in _OWNER_KINDS and not owner_label_unproven(prov))
 
 
 def names_goal(goal_id, cites, *, world_dir, agents_root) -> bool:
@@ -171,7 +172,7 @@ def names_goal(goal_id, cites, *, world_dir, agents_root) -> bool:
             for name in ("aspirations.jsonl", "aspirations-archive.jsonl"):
                 for asp in _records(base / name, f'"{token}"'):
                     for g in (asp.get("goals") or []) if isinstance(asp, dict) else []:
-                        if (isinstance(g, dict) and g.get("id") == token and _owner_filed(g)
+                        if (isinstance(g, dict) and g.get("id") == token and owner_filed(g)
                                 and mention.search(f"{g.get('title') or ''}\n"
                                                    f"{g.get('description') or ''}")):
                             return True

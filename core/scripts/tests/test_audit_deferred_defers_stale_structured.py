@@ -16,7 +16,7 @@ return without going red, and cannot over-correct into flagging every
 structured defer either.
 
 Pattern: importlib + sys.path (the script name has hyphens, so it cannot be
-a plain `import`) — same shape as test_defer_drift_check.py.
+a plain `import`) — same shape as test_reason_less_blocked_check.py.
 """
 
 from __future__ import annotations
@@ -294,13 +294,13 @@ def test_canonical_terminal_statuses_are_excluded(tmp_path, monkeypatch):
     assert ids == {"g-5-1"}, f"canonical terminal statuses leaked: {ids - {'g-5-1'}}"
 
 
-def test_terminal_set_matches_the_five_site_consensus_plus_retired():
+def test_terminal_set_matches_the_sibling_consensus_plus_retired():
     """Pins the SHAPE of the divergence, so a future edit must be deliberate.
 
-    The five sibling modules (aspirations.py, insight-trigger-gate.py,
-    insight-trigger-sweep.py, precheck-eval.py, unblock-parent-status-sweep.py)
-    all declare the same five. This lane needs `retired` on top -- measured live,
-    it is the ONLY member with a real population here.
+    The sibling modules (aspirations.py, precheck-eval.py,
+    unblock-parent-status-sweep.py) all declare the same five statuses. This lane
+    needs `retired` on top -- measured live, it is the ONLY member with a real
+    population here.
     """
     canonical = {"completed", "skipped", "expired", "decomposed", "superseded"}
     assert canonical <= set(MOD.TERMINAL_STATUSES), \

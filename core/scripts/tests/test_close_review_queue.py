@@ -514,6 +514,17 @@ def test_the_relax_rule_needs_ten_reviews_an_80_percent_rate_and_a_clean_recent_
     assert old_reject["relax_ok"] is True
 
 
+def test_the_relax_rule_reads_the_recent_window_not_only_the_all_time_rate():
+    # 698 reviews at 0.90 all-time, but 9 REJECT in the last 50 and none in the last 5.
+    seq = ["APPROVE"] * 600 + (["REJECT"] * 9 + ["APPROVE"] * 41)
+    bad = crq.relax_rule(len(seq), 0.90, seq)
+    assert bad["relax_ok"] is False
+    assert any("over the last 50" in r for r in bad["blocking_reasons"])
+    assert not any("last 5 " in r for r in bad["blocking_reasons"] if "REJECT among" in r)
+    fine = crq.relax_rule(len(seq), 0.90, ["APPROVE"] * 600 + ["REJECT"] * 7 + ["APPROVE"] * 43)
+    assert fine["relax_ok"] is True
+
+
 def test_stats_keep_measuring_a_relaxed_role_and_say_relaxing_means_sampling(tmp_path,
                                                                              monkeypatch,
                                                                              capsys):

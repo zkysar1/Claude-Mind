@@ -282,6 +282,29 @@ def test_goal_wake_time_defer_set_at_default_timeout():
     assert dcc._goal_wake_time(g, now) == expected
 
 
+def test_goal_wake_time_of_a_hold_in_words_is_its_own_end():
+    """Such a hold ends on the ladder or at the moment its words name (), mostly before the timeout."""
+    now = datetime.now()
+    set_at = now - timedelta(hours=2)
+    g = {"status": "pending", "defer_reason": "precondition_unmet: the reply is in",
+         "defer_reason_set_at": _iso(set_at)}
+    assert dcc._goal_wake_time(g, now) == set_at.replace(microsecond=0) + timedelta(hours=24)
+    moment = (now + timedelta(hours=1)).replace(microsecond=0)
+    g["defer_reason"] = "precondition_unmet: net " + _iso(moment) + " the reply is in"
+    assert dcc._goal_wake_time(g, now) == moment
+
+
+def test_goal_wake_time_past_deferred_until_leaves_the_reason_to_decide():
+    """As the selector reads it: only a date still ahead holds the goal, then its reason does."""
+    now = datetime.now()
+    set_at = now - timedelta(hours=2)
+    g = {"status": "pending", "defer_reason": "precondition_unmet: the reply is in",
+         "defer_reason_set_at": _iso(set_at), "deferred_until": _iso(now - timedelta(hours=1))}
+    assert dcc._goal_wake_time(g, now) == set_at.replace(microsecond=0) + timedelta(hours=24)
+    g["deferred_until"] = _iso(now + timedelta(hours=30))
+    assert dcc._goal_wake_time(g, now) == (now + timedelta(hours=30)).replace(microsecond=0)
+
+
 def test_goal_wake_time_defer_explicit_timeout():
     now = datetime.now()
     set_at = now - timedelta(hours=1)

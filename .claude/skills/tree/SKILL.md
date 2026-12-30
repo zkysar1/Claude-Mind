@@ -123,17 +123,7 @@ EOF
 Read a node for editing, then perform the SEMANTIC re-evaluation that
 Layer A cannot do mechanically.
 
-Three-layer consistency model:
-- **Layer A** (`tree-sync-check.sh` PostToolUse hook → `tree-front-matter-sync.py`)
-  auto-fixes mechanical fields on EVERY tree-node Edit/Write, regardless of
-  whether `/tree edit` was the entry point: front-matter `last_updated`,
-  `last_update_trigger.session`, `last_update_trigger.source` (filled from
-  in-flight goal if missing), and `_tree.yaml.<key>.last_updated`.
-- **Layer B** (this Step 4) handles semantic fields that need LLM judgment:
-  `_tree.yaml.summary`, front-matter `topic`, `last_update_trigger.type`.
-- **Layer C** (`guard-503`) reminds direct-Edit callers (those who skip
-  `/tree edit`) to run the semantic walk anyway when the body change was
-  material.
+Which fields the hook owns and why: `core/config/rationale/tree-edit-layers.md`.
 
 ```
 # 1. Get node metadata
@@ -144,8 +134,8 @@ Read {node.file}
 
 # 3. (Caller makes edits via Edit tool)
 #    Layer A's PostToolUse hook fires automatically here, mutating
-#    last_updated + trigger.session + trigger.source. Do NOT manually
-#    re-stamp those fields — the hook owns them.
+#    last_updated (front matter and `_tree.yaml`) + trigger.session +
+#    trigger.source. Do NOT manually re-stamp those fields — the hook owns them.
 
 # 4. Layer B: SEMANTIC re-evaluation. Walk these three questions before
 #    declaring the edit complete. Each is LLM-judgment that no script can
@@ -284,9 +274,7 @@ ELSE:
   deliberately NOT logged — it would bury the structural signal the log exists
   to carry. Do not hand-append rows; if an op you think belongs is missing,
   add it to `core/scripts/_growth_log.py` so BOTH the CLI and the daemon get
-  it. (This line previously read "Always append ... for every structural
-  change" — an instruction nothing enforced, which is why the log froze for
-  3.7 months.)
+  it.
 - Always verify `min_articles_per_child` (2) before creating split children
 - Nodes in `growth_state: growing` are protected from MERGE and PRUNE
 - Path construction always computed from parent `file` field — never hardcoded

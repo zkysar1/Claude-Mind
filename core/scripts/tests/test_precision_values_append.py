@@ -108,3 +108,42 @@ def test_main_handles_empty_and_bad_input(tmp_path, capsys):
     assert pva.main(["--node-path", str(p)], stdin="[]") == 0
     assert pva.main(["--node-path", str(p)], stdin="{nope") == 1
     assert pva.main(["--node-path", str(tmp_path / "missing.md")], stdin='[{"label":"a","value":"1"}]') == 1
+
+
+def test_a_value_from_a_page_of_the_past_is_written_as_reported(tmp_path):
+    """ outcome 5: the kind and source say how a value is known. A
+    value carried over from a page of the past is [reported] with its locator,
+    never [measured]; a measured one names its instrument."""
+    p = node(tmp_path)
+    rc, c, _ = run(p, [
+        {"label": "Latency", "value": "77", "unit": "s", "context": "startup",
+         "kind": "measured", "source": "ServerLifecycle.jsonl 2026-12-24 STARTED"},
+        {"label": "Boot time", "value": "60", "unit": "s",
+         "kind": "reported", "source": "world/audit-reports/g-374-1669/RESULT.md"},
+    ])
+    text = p.read_text()
+    assert rc == 0 and c["appended"] == 2
+    assert "- **Latency**: `77` s — startup [measured] — ServerLifecycle.jsonl 2026-12-24 STARTED" in text
+    assert "- **Boot time**: `60` s [reported] — world/audit-reports/g-374-1669/RESULT.md" in text
+    # The reported line never claims measurement.
+    assert "[measured]" not in text.split("- **Boot time**")[1]
+
+
+def test_kind_without_source_carries_bare_tag(tmp_path):
+    p = node(tmp_path)
+    assert pva.format_value({"label": "Port", "value": "8443", "kind": "convention"}) \
+        == "- **Port**: `8443` [convention]"
+
+
+def test_unknown_kind_is_refused_and_writes_nothing(tmp_path):
+    p = node(tmp_path)
+    rc, c, lines = run(p, [{"label": "Port", "value": "8443", "kind": "guessed"}])
+    assert rc == 1 and c["appended"] == 0
+    assert any("bad kind" in x for x in lines)
+    assert p.read_text() == NODE  # nothing written
+
+
+def test_no_kind_carries_no_tag(tmp_path):
+    p = node(tmp_path)
+    rc, c, _ = run(p, [{"label": "Port", "value": "8443"}])
+    assert rc == 0 and "- **Port**: `8443`" in p.read_text() and "[" not in p.read_text().split("## Verified Values")[1].split("##")[0]

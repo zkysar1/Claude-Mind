@@ -222,22 +222,30 @@ def test_recurring_parent_resolved_only_when_cadence_resumed():
     # Fired well within cadence -> the starvation Unblock is moot.
     ok, why = mod._recurring_parent_resolved(12.0, _hours_ago(mod, 13.4))
     assert ok is True and "resumed" in why
-    # Still starved at > 3x -> the Unblock is still live.
-    ok, why = mod._recurring_parent_resolved(112.0, _hours_ago(mod, 451.9))
+    # Still past the detector's limit -> the Unblock is still live.
+    ok, why = mod._recurring_parent_resolved(60.0, _hours_ago(mod, 451.9))
     assert ok is False and "still starved" in why
 
 
-def test_recurring_threshold_matches_the_filing_detector():
+@pytest.mark.parametrize("basis,limit", [(None, 70.0), (60.0, 180.0)])
+def test_recurring_threshold_matches_the_filing_detector(basis, limit):
     """The resolution predicate must be the exact negation of the predicate
     that FILED the Unblock, or the two components disagree about the same goal:
     a stricter value strands Unblocks the detector would no longer file, a
     looser one closes ones it still would."""
     mod = _import_sweep()
-    assert mod.STARVATION_MULTIPLIER == 3.0
     interval = 10.0
-    just_inside, _ = mod._recurring_parent_resolved(interval, _hours_ago(mod, 29.0))
-    just_outside, _ = mod._recurring_parent_resolved(interval, _hours_ago(mod, 31.0))
+    assert mod._load_detector().limit_hours(interval, basis or interval) == limit
+    just_inside, _ = mod._recurring_parent_resolved(interval, _hours_ago(mod, limit - 1), basis)
+    just_outside, _ = mod._recurring_parent_resolved(interval, _hours_ago(mod, limit + 1), basis)
     assert just_inside is True and just_outside is False
+
+
+def test_a_recurring_parent_is_undecidable_without_the_detector(monkeypatch):
+    mod = _import_sweep()
+    monkeypatch.setattr(mod, "_load_detector", lambda: None)
+    ok, why = mod._recurring_parent_resolved(12.0, _hours_ago(mod, 1))
+    assert ok is None and "could not be loaded" in why
 
 
 @pytest.mark.parametrize("interval,last", [

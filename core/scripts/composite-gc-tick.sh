@@ -48,7 +48,11 @@
 #   - posts nothing more for the same condition for 24 h. The key is the verdict plus the stable
 #     lead phrase of each anomaly (digits blanked, cut at the first colon or parenthesis), never a
 #     timestamp, a count or an exception text: a key that changes on every pass re-posts a
-#     persistent condition on every pass (rb-2954);
+#     persistent condition on every pass (rb-2954). The runner's `lost_names` join the key as a
+#     fourth component ( note 1), because the lead phrases of two lost segments are the
+#     same phrase: without the set of names a SECOND, DIFFERENT loss inside the repost window was
+#     read as the first condition again and never posted. The set is not a count and not a lead
+#     phrase, so it does not re-open rb-2954: the same set of names is the same condition;
 #   - posts a pass that pruned archive runs even when that key was posted today: a removal is an event,
 #     not a condition, and the runner's prune cadence bounds it. The stored key stays the condition's;
 #   - ends the episode only on a completed clean pass (verdict observed or applied, no anomaly,
@@ -223,7 +227,11 @@ if kind is None:
     print("-")
     sys.exit(0)
 
-key = "%s:%s:%s" % (kind, verdict, "|".join(classes))
+# The set of lost segment names is a fourth component of the key ( note 1). Two DIFFERENT lost
+# segments share one lead phrase, so a second loss inside the repost window used to dedup against the first
+# and was never posted. Every name goes in: a set that differs in any member is a different condition.
+lost = sorted({str(n) for n in ((res or {}).get("lost_names") or []) if str(n).strip()})
+key = "%s:%s:%s:%s" % (kind, verdict, "|".join(classes), ",".join(lost))
 sig = hashlib.sha1(key.encode("utf-8")).hexdigest()[:12]
 action = "post"
 try:

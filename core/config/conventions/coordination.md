@@ -103,8 +103,9 @@ board-read.sh --channel coordination --type handoff --since 12h --json
 board-read.sh --channel coordination --type blocker-alert --since 12h --json
 ```
 
-For each actionable item: create an investigation or follow-up goal if one doesn't
-already exist. Dedup against existing goals by title similarity.
+Handle each actionable item where it stands: answer it, do it when it is short, or add it to
+the goal it is about (`goal-field-append.sh`). File a goal only for work that fits none of
+these, after a dedup search.
 
 ### Routing Posts with Fallbacks — A Fallback Names the Time It Fires (g-353-13666)
 
@@ -144,23 +145,24 @@ execution — that's the episode chain protocol in `aspirations-execute`).
 
 After completing a world goal that involves code changes:
 
-1. Executing agent posts `review-request` to coordination channel with goal ID. Use that
-   type: a review ask reaches every other agent's board triage unless a bare tag names
-   another agent, and a GOAL disposition that files it names the asker in `not_by`
-   (g-378-18961). Under another type a goal-id or topic tag narrows it to nobody, and
-   `board-post.sh` warns (`board.md` § Board Triage, Known limit 1). If an OPEN goal of yours
-   waits on this read, also tag `affects:<that goal-id>`, so a read the insight-trigger sweep
-   files from the post (`requires_action_by` plus `action_type`) is raised to that goal's
-   priority when higher than its severity's. Never name a closed goal there: the sweep files
-   nothing for it
-2. Executing agent sets `review_requested` timestamp on the goal
-3. Reviewing agent scans for `review-request` during idle time. Step 2's field is the
-   durable queue: `close-review-queue.py list` offers every request no verdict answers
-   yet to the peers' recurring reviewer, ahead of worker closures (g-375-116). A verdict
-   answers only a request made at or before it, so after rework the executing agent sets
-   the field again to be reviewed again (g-375-119)
-4. Reviewing agent reads the experience trace and checks for issues
-5. Posts result: `complete` (review passed) or creates investigation goal (issues found)
+1. **An ordinary change is read inside the goal that makes it.** The executing agent gives a
+   fresh subagent only the diff, the goal and the rules, fixes what it finds in the same goal,
+   and goes on. No post and no goal: the read, its fixes, the re-read, the merge and the
+   verdict comment are steps of the change. (Measured 2026-12-26: 336 of the goals filed in
+   72 hours were reads of a change, and reads were 28% of everything finished.)
+2. **Ask another agent only when the read must come from one**: the domain's rule for risky
+   changes, or a tier-2 close (below). Post ONE `review-request` to the coordination channel
+   with the goal ID and file no goal beside it. It reaches every other agent's board triage
+   unless a bare tag names another agent; the reader reads at once, or files the change's one
+   read goal, which names the asker in `not_by` (g-378-18961). Ask about a later head with a
+   reply under the reader's verdict, never with a second request
+3. Having asked, set the `review_requested` timestamp on your goal: it is the durable queue.
+   `close-review-queue.py list` offers every request no verdict answers yet to the peers'
+   recurring reviewer, ahead of worker closures (g-375-116). A verdict answers only a request
+   made at or before it, so after rework set the field again to be reviewed again (g-375-119)
+4. The reader reads the experience trace and the change, and replies with the result: passed, or
+   every finding in one list. The author fixes them in the goal that made the change. Only when
+   that goal is closed does the reader file ONE goal, for the whole list
 
 Review is **asynchronous and non-blocking**. Goals are NOT held pending review.
 The reviewing agent picks up reviews during idle time, catching bugs faster than
@@ -676,8 +678,8 @@ ACK read and hands `selection_context.active_directives` to the handler; B0 read
 active (unexpired, non-veto) directives, B1 carries them as
 `constraint_context.directives`, and B2 passes them to `/create-aspiration
 from-self` as SCOPE. A candidate filed under one cites
-`origin_signal user_directive:<msg-id>` (`peer_directive:<msg-id>` for an agent
-sender). Scope is not supply evidence — the aspiration-supply gate's bar is
+`origin_signal board_post:<msg-id>`, whoever sent it: a board post proves no owner's
+ask. Scope is not supply evidence — the aspiration-supply gate's bar is
 unchanged — and a directive still creates no work by itself (guard-732@ayoai-mind).
 
 ### Rules

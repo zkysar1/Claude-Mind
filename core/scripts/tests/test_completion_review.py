@@ -54,11 +54,10 @@ def asp(goals, **kw):
 
 
 class FakeStore:
-    def __init__(self, aspiration, exps=None, query=None, traj=None, fail=()):
+    def __init__(self, aspiration, exps=None, query=None, fail=()):
         self.asp = aspiration
         self.exps = exps or {}
         self.query = query or []
-        self.traj = traj if traj is not None else {"current_velocity": 0.1, "plateau_detected": False}
         self.fail = set(fail)
         self.calls = []
 
@@ -72,8 +71,6 @@ class FakeStore:
             return 0, json.dumps(self.exps.get(argv[1], [])), ""
         if name == "aspirations-query.sh":
             return 0, json.dumps(self.query), ""
-        if name == "aspiration-trajectory.sh":
-            return 0, json.dumps(self.traj), ""
         if name == "reasoning-bank-add.sh":
             return 0, '{"id": "rb-1"}', ""
         raise AssertionError(name)
@@ -135,10 +132,11 @@ def test_unreadable_aspiration_is_a_failure(mod, monkeypatch):
 
 # --- review findings ----------------------------------------------------------
 
-def test_abandoned_goal_keeps_its_title(mod, monkeypatch):
-    r = scan(mod, monkeypatch, FakeStore(asp([goal("g-1"), goal("g-2", "expired", priority="LOW")])))
+def test_an_abandoned_goal_is_proposed_again_as_an_idea(mod, monkeypatch):
+    """Its title stays. Its HIGH does not: it was dropped, and HIGH would walk it past the door."""
+    r = scan(mod, monkeypatch, FakeStore(asp([goal("g-1"), goal("g-2", "expired", priority="HIGH")])))
     f = [x for x in r["findings"] if x["type"] == "abandoned_goal"][0]
-    assert f["proposed_title"] == "title g-2" and f["priority"] == "LOW"
+    assert f["proposed_title"] == "title g-2" and f["priority"] == "MEDIUM"
     assert f["origin_signal"] == "parent_aspiration:asp-9"
 
 
@@ -157,13 +155,13 @@ def test_resolution_word_in_the_same_sentence_cancels_a_signal(mod):
     assert "loader" in hits[0]["match"]
 
 
-def test_signal_maps_to_unblock_or_idea(mod, monkeypatch):
+def test_a_word_match_is_proposed_as_an_idea_or_a_question_never_as_a_blocker(mod, monkeypatch):
     exps = {"g-1": [{"id": "exp-1", "summary": "Failure caused by a stale cache. Worth exploring a TTL."}]}
     r = scan(mod, monkeypatch, FakeStore(asp([goal("g-1")]), exps=exps))
     by = {f["type"]: f for f in r["findings"]}
-    assert by["unresolved_root_cause"]["proposed_title"].startswith("Unblock: Fix ")
-    assert by["unresolved_root_cause"]["priority"] == "HIGH"
-    assert by["unresolved_root_cause"]["origin_signal"] == "unblock:completion-review-asp-9"
+    assert by["unresolved_root_cause"]["proposed_title"].startswith("Investigate: Failure caused by")
+    assert by["unresolved_root_cause"]["origin_signal"] == "investigate:completion-review-asp-9"
+    assert {f["priority"] for f in r["findings"]} == {"MEDIUM"}
     assert by["unacted_idea"]["proposed_title"].startswith("Idea: ")
     assert by["unacted_idea"]["source_experience"] == "exp-1"
 
@@ -196,24 +194,6 @@ def test_review_carries_motivation_needle_and_followup_cap(mod, monkeypatch):
 def test_failed_experience_read_is_reported(mod, monkeypatch):
     r = scan(mod, monkeypatch, FakeStore(asp([goal("g-1")]), fail={"experience-read.sh"}))
     assert r["route"] == "review" and any("experience-read.sh" in f for f in r["failures"])
-
-
-# --- maturity -----------------------------------------------------------------
-
-@pytest.mark.parametrize("traj,scope,sessions,verdict", [
-    ({"current_velocity": 0.9}, "project", 5, "deepen_velocity"),
-    ({"current_velocity": 0.9}, "sprint", 5, "archive"),
-    ({"current_velocity": None}, "initiative", 2, "deepen_sessions"),
-    ({"current_velocity": 0.1, "plateau_detected": True}, "project", 3, "plateau_archive"),
-    ({"current_velocity": 0.1}, "project", 3, "archive"),
-])
-def test_maturity_verdicts(mod, traj, scope, sessions, verdict):
-    assert mod.maturity(asp([], scope=scope, sessions_active=sessions), traj)["verdict"] == verdict
-
-
-def test_trajectory_failure_leaves_maturity_unset(mod, monkeypatch):
-    r = scan(mod, monkeypatch, FakeStore(asp([goal("g-1")]), fail={"aspiration-trajectory.sh"}))
-    assert r["maturity_if_no_new_goals"] is None and r["failures"]
 
 
 # --- emit-learning ------------------------------------------------------------

@@ -97,6 +97,15 @@ def test_open_goal_with_the_same_signal_is_not_filed_again():
     assert r["exists"] == ["cycle asp-042", "accuracy"] and [f["what"] for f in r["filed"]] == ["temp_drain"]
 
 
+def test_the_probe_asks_for_every_open_tier():
+    """These goals park at birth, and the accuracy title holds a percentage, so the
+    door's title match does not catch the next one: the probe has to ask for candidates."""
+    s = Store()
+    pfa.apply(REPORT, s)
+    asked = [c[2].split(",") for c in s.calls if c[0] == "aspirations-query.sh"]
+    assert asked == [["candidate", "pending", "in-progress", "blocked"]] * 2
+
+
 def test_unreadable_dedup_probe_fails_closed():
     s = Store(fail={"aspirations-query.sh"})
     r = pfa.apply(REPORT, s)

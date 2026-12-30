@@ -193,8 +193,7 @@ def _is_drift(row: dict) -> bool:
 
 
 # board-read.sh's whole answer for a channel without a post (exit 0, not JSON);
-# board-window.py, feedback-scores.py, idle-signals.py and prime-board-lines.py
-# read the same sentence.
+# board-window.py, feedback-scores.py and prime-board-lines.py read the same sentence.
 ABSENT_MARK = "is empty or does not exist."
 
 

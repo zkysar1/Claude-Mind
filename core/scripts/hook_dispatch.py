@@ -36,7 +36,7 @@ A child whose entry names an ``in_process`` answerer is asked about here first (
 ``answers_on`` names this kind of box, that answer is the child's and no process starts; elsewhere the child runs as ever and the two
 answers are compared.
 
-Usage (from settings.json): bash $CLAUDE_PROJECT_DIR/core/scripts/hook-dispatcher.sh pre|post
+Usage (from settings.json): bash "$CLAUDE_PROJECT_DIR"/core/scripts/hook-dispatcher.sh pre|post
         py -3 core/scripts/hook_dispatch.py explain pre|post TOOL_NAME   # which children would run
 Contract, design, known gaps: core/config/conventions/hook-dispatcher.md
 """
@@ -279,7 +279,8 @@ def run_sequential(event, payload, payload_bytes, children, project_dir, env, de
     rewritten = None
     anomalies = []
     for spec in children:
-        if not hook_registry.can_fire(spec, payload_bytes):  # judged on what THIS child would read: an earlier rewrite included
+        # judged on what THIS child would read: an earlier rewrite included
+        if not hook_registry.can_fire(spec, payload_bytes, tool_name=payload.get("tool_name")):
             continue
         if passes_in_silence(spec, payload_bytes, project_dir, env):  # the same payload: its launcher would exit 0 in silence
             continue

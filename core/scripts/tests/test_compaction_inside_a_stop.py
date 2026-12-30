@@ -39,10 +39,10 @@ STOP_CALL = "Your next call is Skill(aspirations-graceful-stop) with args='--res
 KEPT = "- 2026-12-21: an aspire only walks me there, so greet with say"
 #: What opens a round, or takes a stopped Mind for a running one.
 LOOP_WORDS = ("ScheduleWakeup(", "compact-restore-slots.sh", "iteration-open.sh", "Re-enter /aspirations loop",
-              "Resume execution on THIS goal", "Skill('character-loop')", "character-next.sh", "goal-selector.sh")
+              "Resume execution on THIS goal", "Skill('character-loop')", "character-next.sh", "Skill('v2-run')", "goal-selector.sh")
 
 READERS = {"a resident": {"zakcode": "sid-1"}, "Claude Code": {"claudecode": "1"},
-           "the small loop": {"zakcode": "sid-1", "profile": "game-character"}}
+           "the small loop": {"zakcode": "sid-1", "profile": "game-character"}, "v2": {"zakcode": "sid-1", "profile": "v2"}}
 STAGES = {"asked for": {"state": "RUNNING", "requested": True}, "half done": {}}
 
 

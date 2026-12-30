@@ -160,6 +160,9 @@ For each active hypothesis:
            outcome_detail: name the collapse evidence (downtime span, restore
            goal id) + "re-form post-restore" when the prediction still matters
            SKIP Steps 3-4 for this hypothesis (do NOT record CORRECTED/CONFIRMED)
+           Record it with pipeline-move.sh, which the resolve-move script is not for
+           (it refuses UNRESOLVABLE), also when a record's own criteria say UNRESOLVABLE:
+           echo '{"outcome":"UNRESOLVABLE","outcome_detail":"..."}' | bash core/scripts/pipeline-move.sh <id> archived
 
 3. If resolution is confirmed:
    Record outcome:
@@ -229,16 +232,9 @@ and producing recurring INCONCLUSIVE results every cycle.
 Step 2.6a (g-115-1584 / rb-2122) closes the back half of that lifecycle: a
 record ALREADY shelved in measurement-pending whose hard `resolves_by`
 deadline has now passed with the channel still empty is EXPIRED (moved to
-archived, outcome=EXPIRED) instead of being re-shelved. Without it the
-measurement-pending stage was a one-way shelf with no auto-expiry — it grew
-unbounded (g-001-02 had to hand-archive 35 past-deadline records). The data
-model already documents this transition as intended (`pipeline.py` VALID_STAGES
-note: "measurement-pending→archived (at resolves_by absolute deadline)"); this
-step wires the trigger. Expiry is symmetric to Step 4.0's active-record expiry:
-EXPIRED records land in `archived` (never `resolved`), so they are excluded from
-accuracy stats (compute_meta counts only CONFIRMED/CORRECTED) and carry no ABC
-input for Mode 2 -- an EXPIRED record aged out unmeasured, so there is no
-prediction-that-met-reality to chain.
+archived, outcome=EXPIRED) instead of being re-shelved. EXPIRED records land in
+`archived` (never `resolved`), so they are excluded from accuracy stats and carry
+no ABC input for Mode 2 (why: `core/config/rationale/hypothesis-expiry.md`).
 
 How Mode 2's `--unreflected` count reads these archived records (it is
 dominated by them; never read it as a reflection backlog):
@@ -413,7 +409,7 @@ For each resolved hypothesis, execute this checklist IN ORDER.
            expired, nothing written. Any other exit: report its error.
 
 □ 4.1  WHAT YOU SUPPLY (one JSON object, only what you judged):
-       - outcome: CONFIRMED | CORRECTED
+       - outcome: CONFIRMED | CORRECTED (an UNRESOLVABLE verdict: Step 2.9's command)
        - outcome_detail: the resolution summary, with >=1 verifiable pointer
          (goal-id, commit SHA, file:line, rb-/guard-/exp- id, script name, a
          measured percentage) or the move is refused

@@ -52,9 +52,10 @@ if [ -z "$SUMMARY" ]; then
     # ever wrote the store: each write leaves a snapshot and a changelog row, so a store that
     # held rules and lost them still refuses. Under own-cloud the file is only a mirror and
     # settles nothing. The storage layer is asked, because an agent's shell does not carry
-    # STORAGE_BACKEND there. A caller that asserts a total is refused too.
+    # STORAGE_BACKEND there. A caller that asserts a total is refused too. With no
+    # WORLD_DIR the path would name a file at the filesystem root, which settles nothing.
     STORE="${WORLD_DIR:-}/guardrails.jsonl"
-    if [[ -f "$STORE" && ! -s "$STORE" && " $*" != *" --assert"* \
+    if [[ -n "${WORLD_DIR:-}" && -f "$STORE" && ! -s "$STORE" && " $*" != *" --assert"* \
           && ! -e "$WORLD_DIR/.history/snapshots/guardrails.jsonl" ]] \
        && ! grep -qs '"file": "guardrails.jsonl"' "$WORLD_DIR/changelog.jsonl" \
        && python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); from storage_backend import get_backend, LocalBackend; sys.exit(not isinstance(get_backend(), LocalBackend))' "$SCRIPT_DIR" 2>/dev/null; then

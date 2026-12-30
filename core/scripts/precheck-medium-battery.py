@@ -67,7 +67,8 @@ object refutes a TRUE claim about the right one, and reads exactly like stalenes
     WITHOUT CHECKING claimed_by / in-progress" is FALSE as measured, and
     g-115-6332 is NOT an open blocker -- it is the goal that shipped this guard.
   * NOTE-PRESERVATION (when the write DOES proceed, keep the existing note) --
-    ABSENT in all three. Measured `_compose_note` occurrences 0 / 0 / 0 against
+    ABSENT in 0.5b.6 and 0.5b.8; 0.5b.7 keeps it since g-391-421. Measured
+    before that: `_compose_note` occurrences 0 / 0 / 0 against
     monitor-stale-check's 2; parent-supersession-sweep.py still builds a
     ~50-char f-string and hands it straight to `update-goal ... outcome_note`,
     which REPLACES (guard-1691 / guard-3626). THIS is guard-4033's actual claim
@@ -411,10 +412,12 @@ _NOT_COVERED = (
     (
         "0.5b.6 / 0.5b.7 / 0.5b.8",
         "outcome_note clobber risk under unconditional dispatch (guard-4033; the "
-        "deferrable battery dispatches them DRY, never --apply); "
-        "they bare-REPLACE outcome_note with no `_compose_note` "
-        "preservation (measured 0/0/0, 2026-08-26). The lost-update half "
-        "shipped under g-115-6332; the preservation half has no owner yet",
+        "deferrable battery dispatches them DRY, never --apply; 0.5b.7 with "
+        "--apply-healed, which closes false alarms only); "
+        "0.5b.6 and 0.5b.8 bare-REPLACE outcome_note with no `_compose_note` "
+        "preservation (measured 0/0, 2026-08-26), 0.5b.7 keeps it since "
+        "g-391-421. The lost-update half shipped under g-115-6332; the "
+        "preservation half of the other two has no owner yet",
     ),
 )
 

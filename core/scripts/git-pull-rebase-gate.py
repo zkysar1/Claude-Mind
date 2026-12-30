@@ -8,7 +8,9 @@ merge commits and rewrites the surviving shas, so the carrier tip
 refused -- the publish wedge that wedged two worker Bodies on 2026-12-17.
 
 The predicate lives in _git_pull_rebase_predicate.py. The rule file
-(.claude/rules/git-pull-rebase.md) is Layer B. There is no Layer C detective.
+(.claude/rules/git-pull-rebase.md) is Layer B; it loads only when one of this gate's
+files is touched, so the refusal below carries what a Body has to do. There is no
+Layer C detective.
 
 FAIL-OPEN CONTRACT: any parse/IO/logic error approves, and nothing catches what a
 broken gate missed afterwards, so the predicate's tests are the guard on the gate.
@@ -47,11 +49,15 @@ DENY_TEMPLATE = (
     "Bodies on 2026-12-17. The safe path is the own-merge lane, which folds origin "
     "into the carrier WITHOUT rewriting it:\n\n"
     "  bash core/scripts/worker-own-merge.sh start\n\n"
-    "Genuinely need the rebase (e.g. repairing a wedged checkout)? Re-run with a "
-    "written justification:\n"
-    '  GIT_PULL_REBASE_OVERRIDE="<why>" git ...\n'
-    "The justification is required non-empty and is logged to "
-    "core/logs/git-pull-rebase-overrides.jsonl for audit."
+    "A plain `git pull` (merge mode, the repo default) is safe too.\n\n"
+    "HEAD already sits mid-rebase? The same start clears it, keeps HEAD and the "
+    "working tree as they are, and names any next step. NEVER --abort on a carrier "
+    "branch: it discards working-tree state.\n\n"
+    'GIT_PULL_REBASE_OVERRIDE="<why>" in front passes this gate, for a genuine '
+    "exception. The justification is required non-empty and is logged to "
+    "core/logs/git-pull-rebase-overrides.jsonl for audit. It does not lift the "
+    "deny list in .claude/settings.json, which refuses `git rebase` and "
+    "`git pull --rebase` all the same."
 )
 
 

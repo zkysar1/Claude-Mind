@@ -44,6 +44,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from _goal_census import TERMINAL_STATUSES  # noqa: E402
 from _paths import AGENT_DIR, CORE_ROOT, WORLD_DIR  # noqa: E402
 # : never hardcode the escalation aspiration —  is the UPSTREAM
 # deployment's queue and does not exist elsewhere, so a literal files nothing.
@@ -101,8 +102,9 @@ def audit(world_dir=WORLD_DIR):
                 "schema_verified": False, "phantoms": []}
 
     # Dedup marker: an already-open phantom-goal-audit Investigate suppresses re-file.
+    # Open is anything not terminal: the goal parks at birth, and its title holds a count.
     already_filed = any(
-        (g.get("status") in ("pending", "in-progress"))
+        g.get("status") not in TERMINAL_STATUSES
         and str(g.get("origin_signal") or "").startswith(ORIGIN_PREFIX)
         for _, g in goals
     )

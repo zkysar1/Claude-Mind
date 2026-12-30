@@ -331,6 +331,13 @@ housekeeping_tick:
                                         # NOT gated by `shadow`, which ships true: this is the
                                         # registry's own policy, archive-first or behind the
                                         # recovery-layer gate. 0 turns it off.
+  timed_jobs_interval_hours: 24         # lane J: what this machine's own cron, systemd and Task
+                                        # Scheduler run, kept as one reading per machine
+                                        # (timed_jobs.py read --store). `timed_jobs.py judge`
+                                        # compares the readings with world/conventions/
+                                        # timed-jobs.yaml; a world without that list reads
+                                        # nothing. NOT gated by `shadow` (it only reads). 0
+                                        # turns it off.
   wm_temp_sweep_age_minutes: 120        # lane W: working-memory temps (working-memory.yaml.<8
                                         # chars>.tmp) that a writer killed mid-dump leaves in the
                                         # bound agent's session dirs, this many minutes old or
@@ -349,13 +356,6 @@ housekeeping_tick:
                                         # WRITES, and it is NOT gated by `shadow`, for lane W's
                                         # reason. Any other dir without a self.md is reported, never
                                         # touched. 0 turns it off.
-  future_clock_window_hours: 24         # lane M: diary rows and grooming-ledger notes written this
-                                        # recently are scanned for a clock time typed shortly after
-                                        # the row's own timestamp (future-clock-scan.py). A flag
-                                        # files ONE deduped Investigate per feed carrying that
-                                        # feed's rows, in shadow too: a diary flag once per box,
-                                        # a ledger flag once for the fleet (). 0 turns
-                                        # it off.
   scratch_leak_window_hours: 24         # lane L: files written this recently where session
                                         # scratch may no longer land (sessions/<SID>/scratch,
                                         # session/scratch, the harness scratchpad) file ONE
@@ -507,7 +507,7 @@ signal_liveness:
 #                fresh-eyes-program-cadence (0.5e.5), strategic-scan-cadence (0.5e.9),
 #                felt-sense-cadence (0.5f), l1-skew-cadence (0.5g),
 #                health-regression-cadence (0.5h), curriculum-cadence (0.5i),
-#                evolution-cadence (0.5j), defer-drift-check (0.5b.10),
+#                evolution-cadence (0.5j),
 #                reason-less-blocked-check (0.5b.11),
 #                blocked-signal-resolution-check (0.5b.12),
 #                human-blocked-defer-join (0.5b.15),
@@ -690,27 +690,25 @@ planning:
   maintenance_threshold: 0.70   # fraction of recurring goals that suggests planning
 
 # --- ASPIRATION SCOPES ---
-# Aspirations are classified by scope to control research depth, goal count,
-# and archival maturity. Default is "project" — multi-session arcs with research.
-# Scope cascades into: research requirements, goal count ranges, archival gates.
+# Aspirations are classified by scope to control research depth and archival
+# maturity. Default is "project" — multi-session arcs with research.
+# Scope never sets a number of goals: file the fewest that reach the purpose
+# (create-aspiration Step 4b).
 # Cognitive primitives (Unblock/Investigate/Idea goals) are scope-exempt.
 
 aspiration_scopes:
   sprint:
     description: "Tactical — single fix, cleanup, reactive response (1-2 sessions)"
-    goal_range: [2, 5]
     research_required: false
     archival_min_sessions: 1
     goal_addition_research: false
   project:
-    description: "Multi-session arc — research + build + test lifecycle (3-10 sessions)"
-    goal_range: [5, 15]
+    description: "Multi-session arc — a purpose that takes several results (3-10 sessions)"
     research_required: true
     archival_min_sessions: 2
     goal_addition_research: true
   initiative:
     description: "Strategic arc — phased work, many sessions (10+)"
-    goal_range: [10, 30]
     research_required: true
     archival_min_sessions: 4
     goal_addition_research: true
@@ -1460,10 +1458,8 @@ recurring:
   #
   # THE UNIT IS overdue_ratio, NOT AN ELAPSED MULTIPLE, and they differ by
   # exactly one: overdue_ratio = elapsed/interval - 1. So 2.0 here means
-  # elapsed >= 3x the interval -- the SAME instant recurring-starvation-check.py
-  # fires at (its DEFAULT_MULTIPLIER is 3.0, compared as `age_h > N * basis_h`,
-  # i.e. in elapsed multiples). The escape and the detector therefore open
-  # together by construction, which is the property to preserve when tuning this.
+  # elapsed >= 3x the interval. recurring-starvation-check.py counts in elapsed
+  # multiples: its alarm comes at 7.0 at the earliest, after this escape and the drain lane.
   # Read the urgency_max note above with that in mind: its "the hard clamp binds
   # at elapsed 3.17x interval while the starvation predicate starts at 2.00x"
   # is TRUE but states its two halves in DIFFERENT units (3.17 elapsed, 2.00
@@ -1494,13 +1490,6 @@ recurring:
   # at elapsed 2x, the measurement's own unit). Cost, as this comment
   # anticipated: the escape widens to every Body one interval sooner, and the
   # unclaimed / not-owner-scoped conjuncts remain the only brakes.
-  # CO-TUNING NOTE: recurring-starvation-check.py DEFAULT_MULTIPLIER is 3.0
-  # (elapsed), so at 1.0 the detector and the escape are NO LONGER co-tuned
-  # (the "open together by construction" property above holds at 2.0). That
-  # property was a description of the 2.0 state, not an acceptance criterion;
-  # the measurement's unit (elapsed 2x) is the criterion this goal exists to
-  # satisfy, and it wins. If the wider escape causes premature reallocation,
-  # the remedy is to tune both keys together, not to raise this one back.
   realloc_overdue_ratio: 1.0
   saturation_window: 4            # Recent completions window for saturation check
   saturation_max_penalty: 4.0     # Max raw penalty when all recent are recurring.
@@ -1669,9 +1658,8 @@ recurring:
   #   floor:      never contract below floor_ratio × original_interval_hours
   #               (1/3 default, symmetric to extend cap_ratio of 3.0)
   #
-  # Past the floor, fall through to the Idea path (parallel to extend cap):
-  # human decides whether to rebase the original interval or accept the
-  # natural cadence as a config-level edit.
+  # Past the floor the interval stays as it is and the streak starts over.
+  # Nothing is filed (2026-12-27).
   deep_streak_contract_threshold: 3
   deep_streak_contract_divisor: 1.5
   contract_floor_ratio: 0.33
@@ -2468,18 +2456,6 @@ idle_supply:
   # the needle. Measured 2026-09-03 (asp-025, asp-027): one goal, ~75 min, archived, needle unmet.
   close_min_statement_chars: 40
   close_min_shared_tokens: 2   # distinctive tokens the statement must share with the needle
-  # B6.7 Target 1 (blocker-pattern → Unblock aspiration synthesis) skips these
-  # external_id class prefixes: they are self-resolving (a hypothesis gate is a
-  # time lock; a time-gate / calendar precondition expires on its own) or a
-  # routing artifact (not-my-lane), so an "Unblock:" for them is noise
-  # ( — the hard exclusion list the skill used to defer to judgment).
-  blocker_pattern_exclusions:
-    - hypothesis-gate
-    - time-gate
-    - precondition
-    - not-my-lane
-    - narrative-defer
-    - explicit-status
 
 # --- BATCH CALIBRATION SWEEP (Change 3) ---
 # When a single recurring goal hits cargo_cult_threshold, redirect to a
@@ -2553,7 +2529,7 @@ multi_agent:
   # without releasing. This implements straggler mitigation (Finding 5 of the paper).
   claim_timeout_hours: 4            # Claims older than this are treated as expired
   abstention_timeout_hours: 72      # Abstentions older than this expire (fail-open: re-attempt)
-  defer_reason_timeout_hours: 120   # defer_reason without deferred_until expires after this
+  defer_reason_timeout_hours: 120   # defer_reason without deferred_until expires after this (a precondition_unmet: hold mostly sooner: gates/net_backoff.py)
   dependency_timeout_hours: 48      # blocked_by expires past this age ONLY if every unmet dep is dead/orphan; a live dep keeps the goal blocked (g-115-1344)
 
   # Parallelizability classification: aspirations declare whether their goals are
@@ -3032,10 +3008,14 @@ git_drift:
   ahead_high_multiple: 2
   # Commits on origin/main this box has not merged. Deliberately LOOSER than
   # ahead: being behind is normal between pulls and self-heals at the next
-  # launch, whereas being ahead needs a human or a push. 50 catches the
-  # dormant-box class (163 behind, no loop, no heal) without firing on a box
-  # that simply has not pulled for an hour. Env: GIT_DRIFT_BEHIND.
-  behind_threshold: 50
+  # launch, whereas being ahead needs a human or a push. 500 is about half a day
+  # of main (about 600 to 1,600 commits a day, 24 to 27 December 2026): it
+  # catches a box whose loop runs but has stopped merging (1,492 behind on
+  # 9 December), not one whose session works for hours between two closes, and
+  # no longer the 163 above (a box without a loop runs no probe at any limit).
+  # 50 was an hour or two: all five HIGH goals it filed from 24 December on
+  # (65 to 422 behind) were closed by the probe itself. Env: GIT_DRIFT_BEHIND.
+  behind_threshold: 500
   # Commits on a LIVE Body's refs/workers/<agent>/<sid> carrier that are not
   # reachable from origin/main. worker-ref-consume.sh is report-only with no
   # scheduled caller ( owns the cadence), so durable-on-ref work can
@@ -3479,11 +3459,16 @@ composite_gc_tick:
   interval_minutes: 30
 
 # Candidate tier (world/conventions/goal-intake-management.md §8; B2, ).
-# core/scripts/gates/intake_route.py reads `enabled` and the two origin lists:
-# a new goal whose origin_signal head is a candidate origin is filed as
-# `candidate` instead of `pending`. It ships dark. Only a literal `enabled: true`
-# turns it on, and a missing block or key reads as off. The other keys belong to
-# the later increments (B3 starvation fail-safe, B4 grooming). `auto_promote_batch`
+# core/scripts/gates/intake_route.py reads `enabled` and the two origin lists: a new
+# goal is filed as `candidate` (parked) unless something says it is needed now. HIGH
+# commits, and so do an exempt origin, a part or a leftover of what the owner asked for,
+# a resolve goal, a recurring goal and a goal that waits on the owner (owner 2026-12-26:
+# "only commit to it if we actually need it right, but the ideas should still go to parked
+# and not committed"). Until that day only the heads in candidate_origins parked and every
+# other label went straight into the work queue: 1,302 of 1,670 filings in 72 h. Only a
+# literal `enabled: true` turns the tier on,
+# and a missing block or key reads as off. The other keys belong to the later
+# increments (B3 starvation fail-safe, B4 grooming). `auto_promote_batch`
 # is shared by the §4 starvation fail-safe AND the candidate-intake lane
 # (precheck-eval cmd_candidate_intake, , gated by ): the lane
 # runs ONLY where the grooming path is absent (ITERATION_OPEN_PRECHECK_SKILL=skip,
@@ -3495,19 +3480,22 @@ composite_gc_tick:
 # box. The dev->staging promotion must carry `enabled: false` until staging's own activation.
 candidate_tier:
   enabled: true             # feature flag — dev world first, then staging, then prod
-  # insight_trigger moved from exempt to candidate on 2026-11-13 (owner: "tighten these too"):
-  # 17 filed in 72 h, 0 completed, 16 still pending, nearly all LOW "Apply: correction" goals.
+  # Read for the seeds of a NEW aspiration only: a seed with one of these heads is parked, any
+  # other is that aspiration's plan and commits with it. Everywhere else parking is the default.
   candidate_origins: [investigate, idea, maintain, insight_trigger]
-  # P4 (owner-approved 2026-11-29): the owner's own asks (user-directed, chat-goal,
-  # pending_question) and the Review Gate's asks (review_request: what board_triage files
-  # from a typed review-request post) already committed through the fail-open branch.
-  # Listing them makes the label explicit, and groom.py's demote refuses them.
-  exempt_origins: [unblock, alert-email, failing_test, drift_detected,
-                   user_directive, user_directed, decomposition,
-                   user-directed, chat-goal, pending_question, review_request]
+  # P4 (owner-approved 2026-11-29): the owner's own asks (user-directed, chat-goal) and the
+  # Review Gate's asks (review_request: what board_triage files from a typed review-request
+  # post) commit by name, and groom.py's demote refuses them. An owner label commits only when
+  # the owner's own words back it (_goal_source.py).
+  # Taken off on 2026-12-26: failing_test and drift_detected, because filers chose the label to
+  # get past this list, and of the stored goals below HIGH that carried it 10 were done and 93
+  # dropped (a detector whose finding cannot wait files it HIGH); and pending_question, because
+  # a question to the owner commits through its `user` participant.
+  exempt_origins: [unblock, alert-email, user_directive, user_directed, user-directed,
+                   chat-goal, decomposition, review_request]
   auto_promote_batch: 5     # starvation fail-safe promotion size
   groom_bite: 20            # candidates per grooming firing
-  promote_cap_per_firing: 10  # the FLOOR: groom.py flow_cap raises it to the fleet's completions over the window less other agents' promotes (owner 2026-12-09 in chat: base the limit on the goal flow and the active agents). Before that, owner 2026-11-22 in chat, "we need to increase this promotion limit": raised from 5 (lowered from 10 on 2026-11-13, "make it harder to move things from candidates into goals"; raised from 3 on 2026-11-07 to promote faster); a non-HIGH promote still names a necessity class (groom.py)
+  promote_cap_per_firing: 10  # the FLOOR: groom.py flow_cap raises it to what the queue is short of target_depth_days, less the promotes made since that reading (owner 2026-12-09 in chat: base the limit on the goal flow and the active agents). Before that, owner 2026-11-22 in chat, "we need to increase this promotion limit": raised from 5 (lowered from 10 on 2026-11-13, "make it harder to move things from candidates into goals"; raised from 3 on 2026-11-07 to promote faster); a non-HIGH promote still names a necessity class (groom.py)
   promote_window_hours: 20  # one firing's span for the cap; keep it below the sweep interval (g-353-199)
   touch_stale_hours: 20     # cross-agent bite-collision guard
   # Work-stealing (): an UNREAD candidate that no lane of the groomer owns (a silent lane, a
@@ -3526,42 +3514,37 @@ candidate_tier:
   # waits on, then a non-recurring candidate of an aspiration consolidation-health calls nearly done
   # with at most closing_tail_max_open open non-recurring goals, leads the bite. Not a promoter: its
   # promotes are ordinary groom-verdict.sh promotes (--necessity blocker|closing). While intake
-  # pressure holds, a non-HIGH promote whose necessity and cite prove the hold (blocker citing a goal
-  # that waits on it, closing citing its aspiration) also passes the pressure cap; the firing's own cap
-  # still binds. The closing relief also asks the aspiration's own queue what focus_lane_relief below asks of
+  # pressure holds, a non-HIGH promote whose necessity and cite prove the hold (blocker citing a HIGH
+  # or in-progress goal that waits on it, closing citing its aspiration) also passes the pressure cap;
+  # the firing's own cap still binds. The closing relief also asks the aspiration's own queue what focus_lane_relief below asks of
   # a lane (starved or shallow passes, full AND deep is held), so it goes off with that relief. 0 turns the
   # closing-tail kind and its relief off; the waits-on kind has no knob.
   closing_tail_max_open: 80
-  coverage_target_days: 14  # metric (d)
-  keep_share_ceiling: 0.176    # ADOPTED 2026-08-31 (bravo) — see 8a
-  promote_share_ceiling: 0.182 # ADOPTED 2026-08-31 (bravo) — see 8a
   # Intake pressure (owner directive 2026-10-28; goal-intake-management.md §3a).
-  # core/scripts/intake_pressure.py measures the world queue's depth in days of
-  # work at the measured completion rate (window: aspirations_eviction.age_days)
-  # into world/readings/intake-pressure.json; intake-pressure-tick.sh refreshes it
-  # from iteration-close. While a fresh reading says `pressured` (depth reached
-  # enter_depth_days and has not yet fallen to exit_depth_days), a new goal whose
-  # origin head is a park origin files as `candidate` unless it is HIGH, names the
-  # user or is a resolve goal, and grooming promotes non-HIGH candidates at most
-  # promote_cap_under_pressure per firing. A reading older than stale_after_hours,
-  # or any problem reading it, means no pressure (I1). Only a literal
-  # `enabled: true` turns it on. parent_aspiration is not a park origin:
-  # create-aspiration stamps it on the seeds of user-directed aspirations too.
-  # enter/exit lowered from 21/14 on 2026-11-13 on the owner's word in chat ("tighten these
-  # too", on "lower that 21-day threshold"): the queue had grown 14.4 -> 19.2 days in three days.
+  # core/scripts/intake_pressure.py measures the world queue's depth, its ready goals in days
+  # of work at the measured completion rate (window: aspirations_eviction.age_days), into
+  # world/readings/intake-pressure.json; intake-pressure-tick.sh refreshes it from
+  # iteration-close. At target_depth_days or more groom.py promotes no non-HIGH candidate
+  # without a relief; below it the firing's cap grows to what the queue is short. The door
+  # does not read it, and neither does a parked worker's own pull (precheck-eval.py), so it
+  # never idles a worker. A reading older than stale_after_hours, or any problem reading it,
+  # means no pressure (I1). Only a literal `enabled: true` turns it on.
+  # ONE number since 2026-12-26; before, an enter and an exit threshold (14 and 10 days), a
+  # list of origins to park and a promote cap. At 14 days it could not engage: from 22 to 26
+  # December the ready goals rose from 601 to 936 while the depth FELL from 3.8 to 2.9,
+  # because completions doubled. 2 is a judgment, not a measurement: enough to choose from, and
+  # short enough that a goal is still true when somebody reaches it. Raise it if workers park
+  # for want of work while candidates wait.
   pressure:
     enabled: true
-    enter_depth_days: 14
-    exit_depth_days: 10
+    target_depth_days: 2
     recompute_hours: 6
     stale_after_hours: 24
-    park_origins: [successor, investigation, program-change-proposal]
-    promote_cap_under_pressure: 0
     # Focus-lane relief (owner directive 2026-10-29, ). The depth above is the
     # WHOLE queue's, so a deep pile in one lane held the lanes the owner boosts as hard as
     # its own. A non-HIGH candidate of a strategic_focus lane is judged on its lane's own
-    # queue instead: it promotes past promote_cap_under_pressure while the lane holds fewer
-    # than lane_floor executable goals or is under enter_depth_days deep, and is held only
+    # queue instead: it promotes past the held queue while the lane holds fewer
+    # than lane_floor executable goals or is under target_depth_days deep, and is held only
     # while it is both full and deep. A closing lane (non-empty closing_set) relieves its
     # closing work only. promote_cap_per_firing still binds a relieved promote. lane_floor
     # mirrors goal-generation-brief.md's lane_floor, which owns the number. Only a literal

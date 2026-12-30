@@ -438,11 +438,12 @@ def test_without_a_payload_path_the_sessions_own_transcript_is_read(bodydir, mon
 def test_the_default_transcript_is_the_harnesss_per_project_file(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv("USERPROFILE", str(tmp_path))  # Path.home() reads this on Windows, not HOME
-    monkeypatch.setattr(stamp, "PROJECT_ROOT", Path("/srv/work/proj"))
-    assert stamp._default_transcript(SID) == (
-        tmp_path / ".claude" / "projects" / "-srv-work-proj" / f"{SID}.jsonl")
-    monkeypatch.setattr(stamp, "PROJECT_ROOT", Path("C:\\work\\proj"))
-    assert stamp._default_transcript(SID).parent.name == "C--work-proj"
+    monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
+    assert stamp._default_transcript(SID) is None
+    own = tmp_path / ".claude" / "projects" / "-srv-work-proj" / f"{SID}.jsonl"
+    own.parent.mkdir(parents=True)
+    _write(own, [_ordinary(EPOCH_NOW - 40)])
+    assert stamp._default_transcript(SID) == own
 
 
 def test_what_the_recorder_writes_is_what_the_verdict_honors(bodydir):

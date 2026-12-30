@@ -153,6 +153,7 @@ def world(monkeypatch):
             "verification": {"outcomes": ["x"], "checks": [], "preconditions": []}}
     store = Store(goal, clock)
     monkeypatch.setattr(wrel, "_run", store)
+    monkeypatch.setattr(wrel, "_record", lambda *_a: goal)
     return SimpleNamespace(goal=goal, clock=clock, probe=probe, store=store)
 
 
@@ -290,7 +291,7 @@ def test_a_passed_net_ends_the_wait_and_offers_the_goal(world, monkeypatch):
     entry = json.loads(steps[0][3])
     assert entry["type"] == "after_time"
     assert entry["delay_seconds"] == 0
-    assert entry["anchor"] == future_net
+    assert entry["anchor"] == future_net + "T00:00:00"
     # Execute against the store
     done, rest = wrel.execute(steps, run=world.store)
     assert not rest
@@ -316,7 +317,7 @@ def test_a_future_net_holds_the_goal(world, monkeypatch):
     assert sl == ["predicate", "release"], f"got {sl}"
     entry = json.loads(steps[0][3])
     assert entry["type"] == "after_time"
-    assert entry["anchor"] == future_net  # date only (YYYY-MM-DD)
+    assert entry["anchor"] == future_net + "T00:00:00"
     # Execute against the store
     done, rest = wrel.execute(steps, run=world.store)
     assert not rest
@@ -326,3 +327,20 @@ def test_a_future_net_holds_the_goal(world, monkeypatch):
     # Advance past the net
     world.clock.tick(86400 + 60)  # 24h + 1min
     assert offered(world), "after the net passes, the goal must be offered"
+
+
+def test_a_time_on_the_same_day_offers_the_goal_at_that_time(world, monkeypatch):
+    """'net 19:30Z' was not read at all and the goal stood behind its words far past it (six goals on
+    2026-12-26); 'net 2026-12-27T21:00' lost its time and g-378-20031 was offered 21 h early (g-353-13854)."""
+    monkeypatch.setattr(wrel, "_goal_has_open_turn", lambda *a, **k: False)
+    monkeypatch.setattr(wrel, "_wait_check_refusal", lambda *a, **k: None)
+    monkeypatch.setattr(wrel, "_hold_expiry", lambda *a, **k: None)
+    then = (world.clock.now + timedelta(hours=1)).replace(second=0)
+    steps = wrel.plan(net_plan_args(f"the nightly run ends, net {then:%H:%M}Z"), now=world.clock.iso())
+    assert [s[0] for s in steps] == ["predicate", "release"]
+    done, rest = wrel.execute(steps, run=world.store)
+    assert not rest and not world.goal.get("defer_reason")
+    world.clock.tick(45 * 60)
+    assert not offered(world), "a quarter of an hour before the time"
+    world.clock.tick(17 * 60)
+    assert offered(world), "a minute or two after it"

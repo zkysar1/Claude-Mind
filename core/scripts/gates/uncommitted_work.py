@@ -60,7 +60,6 @@ from _path_roots import norm_path  # type: ignore
 # (). Same sys.path story as _fileops above — both live in our parent.
 from _spawn_failures import note_child_exit  # type: ignore
 from _split_repo import is_split_repo, split_repo_names  # type: ignore
-from gates.residual_work import ACTIVE_STATUSES  # type: ignore
 from goal_id_patterns import GOAL_ID_ANCHORED_WIDE  # type: ignore
 
 
@@ -1709,6 +1708,9 @@ def _own_commit_block_log(goal_id: str, override: Optional[str], problem: str,
 # open. Every other finding (dirty files, another goal's commit) is waived as before.
 # Rationale (WHY, with the measured closes): core/config/rationale/close-needs-a-landing.md
 _CARRIED_BY_RE = re.compile(r"\bcarried-by:\s*(\S+)", re.IGNORECASE)
+# A goal somebody is due to work on. A parked goal can hold what another left open
+# (closure_evidence.CARRIER_STATUSES), but it lands nothing.
+_LANDING_STATUSES = ("pending", "in-progress")
 _NEVER_LANDS_RE = re.compile(r"\bnever-lands:\s*([^\s<][^\n]{11,})", re.IGNORECASE)
 
 
@@ -1847,8 +1849,10 @@ def landing_answer(override: Optional[str], goal_id: str, commits: List[tuple],
             return out
         if rec is None:
             out["problem"] = f"no goal {gid} is in the world queue or this agent's own"
-        elif rec.get("status") not in ACTIVE_STATUSES:
+        elif rec.get("status") not in _LANDING_STATUSES:
             out["problem"] = f"{gid} is {rec.get('status')}, so nobody will land this from it"
+            if rec.get("status") == "candidate":
+                out["problem"] += " (parked): land it yourself, or raise that goal to HIGH, which commits it"
         else:
             if _names(rec, goal_id, [sha for _, sha in commits]):
                 out["ok"] = True

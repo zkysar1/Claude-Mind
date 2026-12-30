@@ -154,6 +154,9 @@ seed_needed() {
 # creates it lazily too; this line makes it a first-class world dir and
 # documents the intent. NOT a "sessions"-flavoured basename, for the same
 # _EXCLUDE_DIRS reason recorded just above for telemetry/session-records.
+# experience-relay/<agent>/ — new experience records refused on a box without the
+# agent's runner claim, relayed to the holder (core/scripts/experience_relay.py,
+# ), here for the same claim-fence reason as body-carriers.
 # readings/ — the six dated readings/baselines ledgers (strategic-scan,
 # felt-sense, fresh-eyes-shard, replay-instrument, completion-report-coverage,
 # run-full-suite baselines). They LEFT core/config on 2026-10-22 ():
@@ -171,6 +174,7 @@ mkdir -p \
     "$WORLD/knowledge/strategies" \
     "$WORLD/telemetry/session-records" \
     "$WORLD/body-carriers" \
+    "$WORLD/experience-relay" \
     "$WORLD/readings"
 
 echo "  Created directory structure"
@@ -344,6 +348,15 @@ if seed_needed "$WORLD/config/tick-jobs.yaml"; then cat > "$WORLD/config/tick-jo
 # jobs: [{name, script (relative to world/scripts/), args, interval_minutes, timeout_s, agents, enabled}]
 # Empty = nothing runs. Schema and trust model: core/config/conventions/world-tick-jobs.md
 jobs: []
+EOF
+fi
+if seed_needed "$WORLD/config/monitor-probes.yaml"; then cat > "$WORLD/config/monitor-probes.yaml" << 'EOF'
+# Monitoring probes of this world's own (WORLD overlay). Read by core/scripts/monitor-tick.py beside the
+# framework's core/config/monitor-probes.yaml, whose header holds the schema and an example row.
+# A probe runs when its id stands in enabled_probes and its row in probes.
+# Empty = only the framework's own probes run.
+enabled_probes: []
+probes: []
 EOF
 fi
 echo "  Seeded world/config/ stub overlay files (empty defaults)"
@@ -603,6 +616,7 @@ mkdir -p "$WORLD/learning-plan"
 if seed_needed "$WORLD/forged-skills.yaml"; then
 cat > "$WORLD/forged-skills.yaml" << 'EOF'
 # World Forged Skills Registry — shared across all agents
+# A forged skill is any skill the core framework does not ship, whoever wrote it. An update keeps it.
 # triggers: phrases from core pseudocode that resolve to forged skills
 skills: {}
 EOF

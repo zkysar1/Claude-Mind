@@ -2,7 +2,7 @@
 
 Referenced from `core/config/iteration-close-digest.md`. Holds the history and the WHY that used to sit inline in four of its items, moved VERBATIM (list indentation removed) so that the once-per-context read of the digest pays for the actions only.
 
-The text under each heading keeps its original wording, including dates and ids that were true when written. Source for every section: `core/config/iteration-close-digest.md` at commit 7144433c44 (16631 bytes). The digest keeps each action beside a pointer to this file; Items 5 and 8 are moved whole, and the digest states their action in its own short paragraph.
+The text under each heading keeps its original wording, including dates and ids that were true when written. Source for every section: `core/config/iteration-close-digest.md` at commit 7144433c44 (16631 bytes). The digest keeps each action beside a pointer to this file; Items 5 and 8 are moved whole; the digest states Item 5's action in its own short paragraph, and no longer lists Item 8, which asks for no action.
 
 ## Item 7 — why the dispatch stamp is load-bearing, and the dispatch seam
 
@@ -78,6 +78,6 @@ the canary is optional.
 
 ## Cross-references
 
-- `core/config/iteration-close-digest.md` § STATE-UPDATE items 7 and 8, "Slow-filesystem backgrounding", § LEARNING-GATE item 5 — the consumers of this file
+- `core/config/iteration-close-digest.md` § STATE-UPDATE item 7, "Slow-filesystem backgrounding", § LEARNING-GATE item 5 — the consumers of this file (Item 8 is no longer listed there)
 - `core/config/phase-bash-enforcement-digest.md` § PHASE 4.25 — the experience-record residue
 - `core/scripts/stale-sentinel-canary.py` — the consumption-aware canary that reads the item 7 stamp

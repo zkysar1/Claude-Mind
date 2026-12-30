@@ -5,7 +5,9 @@ aggregate score is the sum of the ranked goals' scores per aspiration, world
 rows sort by it and agent rows are numbered on after them, progress and OHS
 delta follow the skill's rules, the mismatch detector gets every active
 aspiration and its flags reach the rows, and a failed read is reported while
-the dashboard still draws.
+the dashboard still draws. Item 564: `ranked_goals` counts the select read's
+rows (null when it failed), a failed aspiration read withholds the detector's
+history write, and /sprint-planning Phase 1 step 2 makes the one call.
 """
 from __future__ import annotations
 
@@ -189,3 +191,67 @@ def test_wrapper_and_skill_wiring():
     skill = (PROJECT_ROOT / ".claude" / "skills" / "priority-review" / "SKILL.md").read_text(encoding="utf-8")
     assert "priority-dashboard.sh build" in skill
     assert "companion_scripts: [core/scripts/priority-dashboard.sh]" in skill
+
+
+# --- LLM-reduction item 564: /sprint-planning Phase 1 step 2 reads the dashboard --------------
+
+def test_ranked_goals_counts_the_select_rows_and_is_null_when_unread(mod, monkeypatch):
+    monkeypatch.setattr(mod, "_run", FakeStore())
+    assert mod.build()["ranked_goals"] == 4
+    monkeypatch.setattr(mod, "_run", FakeStore(ranking=[]))
+    assert mod.build()["ranked_goals"] == 0   # a read that ranked nothing is a measured zero
+    monkeypatch.setattr(mod, "_run", FakeStore(fail={"goal-selector.sh"}))
+    res = mod.build()
+    assert res["ranked_goals"] is None and res["failures"][0]["read"] == "goal-selector select"
+    monkeypatch.setattr(mod, "_run", FakeStore(ranking={"not": "a list"}))
+    assert mod.build()["ranked_goals"] is None
+
+
+@pytest.mark.parametrize("script,label", [("aspirations-read.sh", "world aspirations"),
+                                          ("agent-aspirations-read.sh", "agent aspirations")])
+def test_a_failed_aspiration_read_withholds_the_mismatch_write(mod, monkeypatch, capsys, script, label):
+    store = FakeStore(fail={script})
+    monkeypatch.setattr(mod, "_run", store)
+    res = mod.build()
+    assert not any(c[0] == "priority-review-mismatch.sh" for c in store.calls)
+    assert res["mismatch_skipped"] == ("an aspiration read failed: the detector purges every"
+                                       " aspiration missing from its payload")
+    assert [f["read"] for f in res["failures"]] == [label]
+    assert "World Aspirations" in res["text"] and res["ranked_goals"] == 4   # still draws
+    assert mod.main(["build"]) == 1
+    capsys.readouterr()
+
+
+def test_an_aspiration_read_that_is_not_a_list_withholds_it_too(mod, monkeypatch):
+    store = FakeStore()
+    orig = store.__call__
+
+    def call(name, *argv, stdin=None):
+        if name == "agent-aspirations-read.sh":
+            store.calls.append((name, argv, stdin))
+            return 0, "null", ""
+        return orig(name, *argv, stdin=stdin)
+    monkeypatch.setattr(mod, "_run", call)
+    res = mod.build()
+    assert res["mismatch_skipped"].startswith("an aspiration read failed")
+    assert not any(c[0] == "priority-review-mismatch.sh" for c in store.calls)
+
+
+def test_no_mismatch_still_wins_over_a_failed_read(mod, monkeypatch):
+    monkeypatch.setattr(mod, "_run", FakeStore(fail={"aspirations-read.sh"}))
+    assert mod.build(no_mismatch=True)["mismatch_skipped"] == "--no-mismatch"
+
+
+def test_sprint_planning_step_2_calls_the_dashboard():
+    skill = (PROJECT_ROOT / ".claude" / "skills" / "sprint-planning" / "SKILL.md").read_text(encoding="utf-8")
+    step2 = skill[skill.index("2. Priority dashboard data"):skill.index("3. Snapshot for the ledger")]
+    assert "Bash: priority-dashboard.sh build" in step2
+    assert "Bash: priority-dashboard.sh build   # Bash timeout 600000" in step2   # the ranking can pass 120 s
+    assert "`score` in\n     dash.world/dash.agent" in step2   # the table sorts by the score; the rows carry it
+    assert "dash.failures" in step2 and "score-priority mismatch" in step2
+    for old in ("goal-selector.sh select", "priority-review-mismatch.sh", "scored_goals"):
+        assert old not in step2, old
+    step4 = skill[skill.index("4. Flow ledger"):skill.index("--selector-scan <N>")]
+    assert "dash.ranked_goals" in step4 and "scored_goals" not in step4
+    calls = skill[skill.index("## Chaining"):]
+    assert "`priority-dashboard.sh`" in calls and "priority-review-mismatch.sh" not in calls

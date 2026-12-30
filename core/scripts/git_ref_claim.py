@@ -324,9 +324,11 @@ class GitRefClaimStore:
             return (oid, None)
 
     def _held_on_remote(self, ref: str) -> Optional[str]:
-        """The oid the remote itself has for ``ref`` now: None for none, ``"?"`` when it gives no answer."""
+        """The oid the remote itself has for ``ref`` now: None for none, ``"?"`` when it gives no answer.
+        Asked at the address it is pushed to, which a home can set apart from the one it reads (pushurl)."""
         try:
-            look = self._git("ls-remote", self.remote, ref)
+            to = self._git("remote", "get-url", "--push", self.remote)
+            look = self._git("ls-remote", (to.stdout or "").strip() or self.remote, ref)
         except GitRefClaimError:  # no answer in time
             return "?"
         return "?" if look.returncode else (look.stdout.split() or [None])[0]
@@ -437,13 +439,14 @@ class GitRefClaimStore:
 
         if payload and str(payload.get("agent_state", "")).upper() == "RUNNING":
             age = int(time.time()) - int(payload.get("heartbeat_at") or 0)
-            if age <= self.runner_stale_seconds:
+            # The fetch keeps a claim the remote no longer has, so ask it before a refusal. No answer still refuses.
+            if age <= self.runner_stale_seconds and self._held_on_remote(ref) is not None:
                 raise RunnerHeld(
                     f"{agent_name} is RUNNING on "
                     f"{payload.get('machine_id') or 'unknown-machine'} "
                     f"(heartbeat {age}s old, threshold "
                     f"{self.runner_stale_seconds}s)")
-            # Stale — fall through; the CAS below breaks it against the exact
+            # Stale, or gone from the remote — fall through; the CAS below breaks it against the exact
             # oid we just read, so a peer that renewed in between wins and we
             # lose the race cleanly instead of stomping a revived claim.
 

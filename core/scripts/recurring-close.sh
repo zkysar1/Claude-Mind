@@ -356,9 +356,8 @@ fi
 # --goal-id increments alignment+touched every close, --reset-alignment at
 # aspirations-select, --evolution-fired at aspirations-evolve), and
 # goal-failure-counter.sh owns the circuit-breaker pair (consecutive_goal_failures,
-# last_failed_goal_id; loop Phase 5.3/5.5). The only field the LLM still overlays
-# is idle_fallback_created (all-blocked) — a narrow slot-specific read-merge-write,
-# not a full-slot mirror. Mirrors tree-encoding-drift-gate.sh which is the
+# last_failed_goal_id; loop Phase 5.3/5.5). The LLM overlays no field.
+# Mirrors tree-encoding-drift-gate.sh which is the
 # single writer for goals_since_last_tree_update (, rb-428 family).
 #
 # Stdout is the post-mutation outcome (routine|deep). Block A may flip

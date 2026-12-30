@@ -18,8 +18,12 @@ reported alongside so the reader can stratify rather than trust a pooled number.
 Emits counts for every exclusion. A filter applied to one consumer and not
 another is the exact error that produced the retracted headline.
 """
-import json, sys, os, glob
+import json, sys, os
 from collections import defaultdict
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from _claude_records import project_dirs  # noqa: E402
 
 GAP_MIN_S = 60.0          # a silence shorter than this is not a gap
 SENTINEL  = "<<autonomous-loop-dynamic>>"
@@ -155,5 +159,6 @@ def main(paths):
 if __name__ == "__main__":
     args = sys.argv[1:]
     if not args:
-        args = sorted(glob.glob("/root/.claude/projects/-opt-ayoai-mind/*.jsonl"))
+        root = Path(__file__).resolve().parents[2]
+        args = sorted(str(p) for d in project_dirs(root) for p in d.glob("*.jsonl"))
     main(args)

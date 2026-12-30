@@ -28,7 +28,7 @@ CORE_SCRIPTS = SCRIPT_DIR.parent
 sys.path.insert(0, str(CORE_SCRIPTS))
 
 import _owner_approval as oa  # noqa: E402
-import _owner_prompt  # noqa: E402
+from _typed_prompt import typed  # noqa: E402
 
 NOW = datetime(2026, 12, 10, 20, 0, 0)
 REF = "msg-20261210-182123-agent-693"
@@ -137,10 +137,10 @@ def test_verdict_says_why_a_marker_does_not_hold():
 
 # -- who may write it ----------------------------------------------------------------------
 
-def _session(tmp_path, text=OWNER_MESSAGE, when=NOW):
+def _session(tmp_path, text=OWNER_MESSAGE, when=NOW, **how):
     d = tmp_path / "sessions" / "s1"
     d.mkdir(parents=True)
-    pid = _owner_prompt.record(d, text, now=when)
+    pid = typed(d, text, now=when, **how)
     assert pid, "the fixture message must qualify as an owner prompt"
     return d, pid
 
@@ -181,6 +181,12 @@ def test_a_prompt_cite_that_does_not_prove_the_words_is_refused(tmp_path):
     other = tmp_path / "sessions" / "s2"
     other.mkdir()
     assert "no owner prompt" in oa.write_refusal(_marker(cite=cite), False, session_dir=other, now=NOW)
+
+
+def test_a_text_the_session_scheduled_for_itself_approves_nothing(tmp_path):
+    d, pid = _session(tmp_path, origin=None)
+    typed(d, "whatever else a person typed into this session", now=NOW)
+    assert "no person" in oa.write_refusal(_marker(cite=f"prompt:{pid}"), False, session_dir=d, now=NOW)
 
 
 def test_a_prompt_cite_for_a_message_older_than_a_day_is_refused(tmp_path):

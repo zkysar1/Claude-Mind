@@ -222,12 +222,9 @@ def test_prose_only_directive_still_directs_via_fallback(tmp_path):
 
 
 # ── : @env-QUALIFIED addressing ────────────────────────────────────
-# Mirrors test_insight_trigger_sweep_addressing.py pins 3 + 4 for THIS consumer.
-# The sweep REFUSES a bare collision-set name and tells the poster to qualify it;
-# before these pins, the qualified form the sweep recommends compared unequal
-# here and was dropped in SILENCE. Bare loud upstream + qualified silent
-# downstream is a pincer, so qualifying posts to satisfy the sweep would have
-# traded a visible failure for an invisible one.
+# cross-deployment-channel.md tells a poster to qualify a name two deployments
+# share. Before these pins the qualified form compared unequal here and was
+# dropped in SILENCE, so following that advice lost the directive.
 #
 # Per guard-2860 the carve-out pin is the LEAST valuable of these four: it
 # cannot fail in the dangerous direction. The load-bearing ones are the

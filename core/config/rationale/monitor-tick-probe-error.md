@@ -155,6 +155,18 @@ guard-6047, and a deployment that never carried the script would alert on every 
    also make the completed-twin check (g-115-3048) match, which suppresses a later
    trip of a probe whose earlier goal was completed (the shape of guard-3419).
 
+## Why a world's own probes stand in the world's registry
+
+The core registry ships with the framework to every world. Until g-306-916 it also carried two rows whose
+scripts live in one world's `world/scripts/`. In every other world such a script can never launch, the launch
+streak counts that as a detector that went dark, and the world files a HIGH goal about a check it never had.
+
+The streak is right and stays as it is: a script that is missing in the world that registered it is a real
+fault, so it must not learn to pass over absent scripts. The list was wrong. A row belongs where its script
+lives: `core/config/monitor-probes.yaml` for scripts under `core/`, `world/config/monitor-probes.yaml` for a
+world's own. monitor-tick runs both lists, and `test_monitor_tick.py` refuses a core row whose script does not
+ship with the framework.
+
 ## Cross-references
 
 - guard-6347 — a retry-forever catch-all never escalates a detector that never once succeeded; the caller is where it is fixed

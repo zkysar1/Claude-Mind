@@ -475,7 +475,8 @@ except Exception:
     # ENSURE, not overwrite: writes only when no checkpoint exists or it
     # anchors a DIFFERENT goal. When Phase 2.95 already ran it wrote a RICHER
     # anchor (selector_score, skill, cross_agent_owner) and an unconditional
-    # init here would silently downgrade it.
+    # init here would silently downgrade it. On an anchor of this same goal
+    # only the queue is set, from the claim (the elif below).
     #
     # Path resolution is delegated to loop-state-save.sh on purpose — this
     # wrapper does a skinny PROJECT_ROOT resolve and must NOT inline a 6th
@@ -527,6 +528,13 @@ except Exception:
         # (e.g. an aspiration_id that fails the SCHEMA pattern), and the generic
         # message above cannot. Swallowing both channels would leave a failure
         # visible but undiagnosable, which is the half-fix rb-5454 warns about.
+    elif [ -n "$asp_num" ] && [ "$cp_mode" != "assistant" ] && [ "$cp_mode" != "reader" ]; then
+        # This goal is anchored already, written before the claim, and its queue may be the other one:
+        # a first init guesses world, and a world claim of an agent-queue goal is refused. The claim
+        # knows the queue, and the held-goal check and the restore banner read it ().
+        MIND_AGENT="$agent" bash "$CORE_ROOT/scripts/loop-state-save.sh" update --set "source=${SOURCE:-world}" \
+            >/dev/null \
+            || echo "[aspirations-claim] WARN: iteration-checkpoint source not updated for ${goal_id} (claim still succeeded)" >&2
     fi
     # --- in_flight / current_focus stamp () ----------------------
     # Folds the honor-system `team-state-in-flight.sh` step (documented in
@@ -803,6 +811,18 @@ try:
 except Exception:
     pass                             # fail-open: a banner must never cost a claim
 " || true
+    # ── UNSEEN-EVENT NOTICE () ───────────────────────────────────
+    # A wait on an event ends on time when the event does not come, so this goal may be here
+    # with its event still ahead. The helper looks once more and says so, and says to find who
+    # must act. STDERR and FAIL-OPEN, like the banner above; a response that names neither
+    # mark costs no process.
+    case "$response" in
+        *'"net_at"'*|*precondition_unmet:*)
+            # shellcheck disable=SC2086  # rt_python_launcher is intentionally word-split
+            printf '%s' "$response" \
+                | MIND_AGENT="$agent" $(rt_python_launcher) "$CORE_ROOT/scripts/predicate.py" --unseen-events \
+                    >&2 || true ;;
+    esac
     # ── BOARD-REPLY BANNER () ────────────────────────────────────
     # A reply to an ask this goal names can land between the main loop's triage
     # passes, and a worker never reads the board:  was scoped without the

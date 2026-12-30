@@ -270,7 +270,11 @@ _T_AFTER_INSIGHTS=$(date +%s%3N)
 # (assistant/reader) which emit no other liveness signal aren't deleted by
 # the helper below. See cleanup-stale-bindings.sh OBSERVER-MODE NOTE.
 touch -c "$PROJECT_ROOT/.active-agent-$HOOK_SID" 2>/dev/null || true
-CLEANUP_STALE_GATED=1 CLEANUP_STALE_CALLER=stop-hook.sh CLEANUP_STALE_CALLER_SID="$HOOK_SID" bash "$CORE_ROOT/scripts/cleanup-stale-bindings.sh" 2>/dev/null || true
+# A closing worker turn skips the sweep (): it can wait on the shared store,
+# and the Body close below needs this hook's 60 s. The sweep is per box and gated, so
+# another turn end runs it.
+[ -f "$HOOK_AGENT_DIR/sessions/$HOOK_SID/body-closing" ] || \
+    CLEANUP_STALE_GATED=1 CLEANUP_STALE_CALLER=stop-hook.sh CLEANUP_STALE_CALLER_SID="$HOOK_SID" bash "$CORE_ROOT/scripts/cleanup-stale-bindings.sh" 2>/dev/null || true
 rm -f "$PROJECT_ROOT/.stop-hook-stdin.json"
 _T_AFTER_HOUSEKEEPING=$(date +%s%3N)
 
@@ -341,6 +345,9 @@ if [ ! -f "$RUNNER_FILE" ] || { [ -n "$RUNNER_SID" ] && [ "$HOOK_SID" != "$RUNNE
     _BODY_WM="$HOOK_AGENT_DIR/sessions/$HOOK_SID/working-memory.yaml"
     _CLOSE_SENTINEL="$HOOK_AGENT_DIR/sessions/$HOOK_SID/body-closing"
     if [ -f "$_BODY_WM" ] && [ -f "$_CLOSE_SENTINEL" ]; then
+        # Logged BEFORE the close: a hook cancelled inside it otherwise leaves no
+        # trace at all ().
+        echo "$(date +%Y-%m-%dT%H:%M:%S) BODY-CLOSE-START sid=$HOOK_SID agent=$HOOK_AGENT" >> "$LOG" 2>/dev/null || true
         _CLOSE_RESULT=$($PY "$CORE_ROOT/scripts/body-manifest.py" close-body-on-genuine --sid "$HOOK_SID" --agent "$HOOK_AGENT" 2>/dev/null || echo "")
         echo "$(date +%Y-%m-%dT%H:%M:%S) BODY-CLOSE sid=$HOOK_SID agent=$HOOK_AGENT genuine-close result=$_CLOSE_RESULT" >> "$LOG" 2>/dev/null || true
         # -d: a worker claims through the SAME contract the reducer uses
@@ -961,7 +968,8 @@ unset _SB_SELF
 
 # --- A stopped game-character Mind drops the wake-up still held on its session () ---
 # Called on the three ALLOW exits below that mean "this Mind is stopped" (no-runner, not-running,
-# stop-loop). Prints one wakeup cancel when profile.yaml selects game-character, and nothing for a
+# stop-loop). Prints one wakeup cancel when profile.yaml selects game-character, and one for a Mind
+# that runs v2, whose wake-up resolves to Skill('v2-run') in the same way, and nothing for a
 # fleet Mind, as those exits always did. The sentinel armed with every BLOCK (the payload at the end of
 # this hook) stays held on the served harness (Zak-Code ADR-0102) until it fires, and after the stop
 # it resolves to Skill('character-loop'): this cancel removes that cause where the hook knows the
@@ -969,9 +977,9 @@ unset _SB_SELF
 # Claude Code ignores the key. ONE JSON document on stdout, never two (rb-9726).
 # Rationale (WHY the loop reads agent-state and the hook cancels): core/config/rationale/character-loop.md
 cancel_character_wakeup() {
-    if [ "$(bash "$CORE_ROOT/scripts/loop-profile-get.sh" "$HOOK_AGENT_DIR" 2>/dev/null || echo fleet)" = "game-character" ]; then
-        printf '%s\n' '{"wakeup": {"cancel": true}}'
-    fi
+    case "$(bash "$CORE_ROOT/scripts/loop-profile-get.sh" "$HOOK_AGENT_DIR" 2>/dev/null || echo fleet)" in
+        game-character|v2) printf '%s\n' '{"wakeup": {"cancel": true}}' ;;
+    esac
     return 0
 }
 
@@ -1524,6 +1532,13 @@ if os.environ.get("LOOP_PROFILE") == "game-character":
         "core/scripts/character-next.sh (Bash timeout 600000 ms). This Mind does not run "
         "the aspirations loop."
     )
+elif os.environ.get("LOOP_PROFILE") == "v2":
+    # Here, too, one mention in the Skill(...) form and no second one.
+    opening = (
+        "Turn ended without a v2-run step. Your FIRST action MUST be: Skill('v2-run'), then do "
+        "what it says; a round that still runs gives way to the new one. This Mind does not run "
+        "the aspirations loop."
+    )
 else:
     opening = (
         "Turn ended without a Skill(aspirations) re-entry (autocompact OR a text "
@@ -1556,7 +1571,7 @@ if _it.isdigit():
     except Exception:
         _prev = "unreadable"
     if (os.environ.get("RD_STOP") == "completed"
-            and os.environ.get("LOOP_PROFILE") != "game-character"
+            and os.environ.get("LOOP_PROFILE") not in ("game-character", "v2")
             and streak is not None and streak < threshold and _prev != "unreadable"
             and (_prev == "" or _it < int(_prev) or _it - int(_prev) > 1)):
         rail = "continue"

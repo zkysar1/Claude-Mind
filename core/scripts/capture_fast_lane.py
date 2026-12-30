@@ -64,6 +64,7 @@ if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
 import yaml  # noqa: E402
+from _yaml_load import safe_load as _fast_load  # : the WM reads below must not use the slow loader
 
 
 def _load_hyphen_module(mod_name: str, filename: str):
@@ -189,7 +190,7 @@ def _read_body_slots(backend, sessions_root: Path, unit_key: str) -> tuple:
     if raw is None:
         return None, False
     try:
-        body_wm = yaml.safe_load(raw) or {}
+        body_wm = _fast_load(raw) or {}
     except yaml.YAMLError:
         return None, True
     if not isinstance(body_wm, dict):
@@ -881,7 +882,7 @@ def census(agent: str, project_root: Path | None = None, goal_ids=None,
         "cap": CONSUMED_HASHES_CAP,
         "ceiling": CONSUMED_HASHES_CEILING,
     }
-    reducer_wm = yaml.safe_load(raw) if raw else None
+    reducer_wm = _fast_load(raw) if raw else None
     slots = reducer_wm.get("slots") if isinstance(reducer_wm, dict) else None
     if not isinstance(slots, dict):
         slots = {}

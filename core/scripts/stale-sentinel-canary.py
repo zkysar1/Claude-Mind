@@ -100,7 +100,7 @@ CANARY_SLOT = "stale_sentinel_canary"
 # Target aspiration for filed Investigate goals.  is the framework-
 # evolution world aspiration (the g-115-* queue) — the same framework-work
 # target used by other canary scripts (inbox-alert-age-check.py,
-# insight-trigger-sweep.py, blocker-recheck.py). It was empty ("") before
+# blocker-recheck.py). It was empty ("") before
 # , so even when the path resolved the add-goal call filed to no
 # aspiration (daemon aspiration_not_found) — the canary could never actually
 # surface a stuck sentinel. Paired with the SCRIPT_DIR path fix in

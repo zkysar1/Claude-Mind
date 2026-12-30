@@ -61,7 +61,7 @@ bridge that calls the helper via `py -3 -c "from <module> import ..."`:
 | `core/scripts/_bash_inject_fast.py` | `AGENTS_PARENT_DIR`, `SESSIONS_DIRNAME`, `SESSION_DIRNAME` (`_AGENTS_PARENT_DIR`, `_SESSIONS_DIRNAME`, `_SESSION_DIRNAME`) | IRREDUCIBLY LOCAL — hook hot path: it runs under `python3 -S` with four C modules and imports nothing of ours, in place of the interpreter that imported `_session_binding`, `yaml`, `json`, `re`, `pathlib` and `datetime` before every Bash call (g-115-12620 u13). It scans `agents/` with `os.scandir`, which the cross-agent glob audit below does not derive |
 | `core/scripts/hook_silent.py` | `AGENTS_PARENT_DIR`, `SESSIONS_DIRNAME`, `SESSION_DIRNAME` (`_AGENTS_PARENT_DIR`, `_SESSIONS_DIRNAME`, `_SESSION_DIRNAME`) | IRREDUCIBLY LOCAL — hook hot path: the dispatcher imports it under `python3 -S` on every tool call to decide, without starting a process, whether a child's launcher would exit at once. `_paths.py` needs `yaml`, which `-S` leaves out. It scans `agents/` with `os.scandir`, which the cross-agent glob audit below does not derive |
 
-**Plus 2 literal-string hardcoders** bake the literal `agents/` path segment
+**Plus 3 literal-string hardcoders** bake the literal `agents/` path segment
 directly into a glob or prefix-check WITHOUT naming the constant — so the
 constant-definition audit grep below does NOT see them. They work for
 `AGENTS_PARENT_DIR=agents` but would break on any rename:
@@ -70,9 +70,10 @@ constant-definition audit grep below does NOT see them. They work for
 |------|-----------------|-------------------------|
 | `core/scripts/iteration-commit.sh` | `"$REPO"/agents/*/` agent-dir walk + `[[ "$path" == agents/* ]]` namespace-filter prefix checks | Namespace filter; never sources `_paths.sh`. Contrast `stop-hook.sh`, which DOES route its `*/session/` glob through `${AGENTS_PARENT_DIR}` — the gold-standard pattern these two should adopt. |
 | `core/scripts/seed-transplant.sh` | `"$DEST"/agents/*/session/agent-state` walk | Walks a FOREIGN repo root (`$DEST`), not `PROJECT_ROOT` |
+| `.zakcode/settings.json` | `agents/*/self.md` in `conversationStarters`, the line a new chat offers per agent | A settings file has no constants. `test_new_chat_offer.py` fails when the two disagree |
 
 When changing `AGENTS_PARENT_DIR`, `SESSIONS_DIRNAME`, or `SESSION_DIRNAME`,
-update ALL 17 constant-named sites AND the 2 literal-string hardcoders above.
+update ALL 17 constant-named sites AND the 3 literal-string hardcoders above.
 Audit with ALL SIX greps (the first finds constant-named sites; the second
 finds literal-`agents/` glob hardcoders — it also surfaces comments/tests/bench
 refs, so eyeball-filter to executable glob/prefix lines; the third finds
@@ -194,7 +195,7 @@ per-session paths use `agent_session_dir(name, sid)`.
      joined with sessions, session or temp, as a quoted literal (no
      constant rename reaches it) or through a layout constant (g-115-14901). -->
 
-Derived cross-agent consumers (42 glob sites, 16 layout-join sites, 41 files):
+Derived cross-agent consumers (43 glob sites, 16 layout-join sites, 42 files):
 
 - `core/scripts/_cross_agent_attribution_filter.py:295` — `agents_dir.glob('*/session/uncommitted-edits.jsonl')`
 - `core/scripts/_frontier.py:190` — `root.glob('*/sessions/*/body-manifest.yaml')`
@@ -202,8 +203,9 @@ Derived cross-agent consumers (42 glob sites, 16 layout-join sites, 41 files):
 - `core/scripts/_paths.py:354` — `agents_root().glob('*/local-paths.conf')`
 - `core/scripts/_seed_engine.py:965` — `agents_dir.glob('*/local-paths.conf')`
 - `core/scripts/_seed_engine.py:999` — `agents_dir.glob('*/local-paths.conf')`
-- `core/scripts/_wake_signals.py:85` — `d / 'session'`
+- `core/scripts/_wake_signals.py:86` — `d / 'session'`
 - `core/scripts/blocked-signal-resolution-check.py:372` — `d / 'session'`
+- `core/scripts/body_manners.py:848` — `agents_root().glob('*/session/running-session-id')`
 - `core/scripts/box_busy.py:153` — `agents_root.glob('*/session/body-heartbeat-*.json')`
 - `core/scripts/box_busy.py:171` — `agents_root.glob('*/sessions/*/body-heartbeat')`
 - `core/scripts/check-uncommitted-edits-log-freshness.py:70` — `agent_dir / 'session'`
@@ -216,27 +218,27 @@ Derived cross-agent consumers (42 glob sites, 16 layout-join sites, 41 files):
 - `core/scripts/gates/defer_target_existence.py:104` — `r.glob('*/aspirations.jsonl')`
 - `core/scripts/gates/defer_target_existence.py:105` — `r.glob('*/aspirations-archive.jsonl')`
 - `core/scripts/gates/uncommitted_work.py:1460` — `peer / 'session'`
-- `core/scripts/groom_kit.py:622` — `agents_root().glob('*/candidate-grooming-ledger.jsonl')`
-- `core/scripts/housekeeping-tick.py:583` — `Path(ar()).glob('*/experience.jsonl')`
-- `core/scripts/housekeeping-tick.py:843` — `adir / 'temp'`
-- `core/scripts/housekeeping-tick.py:2199` — `adir / SESSIONS_DIRNAME`
-- `core/scripts/housekeeping-tick.py:2200` — `adir / SESSION_DIRNAME`
+- `core/scripts/groom_kit.py:650` — `agents_root().glob('*/candidate-grooming-ledger.jsonl')`
+- `core/scripts/housekeeping-tick.py:587` — `Path(ar()).glob('*/experience.jsonl')`
+- `core/scripts/housekeeping-tick.py:847` — `adir / 'temp'`
+- `core/scripts/housekeeping-tick.py:2218` — `adir / SESSIONS_DIRNAME`
+- `core/scripts/housekeeping-tick.py:2219` — `adir / SESSION_DIRNAME`
 - `core/scripts/inbound-reference-census.py:218` — `agents_root().glob('*/local-paths.conf')`
 - `core/scripts/learning-routing-repair.py:125` — `agents_root().glob('*/experience.jsonl')`
 - `core/scripts/learning-routing-repair.py:126` — `agents_root().glob('*/experience-archive.jsonl')`
 - `core/scripts/mirror_health.py:459` — `agents_root().glob('*/aspirations.jsonl')`
-- `core/scripts/owncloud_sync.py:3807` — `agent_dir / 'temp'`
-- `core/scripts/owncloud_sync.py:3818` — `agent_dir / 'temp'`
+- `core/scripts/owncloud_sync.py:3806` — `agent_dir / 'temp'`
+- `core/scripts/owncloud_sync.py:3817` — `agent_dir / 'temp'`
 - `core/scripts/pending_questions_migrate.py:355` — `d / 'session'`
 - `core/scripts/pending_questions_migrate.py:356` — `d / 'session'`
-- `core/scripts/predicate.py:399` — `_agents_root().glob('*/aspirations.jsonl')`
+- `core/scripts/predicate.py:402` — `_agents_root().glob('*/aspirations.jsonl')`
 - `core/scripts/release_wip.py:110` — `agents_root().glob('*/session/uncommitted-edits.jsonl')`
-- `core/scripts/repo-hygiene-sweep.py:221` — `Path(agents_root()).glob('*/aspirations.jsonl')`
-- `core/scripts/session-scratch-sweep.py:497` — `adir / 'temp'`
-- `core/scripts/session-scratch-sweep.py:497` — `adir / SESSION_DIRNAME`
-- `core/scripts/session-scratch-sweep.py:498` — `adir / SESSIONS_DIRNAME`
-- `core/scripts/session-scratch-sweep.py:499` — `adir / SESSIONS_DIRNAME`
-- `core/scripts/skill-analytics.py:350` — `agents_root().glob('*/skill-invocations.jsonl')`
+- `core/scripts/repo-hygiene-sweep.py:227` — `Path(agents_root()).glob('*/aspirations.jsonl')`
+- `core/scripts/session-scratch-sweep.py:501` — `adir / 'temp'`
+- `core/scripts/session-scratch-sweep.py:501` — `adir / SESSION_DIRNAME`
+- `core/scripts/session-scratch-sweep.py:502` — `adir / SESSIONS_DIRNAME`
+- `core/scripts/session-scratch-sweep.py:503` — `adir / SESSIONS_DIRNAME`
+- `core/scripts/skill-analytics.py:354` — `agents_root().glob('*/skill-invocations.jsonl')`
 - `core/scripts/skill-coinvocation-discovery.py:130` — `base.glob('*/skill-invocations.jsonl')`
 - `core/scripts/skill-discovery.py:225` — `agents_root().glob('*/skill-invocations.jsonl')`
 - `core/scripts/skill-discovery.py:275` — `agents_root().glob('*/journal.jsonl')`
@@ -244,15 +246,15 @@ Derived cross-agent consumers (42 glob sites, 16 layout-join sites, 41 files):
 - `core/scripts/skill-latency-report.py:111` — `root.glob('*/local-paths.conf')`
 - `core/scripts/skill-retire-candidates.py:158` — `agents_root().glob('*/skill-invocations.jsonl')`
 - `core/scripts/stale-jobs-scan.py:546` — `agents_root().glob('*/session/background-jobs.yaml')`
-- `core/scripts/team-contribution-report.py:242` — `Path(agents_root).glob('*/aspirations.jsonl')`
+- `core/scripts/team-contribution-report.py:240` — `Path(agents_root).glob('*/aspirations.jsonl')`
 - `core/scripts/utilization-stats.py:485` — `_agents_root().glob('*/local-paths.conf')`
-- `core/scripts/worker_stall.py:972` — `agents_root.glob('*/session')`
-- `mind_api/src/__main__.py:556` — `resolver._agents_root().glob('*/local-paths.conf')`
+- `core/scripts/worker_stall.py:976` — `agents_root.glob('*/session')`
+- `mind_api/src/__main__.py:567` — `resolver._agents_root().glob('*/local-paths.conf')`
 - `mind_api/src/agent_paths.py:297` — `self._agents_root().glob('*/local-paths.conf')`
 - `mind_api/src/agent_paths.py:330` — `self._agents_root().glob('*/local-paths.conf')`
-- `mind_api/src/endpoints/skill_analytics.py:398` — `agents_root.glob('*/skill-invocations.jsonl')`
-- `mind_api/src/endpoints/skill_discovery.py:165` — `ctx.paths.agents_root.glob('*/journal.jsonl')`
-- `mind_api/src/endpoints/skill_discovery.py:206` — `ctx.paths.agents_root.glob('*/skill-invocations.jsonl')`
+- `mind_api/src/endpoints/skill_analytics.py:411` — `agents_root.glob('*/skill-invocations.jsonl')`
+- `mind_api/src/endpoints/skill_discovery.py:167` — `ctx.paths.agents_root.glob('*/journal.jsonl')`
+- `mind_api/src/endpoints/skill_discovery.py:211` — `ctx.paths.agents_root.glob('*/skill-invocations.jsonl')`
 - `mind_api/src/endpoints/utilization.py:375` — `agents_root.glob('*/local-paths.conf')`
 
 <!-- END GENERATED cross-agent-glob-consumers -->

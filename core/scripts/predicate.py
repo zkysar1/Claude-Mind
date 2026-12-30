@@ -38,8 +38,9 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 from dataclasses import asdict, dataclass, field
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
@@ -54,6 +55,7 @@ if hasattr(sys.stderr, "reconfigure"):
 from _paths import (PROJECT_ROOT, WORLD_DIR, resolve_file_path,
                     agent_dir as _agent_dir, agents_root as _agents_root)
 from _proc_tree import run_with_tree_kill
+from gates import net_backoff as _net_backoff  # noqa: E402  (: the time limit of a stored wait)
 
 
 CLOCK_SKEW_GRACE_SECONDS = 60
@@ -1153,7 +1155,8 @@ def _eval_goal_completed_after(p: dict) -> PredicateResult:
         passed=passed,
         type="goal_completed_after",
         predicate_id=pid,
-        observed_value={"completed_at": completed_ts.isoformat(), "cutoff": cutoff.isoformat()},
+        observed_value={"completed_at": completed_ts.isoformat(), "cutoff": cutoff.isoformat(),
+                        "status": goal.get("status")},
         reason=("ok" if passed else
                 f"completed at {completed_ts.isoformat()}, needs >= {cutoff.isoformat()}"),
     )
@@ -1931,16 +1934,78 @@ def evaluate(predicate: dict, *, command_cache: bool = True) -> PredicateResult:
     ptype = predicate.get("type", "")
     handler = PREDICATE_TYPES.get(ptype)
     if handler is None:
-        return _unevaluable(ptype or "missing", predicate.get("id"),
-                               reason="unknown predicate type")
+        return _open_at_limit(predicate, _unevaluable(ptype or "missing", predicate.get("id"),
+                                                      reason="unknown predicate type"))
     # After normalization, so an aliased command type is covered too.
     if not command_cache and ptype == "command_succeeds":
         handler = functools.partial(handler, read_cache=False)
     try:
-        return handler(predicate)
+        result = handler(predicate)
     except Exception as e:
-        return _unevaluable(ptype, predicate.get("id"),
+        result = _unevaluable(ptype, predicate.get("id"),
                                reason=f"evaluator error: {type(e).__name__}: {e}")
+    return result if result.passed else _open_at_limit(predicate, result)
+
+
+#: What a goal reads while it can still complete.
+_OPEN_GOAL_STATUSES = ("pending", "in-progress", "blocked")
+
+
+def _open_at_limit(predicate: dict, failed: PredicateResult) -> PredicateResult:
+    """A stored wait whose time limit has passed passes, and says that its event was NOT seen ().
+
+    Without this a wait on an event that never comes hides its goal for good, and a check that can
+    never be evaluated does the same. A wait on an event is stamped `net_at` when it is stored or filed
+    (gates/net_backoff.py). It is honoured here, so everything that asks "may this goal be offered?"
+    (the selector, the claim gate) gets one answer. What asks "has the event happened?" (the defer
+    sweep, the writer, a not-due release, unseen_events) evaluates net_backoff.event_only(wait).
+    A wait on another goal holds past its limit while that goal is open: what keeps it is looked for there.
+    It opens when that goal ended without completing, was parked, completed before the cutoff, or cannot
+    be read: nobody is known to work towards that completion then.
+    A completion check never passes by waiting: no writer gives it the key, and the daemon takes the
+    key off a check in a `verification` it is asked to store (limit_new_waits)."""
+    limit = _net_backoff.parse_ts(predicate.get(_net_backoff.NET_AT))
+    if limit is None or datetime.now() < limit:
+        return failed
+    if failed.type == _net_backoff.GOAL_WAIT \
+            and (failed.observed_value or {}).get("status") in _OPEN_GOAL_STATUSES:
+        return failed
+    return PredicateResult(
+        passed=True, type=failed.type, predicate_id=failed.predicate_id,
+        observed_value={"event_seen": False, "net_at": predicate[_net_backoff.NET_AT],
+                        "event_check": failed.observed_value},
+        reason=f"TIME LIMIT {predicate[_net_backoff.NET_AT]} reached, the event was NOT seen: {failed.reason}")
+
+
+def unseen_events(goal: dict, *, budget_seconds: float = 60) -> List[str]:
+    """What this goal waited for and nobody has seen happen, one text each, for the agent that claims
+    it (g-353-13847).
+
+    A time limit brings a goal back whether or not the event came. So each wait whose limit has passed
+    is asked again without it, and only one that still fails is named. The claim waits for this: once
+    `budget_seconds` are used up the rest are named unasked. A hold in words is named unless a wait on an
+    event was stored with it, in the day before or later: nothing else could have seen what it says."""
+    verification = goal.get("verification")
+    waits = verification.get("preconditions") if isinstance(verification, dict) else None
+    waits = [w for w in waits if isinstance(w, dict) and w.get("type")] if isinstance(waits, list) else []
+    unseen, now, began = [], datetime.now(), time.monotonic()
+    for w in waits:
+        limit = _net_backoff.parse_ts(w.get(_net_backoff.NET_AT))
+        if limit is None or limit > now:
+            continue
+        text = f"{w.get('id') or w['type']}: {w.get('description') or w.get('command') or w['type']}"
+        if time.monotonic() - began > budget_seconds:
+            unseen.append("(not looked at again) " + text)
+        elif not evaluate(_net_backoff.event_only(w), command_cache=False).passed:
+            unseen.append(text)
+    words = str(goal.get("defer_reason") or "").strip()
+    if words.lower().startswith(_net_backoff.WORDS_WAIT_PREFIX):
+        written = _net_backoff.parse_ts(goal.get("defer_reason_set_at"))
+        since = written - timedelta(days=1) if written else datetime.min
+        if not any((_net_backoff.parse_ts(w.get("stored_at")) or datetime.min) >= since for w in waits
+                   if _net_backoff.waits_on_event(w)):
+            unseen.append(words)
+    return unseen
 
 
 def evaluate_all(predicates: List[dict], *, mode: str = "fail_fast",
@@ -2050,18 +2115,41 @@ def _cli_predicate(raw_json: str) -> int:
     return 0 if result.passed else 1
 
 
+def _cli_unseen_events(claim_response: str) -> int:
+    """The notice aspirations-claim.sh prints for the goal in this claim response, or nothing ()."""
+    try:
+        goal = json.JSONDecoder().raw_decode(claim_response)[0]["goal"]
+    except (ValueError, KeyError, TypeError):
+        return 0  # no goal to speak of: the claim says so itself
+    unseen = unseen_events(goal) if isinstance(goal, dict) else []
+    if unseen:
+        print("[aspirations-claim] NO RECORD THAT THIS HAS HAPPENED (g-353-13847): "
+              + str(goal.get("goal_id") or goal.get("id") or "?") + " waited for "
+              + " | ".join(" ".join(text.split())[:240] for text in unseen) + ".\n"
+              "    Look first, and never work on as if it had happened. If it has not, find who must act: do that "
+              "step yourself, name the open goal that does it, or file that goal at this one's priority (below "
+              "HIGH it parks). Then wait on that goal "
+              "(goal_completed_after or blocked_by), not on words. A new wait on an event takes the place of the "
+              "stored ones named here; store one of them again to keep it.")
+    return 0
+
+
 def main():
     import argparse
     ap = argparse.ArgumentParser(description="Evaluate structured preconditions.")
     grp = ap.add_mutually_exclusive_group(required=True)
     grp.add_argument("--goal", help="Goal ID to evaluate preconditions for")
     grp.add_argument("--predicate", help="One predicate as JSON string")
+    grp.add_argument("--unseen-events", action="store_true",
+                     help="Read a claim response on stdin; name what its goal waited for and nobody has seen")
     ap.add_argument("--types", default="structured",
                     help="structured | all (default: structured)")
     args = ap.parse_args()
 
     if args.goal:
         sys.exit(_cli_goal(args.goal, args.types))
+    elif args.unseen_events:
+        sys.exit(_cli_unseen_events(sys.stdin.read()))
     else:
         sys.exit(_cli_predicate(args.predicate))
 

@@ -99,9 +99,12 @@ from typing import Dict, Iterator, List, Optional, Tuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+from _claude_records import project_slug, records_root, records_roots  # noqa: E402
+
 INDEX_VERSION = 2  # 2 (): an entry may list append-only segments after its base
 ARCHIVE_PREFIX = "transcripts"
 DEFAULT_LOCAL_DIRNAME = ".mind-transcript-archive"
+SAVE_INDEX_EVERY_S = 300  # housekeeping lane D ends a run after 30 min; what it sent must count
 SEGMENT_TAG = ".seg-"
 CHUNK = 1 << 20
 
@@ -154,10 +157,34 @@ def _home() -> Path:
     return Path.home()
 
 
+def _claude_harnesses(home: Path) -> List[Harness]:
+    """One adapter per Claude Code settings folder: a seat started with a folder of its own keeps its
+    records there, and the job that runs this archive does not carry that seat's environment.
+
+    The default folder keeps the plain name, so every key written before 2026-12-28 stays as it is.
+    A further folder's records go under its own name, ``claude-code.claude-<seat>/...``: the same
+    relative path can exist in two folders, and the tools that free local copies go by the prefix
+    ``claude-code/``, so they leave alone what they do not know.
+    """
+    default = records_root(home / ".claude")
+    out = [Harness("claude-code", [default], "*.jsonl")]
+    for root in records_roots(home):
+        folder = root.parent
+        if root != default:
+            label = folder.name if folder.parent == home else "." + project_slug(folder).strip("-")
+            out.append(Harness("claude-code" + label, [root], "*.jsonl"))
+    return out
+
+
+def harness_name(key: str) -> str:
+    """The harness an archive key belongs to, whichever settings folder it came from."""
+    return key.split("/", 1)[0].split(".", 1)[0]
+
+
 def harnesses() -> List[Harness]:
     h = _home()
     return [
-        Harness("claude-code", [h / ".claude" / "projects"], "*.jsonl"),
+        *_claude_harnesses(h),
         Harness("zak-code", [h / ".zakcode" / "transcripts"], "*.jsonl"),
         # zak-code keeps a sibling session-document dir; it is small, it is the
         # join key for a transcript, and it is useless to archive one without
@@ -436,10 +463,21 @@ def index_key(machine: str) -> str:
     return "%s/%s/_index.json" % (ARCHIVE_PREFIX, machine)
 
 
+def _absent(exc: Exception) -> bool:
+    """The object is not there. Any other error is a read that failed."""
+    code = ((getattr(exc, "response", None) or {}).get("Error") or {}).get("Code")
+    return isinstance(exc, FileNotFoundError) or str(code) in ("404", "NoSuchKey", "NotFound")
+
+
 def load_index(dest: Destination, machine: str) -> dict:
     try:
         raw = dest.get_bytes(index_key(machine))
-    except Exception:
+    except Exception as exc:
+        if not _absent(exc):
+            # The same harm as a corrupt index below: the next save would put this run's few
+            # files in the place of everything that was ever archived here.
+            raise SystemExit("REFUSING: index at %s could not be read (%s). Nothing was changed, "
+                             "run it again." % (index_key(machine), type(exc).__name__))
         return {"version": INDEX_VERSION, "machine": machine,
                 "updated_at": None, "entries": {}}
     try:
@@ -678,12 +716,13 @@ def do_archive(dest: Destination, machine: str, tmpdir: Path,
         e = entries.get(k)
         if e is not None and _unchanged(e, cur):
             unchanged += 1
-            entries[k]["last_seen"] = started
+            e.update(last_seen=started, deleted_at=None)
             continue
         todo.append((k, cur))
     todo.sort(key=lambda kv: kv[1]["size"])  # small files first: partial runs still help
 
     archived, failed, sent_bytes = [], [], 0
+    saved_at = t0
     by_mode = {"new": 0, "append": 0, "touch": 0, "rewrite": 0}
     stamp = started.replace(":", "").replace("-", "")
     for k, cur in todo:
@@ -708,7 +747,7 @@ def do_archive(dest: Destination, machine: str, tmpdir: Path,
             "archived_at": _now(),
             "first_seen": prev.get("first_seen") or started,
             "last_seen": started, "deleted_at": None,
-            "harness": k.split("/", 1)[0],
+            "harness": harness_name(k),
         }
         superseded = list(prev.get("superseded_segments") or []) + r["superseded"]
         if superseded:
@@ -716,6 +755,12 @@ def do_archive(dest: Destination, machine: str, tmpdir: Path,
         by_mode[r["mode"]] += 1
         archived.append(k)
         sent_bytes += r["sent"]
+        if time.time() - saved_at >= SAVE_INDEX_EVERY_S:
+            try:
+                save_index(dest, machine, idx, tmpdir)
+                saved_at = time.time()
+            except Exception as exc:  # the store is away for a moment: again after the next file
+                print("transcript-archive: index not saved yet (%s)" % type(exc).__name__, file=sys.stderr)
 
     # --- deletion detection (the DazzleML design) --------------------------
     newly_deleted = []

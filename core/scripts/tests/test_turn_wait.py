@@ -230,3 +230,83 @@ def test_the_script_watches_the_pr_it_is_given(monkeypatch, capsys):
     monkeypatch.setattr(turn_open, "_read_coordination", lambda since, tag: turns)
     assert turn_open.main([GOAL, "--pr", "other#8"]) == 0
     assert "TURN OPEN for %s: t2" % GOAL in capsys.readouterr().out
+
+
+def _record(pid, at, prs=(7, 8), goals=(GOAL, OTHER), repo="service"):
+    """The merge job's record of one set it merged: no TURN was opened for any of them."""
+    return {"id": pid, "timestamp": _stamp(at), "text": "BATCH MERGED RECORD, %s dev" % repo,
+            "tags": ["merged-record", repo] + ["pr-%d" % n for n in prs] + ["target:" + g for g in goals]}
+
+
+@pytest.mark.parametrize("pr", ["Service#7", "7", None])
+def test_the_watch_ends_when_the_change_was_merged_in_a_set(pr):
+    """2026-12-28: the merge job landed a PR with 15 others at 11:13Z, and its holder's watch waited on
+    for a TURN that could not come any more (g-370-12719)."""
+    board = Board([_record("m1", T0 + timedelta(minutes=10))])
+    verdict, post, _, failed = _wait(board, timeout_s=3600, pr=pr)
+    assert (verdict, post["id"], failed) == ("merged", "m1", 0)
+    assert T0 + timedelta(minutes=10) <= board.now <= T0 + timedelta(minutes=11)
+
+
+def test_a_record_from_before_the_watch_counts_only_for_the_pr_it_names():
+    board = Board([_record("m0", T0 - timedelta(hours=2))])
+    assert _wait(board, timeout_s=120, pr="service#8")[0] == "merged"
+    # nor does the record have to name the holder's goal: a READY can name another one
+    assert _wait(Board([_record("m0", T0, goals=(OTHER,))]), timeout_s=120, pr="service#8")[0] == "merged"
+    # without --pr it says nothing: the goal's earlier PR went in with it, and the holder waits for the next one
+    board = Board([_record("m0", T0 - timedelta(hours=2))])
+    assert _wait(board, timeout_s=120)[0] == "timeout"
+
+
+@pytest.mark.parametrize("post, pr", [
+    (_record("m1", T0, prs=(77, 70)), "service#7"),                                    # another number
+    (_record("m1", T0, repo="other"), "service#7"),                                    # the same number in another repo
+    (_record("m1", T0, goals=(OTHER,)), None),                                         # another goal
+    (_record("m1", T0, goals=(OTHER,), repo="other"), "7"),                            # a bare number, in another repo's record
+    (dict(_record("m1", T0), tags=["service", "pr-7", "target:" + GOAL]), "service#7"),   # no merge record
+])
+def test_a_record_of_something_else_does_not_end_the_watch(post, pr):
+    assert _wait(Board([post]), timeout_s=120, pr=pr)[0] == "timeout"
+
+
+def test_an_open_turn_comes_before_a_merge_record():
+    """With --takeover the open TURN is not due yet, and an earlier record of the PR must not end the watch over it."""
+    posts = [_turn("t1", T0), _record("m1", T0)]
+    assert _wait(Board(posts), timeout_s=120)[:2] == ("open", posts[0])
+    board = Board(posts)
+    assert _wait(board, timeout_s=120, takeover_min=5, pr="service#7")[:2] == ("open", posts[0])
+    assert board.now >= T0 + timedelta(minutes=20)
+
+
+def test_a_reader_that_ignores_the_tag_does_not_make_a_turn_a_merge():
+    """The TURN names the goal as a record does, and it has lapsed."""
+    lapsed = _turn("t1", T0 - timedelta(hours=1))
+    lapsed["tags"] += ["service", "pr-7"]
+    board = Board([lapsed])
+    got = turn_open.wait_for_turn(GOAL, lambda since, tag: board.read(since, None), now_fn=board.now_fn, sleep=board.sleep, timeout_s=120, pr="service#7")
+    assert got[0] == "timeout"
+
+
+def test_a_takeover_watch_ends_on_the_merge_of_the_pr_it_names_and_else_goes_on():
+    """Without --pr it is still there for a later TURN of the same goal ()."""
+    assert _wait(Board([_record("m1", T0)]), timeout_s=120, takeover_min=5, pr="service#7")[0] == "merged"
+    assert _wait(Board([_record("m1", T0)]), timeout_s=120, takeover_min=5)[0] == "timeout"
+
+
+def test_a_failed_read_of_the_records_does_not_end_the_watch():
+    board = Board([_record("m1", T0)])
+    seen = []
+
+    def read(since, tag):
+        seen.append(tag)
+        return None if tag == "merged-record" and seen.count(tag) == 1 else board.read(since, tag)
+    got = turn_open.wait_for_turn(GOAL, read, now_fn=board.now_fn, sleep=board.sleep, timeout_s=600, pr="7")
+    assert got[0] == "merged" and seen.count("merged-record") == 2
+
+
+def test_the_script_says_that_the_change_is_merged(monkeypatch, capsys):
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    monkeypatch.setattr(turn_open, "_read_coordination", lambda since, tag: [_record("m1", now)] if tag == "merged-record" else [])
+    assert turn_open.main([GOAL, "--pr", "service#7"]) == 5
+    out = capsys.readouterr().out
+    assert "MERGED ALREADY for %s: m1" % GOAL in out and "PR 7, 8)" in out and "no TURN comes" in out

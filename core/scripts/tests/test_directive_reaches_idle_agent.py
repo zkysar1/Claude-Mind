@@ -11,9 +11,14 @@ documents the form (and that target:<agent-name> matches nothing).
 """
 from __future__ import annotations
 
+import re
+import sys
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[3]
+sys.path.insert(0, str(REPO / "core/scripts"))
+from gates import origin_signal  # noqa: E402
+
 SELECT = REPO / ".claude/skills/aspirations-select/SKILL.md"
 ALL_BLOCKED = REPO / ".claude/skills/aspirations-all-blocked/SKILL.md"
 COORD = REPO / "core/config/conventions/coordination.md"
@@ -100,8 +105,18 @@ def test_all_blocked_handler_reads_directives_as_generation_scope():
     assert "directives: [{id: d.id, author: d.author, text: d.text, tags: d.tags} for d in active_directives]" in ctx
     b2 = text[text.index("## Step B2"):]
     after_invoke = b2[b2.index("invoke /create-aspiration from-self --plan with: constraint_context"):]
-    assert "origin_signal user_directive:<msg-id>" in after_invoke
+    assert "origin_signal board_post:<msg-id>" in after_invoke
     assert "not supply evidence" in after_invoke   # scope never relaxes the supply gate
+
+
+def test_the_origin_gate_takes_each_label_the_texts_teach_for_a_directive():
+    """Until 2026-12-27 both taught "user_directive:<msg-id>", which that gate refuses."""
+    for path in (ALL_BLOCKED, COORD):
+        taught = re.findall(r"origin_signal (\w+:)<msg-id>", path.read_text(encoding="utf-8"))
+        assert taught, f"{path.name} names no label for a goal filed under a directive"
+        for head in taught:
+            assert origin_signal.is_valid(head + "msg-20260903-120000-alpha-1"), (path.name, head)
+    assert not origin_signal.is_valid("user_directive:msg-20260903-120000-alpha-1")   # the control
 
 
 def test_coordination_convention_documents_the_generation_scope_form():

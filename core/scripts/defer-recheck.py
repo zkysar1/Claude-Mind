@@ -844,8 +844,13 @@ def _landed_claim_mismatch(reason: str) -> list:
 
 
 def _run(argv, input_text=None):
-    result = subprocess.run(argv, input=input_text, capture_output=True, text=True,
-                            encoding="utf-8", errors="replace")
+    try:
+        result = subprocess.run(argv, input=input_text, capture_output=True, text=True,
+                                encoding="utf-8", errors="replace")
+    except OSError as e:
+        # A program this box does not have (gh in a home) is a probe that could not
+        # be read, for this one goal; the sweep goes on ().
+        return 127, "", str(e)
     return result.returncode, result.stdout, result.stderr
 
 

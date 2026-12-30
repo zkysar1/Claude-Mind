@@ -215,6 +215,21 @@ def test_pass_number_breaks_date_ties_for_level_1_notes(tmp_path):
         ["pass-121-zeta.md", "pass-121-echo.md"]
 
 
+def test_a_level_3_pass_and_a_level_1_note_on_one_date_order_by_number(tmp_path):
+    """A `### ` pass and a level-1 note can share a date (passes 137 and 136 on
+    2026-12-26). The read used to crash, comparing an int with a str."""
+    _program_world(tmp_path)
+    # _program_world files pass 85 as a `### ` child note dated 2026-11-21
+    notes = PAH / "program-alignment-health-assessment-history-c"
+    _w(tmp_path, notes / "pass-86.md", FM +
+       "# Program-review pass 86 (gamma, 2026-11-21, no_change)\nbody 86\n")
+    _w(tmp_path, notes / "followup.md", FM + "### 2026-11-21 -- follow-up\nbody f\n")
+    res = fesr.build(tmp_path, "program", 3, None, None, None, None)
+    assert [p["date"] for p in res["passes"]] == ["2026-11-21"] * 3
+    assert [p["text"].split("\n")[1] for p in res["passes"]] == \
+        ["body 86", "body 85, already filed as g-1.", "body f"]
+
+
 def test_a_level_1_note_without_a_date_or_wrong_prefix_is_not_a_pass(tmp_path):
     """Only `# Program-review pass` headings qualify: a level-1 heading without
     a date, and a level-1 heading with a different title, stay invisible."""

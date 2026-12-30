@@ -1655,3 +1655,34 @@ def test_cleaning_stays_linear_on_pathological_input(shape):
     started = time.monotonic()
     lane.clean_text(text)
     assert time.monotonic() - started < 5.0
+
+
+# --- : a private term inside text written without spaces (Chinese, Japanese, Thai) or beside a non-ASCII letter ---
+
+CJK_FRAME = "部署之后{0}的文件还是旧的，报告写入完成之前先读回来核对。After the deploy the file on disk was stale; read it back before reporting."
+
+@pytest.mark.parametrize("term, text", [
+    ("柳树谷", "。柳树谷。"),                      # a Chinese term alone between marks
+    ("柳树谷", "我们在柳树谷的服务器上"),          # inside a sentence, no space on either side
+    ("柳树谷", "ABC柳树谷"),                       # a Latin letter on the left only
+    ("Zebra", "斑马Zebra项目"),                    # a Latin term with Chinese right beside it
+    ("Zebra", "斑马Zebra"),
+    ("Zebra", "Zebraé"),                           # beside an accented letter: still the term
+    ("柳树谷 Zebra", "在柳树谷Zebra里"),           # a mixed term of two words
+    ("柳树 山谷", "在柳树山谷里"),                  # two words, written with no space in the text
+    ("ひだまり", "ひだまりの家で"),                  # Japanese
+    ("บ้านสวน", "ที่บ้านสวนแห่งนี้"),             # Thai
+])
+def test_a_private_term_inside_text_without_spaces_is_refused(term, text):
+    cfg = cfg_for(private_terms=[term])
+    entry = ops_rb(content=CJK_FRAME.format(text))
+    with pytest.raises(lane.Refused) as exc:
+        gen(entry, cfg=cfg)
+    assert exc.value.reason == "residual:PRIVATE_TERM"
+    assert gen(ops_rb(content=CJK_FRAME.format("别的地方")), cfg=cfg)["record"]        # the control: the same frame without the term goes
+
+@pytest.mark.parametrize("term, text", [("Zebra", "Zebras"), ("Zebra", "Zebra2"), ("Zebra", "xZebra"), ("Willow Hollow", "Willow Hollows")])
+def test_a_longer_latin_word_that_only_begins_like_the_term_still_goes(term, text):
+    entry = ops_rb(content=f"After the deploy the {text} file on disk was stale. Read it back before reporting that it landed.")
+    assert gen(entry, cfg=cfg_for(private_terms=[term]))["record"]
+

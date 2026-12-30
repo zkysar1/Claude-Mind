@@ -21,14 +21,12 @@ the dedup read from returning it on every pass. An addressee resolves to this ag
   * peer_surface.routing_tag_targets_agent says so -- the predicate goal-selector's honor banner
     calls, never a re-derived one; or
   * the tag is <goal-id>-holder and that goal's claimed_by is this agent.
-Before that predicate is asked, a name is read the way apply_goal_done.addressees_of reads it: case is
-dropped and a session alias (<agent>-reducer, <agent>-<8 hex>, <agent>-desktop-seat ...) is its agent, so
-`Alpha` and `alpha-reducer` are alpha here as they are to the goal-done checker (the desk's Dec 13 probe:
-each was declined and marked HANDLED, so alpha posted no receipt for a directive that was its own).
-A role-shaped addressee (apply_goal_done.addressees_of's "role": review-seat, independent-reviewer) that
-is no goal's holder names no agent this script can resolve, so when no other agent is named it fails OPEN to
-the ack below; a decline made every agent mark it HANDLED with no receipt, which the goal-done checker
-counts as handled.
+Before that predicate is asked, case is dropped and a session alias (<agent>-reducer, <agent>-<8 hex>,
+<agent>-desktop-seat ...) is read as its agent, so `Alpha` and `alpha-reducer` are alpha here (the desk's
+Dec 13 probe: each was declined and marked HANDLED, so alpha posted no receipt for a directive that was its
+own). A role-shaped addressee (review-seat, independent-reviewer) that is no goal's holder names no agent
+this script can resolve, so when no other agent is named it fails OPEN to the ack below; a decline made every
+agent mark it HANDLED with no receipt, so it read as handled while nobody saw it.
 A directive with no requires_action_by: tag has no addressee to defer to and is acked as before.
 What this cannot read (the directive, a holder's goal, an env-qualified holder) fails OPEN to the
 ack, the old behaviour: a skipped receipt on a directive that WAS this agent's is the worse error.
@@ -40,6 +38,7 @@ Rationale: core/config/rationale/directive-receipt-by-script.md
 """
 import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -50,14 +49,16 @@ if str(SCRIPT_DIR) not in sys.path:
 
 import board_triage  # noqa: E402
 import peer_surface  # noqa: E402
-import apply_goal_done  # noqa: E402  (one reading of an addressee: the goal-done checker's)
-from apply_goal_done import SESSION_ALIAS_RE  # noqa: E402
 from _paths import ENVIRONMENT_ID  # noqa: E402
 from _runtime_bash import bash_cmd  # noqa: E402
 
 CHANNEL = "coordination"
 ADDRESSEE_PREFIX = "requires_action_by:"
 HOLDER_SUFFIX = "-holder"
+#: <agent>-<8 hex> is a session of that agent; the seat words name its desktop or reducer session
+SESSION_ALIAS_RE = re.compile(r"^([a-z]+)-(?:[0-9a-f]{8}|desktop-seat|reducer|seat|loop|main)$")
+#: a name for a function whichever session holds it fills (a goal's holder, a seat, a reviewer), never one agent
+ROLE_SHAPE_RE = re.compile(r"-(?:holder|seat|reviewer)$")
 READ_WINDOWS = ("24h", "96h")   # the ack read's own window, then the honor read's
 RECEIPT_MARKER = "BOARD_ACK_RECEIPT_BY_SCRIPT"   # board-post.sh refuses a bare receipt without it
 USAGE = "usage: board-ack-directive.sh <directive-id> [--check]"
@@ -77,8 +78,8 @@ def decide(tags, agent, self_env, holders_of, roster=None):
     """(ack, why). ack False: every explicit addressee is someone else, so no receipt is posted.
 
     holders_of(goal-id) -> set of claimed_by names on that goal's records, or None when it cannot be read.
-    roster: the agent names apply_goal_done.addressees_of tells a role from an agent's seat by; None reads
-    apply_goal_done.default_roster(), only when a tag needs it."""
+    roster: the agent names that tell an agent's own seat (bravo-seat) from a role (review-seat); None reads
+    the local roster, only when a tag needs it."""
     asks = [t for t in _tag_list(tags) if t.startswith(ADDRESSEE_PREFIX)]
     if not asks:
         return True, "no explicit addressee"
@@ -98,13 +99,13 @@ def decide(tags, agent, self_env, holders_of, roster=None):
                 return True, "addressed to %s (as %s)" % (agent, tag[len(ADDRESSEE_PREFIX):])
         goal = name[:-len(HOLDER_SUFFIX)] if name.endswith(HOLDER_SUFFIX) else ""
         if not goal.startswith("g-"):
-            if roster is None:
-                roster = apply_goal_done.default_roster()
-            read = apply_goal_done.addressees_of({"tags": [ADDRESSEE_PREFIX + name]}, roster)
-            if not read:  # an empty name names no one: fail open, as for any addressee not read
+            if not name:  # an empty name names no one: fail open, as for any addressee not read
                 unresolved = True
                 continue
-            (roles if read[0]["kind"] == "role" else others).append(name)
+            if roster is None:
+                roster = board_triage._get_local_roster()
+            is_role = ROLE_SHAPE_RE.search(name) and base not in roster and name not in roster
+            (roles if is_role else others).append(name)
             continue
         others.append(name)
         holders = None if env else holders_of(goal)
