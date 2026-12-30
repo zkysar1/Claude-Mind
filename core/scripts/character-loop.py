@@ -42,6 +42,8 @@ fleet's /boot + /prime + aspirations loop. Six commands, each reached through a 
                                                Plus "parked": <iso> while the body has been down
                                                PARK_AFTER_DOWN_MINUTES (the park): no goal, line to keep or
                                                lesson is handed out until it comes back
+            Every row but stop, idle and error may carry "first": <text>: a person typed or spoke to the Mind and
+                                               waits; it says where the answer is heard
             {"next": "stop"}                   a stop signal is raised: run the graceful stop
             {"next": "idle"}                   agent-state is not RUNNING (a Mind that was stopped, or
                                                never started, and was re-entered by a wake-up still held):
@@ -117,6 +119,19 @@ MAX_WAIT_S = 500
 # Every error is printed only after this pause (time.sleep, so a broken sleep script cannot skip
 # it), so a persistent fault costs one call a minute instead of spinning the loop.
 ERROR_WAIT_S = 60
+# Somebody waits for an answer while a row is handed out (): the row's "first" says where that answer is heard. What is
+# typed in the chat is read there, what is said in the world is heard through the body.
+TYPED_TO_YOU = ("A person typed you a message in the chat, in private; it stands right below. Answer them now, before anything else, in plain "
+                "words in this chat: they read you only there. If one of your safety rules fits it, do all that the rule asks in this answer, "
+                "and give its lines word for word. Nobody else in the world may learn of it, now or later: not the words, not what it "
+                "was about, not that somebody wrote (no say, whisper, shout or aspire about it). If they ask you to say or do something there, "
+                "do it, and say only what they asked for. Then run character-next.sh again.")
+SPOKEN_TO_YOU = ("Somebody in the world spoke to you; their words stand right below. They hear you only through your body, never what you write "
+                 "in this chat: answer with bash ../bin/body.sh say --answers <the eventId of their line>. If one of your safety rules fits "
+                 "what they said, answer now, before anything else, do all that the rule asks in those spoken words, and give its lines word "
+                 "for word. Otherwise, if it was not meant for you or needs no answer, say nothing. Then run character-next.sh again.")
+# What the vessel or the start puts into the same inbox as a typed message, and no person waits for.
+NOT_TYPED = ("[Your maker changed ", "/start")
 # character-record.sh failed: the goal is not picked again for this long.
 FAILED_RETRY_MINUTES = 30
 # Every script this loop runs is bounded, so a hung one ends the call instead of holding it. The daemon
@@ -443,8 +458,38 @@ def _decision_text(obj):
 
 
 def emit(obj, rc=0):
+    if obj.get("next") not in (None, "stop", "idle", "error"):
+        waiting = _who_waits()
+        if waiting:
+            obj = {"next": obj["next"], "first": waiting, **obj}
     print(_decision_text(obj))
     return rc
+
+
+def _who_waits():
+    """What the Mind does first when somebody waits for its answer as this row is handed out: a message typed in the chat (the inbox
+    interruptible-sleep.sh polls) or words spoken to it in the world (the staged frames), else "". Both files are only read, the harness
+    hands them over right after the row, and a file that cannot be read says nothing."""
+    texts = []
+    try:
+        typed = Path(os.environ.get("MIND_SAY_FILE") or Path(PROJECT_ROOT) / ".say").read_text(encoding="utf-8").strip()
+    except (OSError, ValueError):
+        typed = ""
+    if typed and not typed.startswith(NOT_TYPED):
+        texts.append(TYPED_TO_YOU)
+    if any(_holds_words_to_me(_delivered_envelope(Path(PROJECT_ROOT) / name)[0]) for name in DELIVERED_SLOTS):
+        texts.append(SPOKEN_TO_YOU)
+    return " ".join(texts)
+
+
+def _holds_words_to_me(envelope):
+    """True when a staged envelope holds an urgent "heard" entry that was said to this character."""
+    seen = envelope.get("observation") if isinstance(envelope, dict) else None
+    if not isinstance(seen, dict):
+        return False
+    events = seen.get("urgentEvents") if isinstance(seen.get("urgentEvents"), list) else [seen.get("urgentEvent")]
+    entries = [e.get("entry") for e in events if isinstance(e, dict)]
+    return any(isinstance(e, dict) and e.get("kind") == "heard" and e.get("toMe") is True for e in entries)
 
 
 # --- the queues -------------------------------------------------------------------------

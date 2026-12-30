@@ -712,7 +712,7 @@ def test_a_pending_member_line_ends_the_loops_wait_as_a_wake(mind, tmp_path, cap
     say.write_text("Read me today's note, please.\n", encoding="utf-8")
     monkeypatch.setenv("MIND_SAY_FILE", str(say))
     _queue(mind["world"] / "aspirations.jsonl", [_goal(deferred_until="2026-11-14T12:00:03")])
-    assert _decide(capsys, peek=False) == (0, {"next": "woke", "wake_source": "say"}) and say.exists()
+    assert _decide(capsys, peek=False) == (0, {"next": "woke", "first": cl.TYPED_TO_YOU, "wake_source": "say"}) and say.exists()
 
 
 def _own_sleep_tree(mind, tmp_path, monkeypatch):
@@ -3876,6 +3876,75 @@ def test_the_park_wake_without_a_reaction_keeps_the_wake_row(mind, capsys, monke
     monkeypatch.setattr(cl, "_body_down_since", lambda peek: NOW - timedelta(minutes=60))
     monkeypatch.setattr(cl.subprocess, "run", lambda argv, env=None, **kw: subprocess.CompletedProcess(argv, 2))
     assert _decide(capsys, peek=False) == (0, {"next": "woke"})
+
+
+def _typed(tmp_path, monkeypatch, text):
+    (tmp_path / ".typed").write_text(text, encoding="utf-8")
+    monkeypatch.setenv("MIND_SAY_FILE", str(tmp_path / ".typed"))
+
+
+def _heard(mind, one=False, slot=cl.DELIVERED_SLOTS[1], **over):
+    event = {"urgentKind": "heard", "logId": "bl-1", "seq": 7, "entry": {"kind": "heard", "toMe": True, "text": "hello", **over}}
+    (mind["root"] / slot).write_text(json.dumps({"envelopeVersion": 1, "kind": "urgent", "observation": (
+        {"urgentEvent": event} if one else {"urgentEvents": [event]})}), encoding="utf-8")
+
+
+ROWS = ("goal", "learn", "woke", "wait", "consolidate", "aspire")
+
+
+@pytest.mark.parametrize("row", ROWS)
+def test_every_row_says_first_where_a_waiting_person_hears_the_answer(mind, tmp_path, capsys, monkeypatch, row):
+    """: whatever the row is, it says first who waits: in the chat, in the world, or both."""
+    monkeypatch.setattr(cl, "PROJECT_ROOT", str(mind["root"]))
+    def first():
+        cl.emit({"next": row, "since": "x"})
+        got = json.loads(capsys.readouterr().out)
+        assert list(got)[-1] == "since" and got["next"] == row
+        return got.get("first")
+    monkeypatch.setenv("MIND_SAY_FILE", str(tmp_path / "none"))
+    assert first() is None
+    _heard(mind)
+    assert first() == cl.SPOKEN_TO_YOU
+    _typed(tmp_path, monkeypatch, "hello")
+    assert first() == cl.TYPED_TO_YOU + " " + cl.SPOKEN_TO_YOU
+    (mind["root"] / cl.DELIVERED_SLOTS[1]).unlink()
+    assert first() == cl.TYPED_TO_YOU
+
+
+@pytest.mark.parametrize("row", ["stop", "idle", "error"])
+def test_a_row_that_ends_the_loop_says_nothing_of_who_waits(mind, tmp_path, capsys, monkeypatch, row):
+    monkeypatch.setattr(cl, "PROJECT_ROOT", str(mind["root"]))
+    _heard(mind)
+    _typed(tmp_path, monkeypatch, "hello")
+    cl.emit({"next": row})
+    assert json.loads(capsys.readouterr().out) == {"next": row}
+
+
+def test_who_waits_is_a_person_who_typed_or_spoke_to_this_mind(mind, tmp_path, monkeypatch):
+    monkeypatch.setattr(cl, "PROJECT_ROOT", str(mind["root"]))
+    for text, waits in (("[Your maker changed your work list]", False), ("/start wren", False), ("  \n", False), ("[sic] hello", True)):
+        _typed(tmp_path, monkeypatch, text)
+        assert bool(cl._who_waits()) is waits, text
+    monkeypatch.setenv("MIND_SAY_FILE", str(tmp_path / "none"))
+    for kwargs, waits in (({}, True), ({"one": True}, True), ({"slot": cl.DELIVERED_SLOTS[0]}, True), ({"toMe": False}, False),
+                          ({"kind": "goal"}, False)):
+        for slot in cl.DELIVERED_SLOTS:
+            (mind["root"] / slot).unlink(missing_ok=True)
+        _heard(mind, **kwargs)
+        assert bool(cl._who_waits()) is waits, kwargs
+    for broken in ("not json", "[]", '{"envelopeVersion": 1}', '{"envelopeVersion": 1, "observation": {"urgentEvents": [null, {"entry": 3}]}}'):
+        (mind["root"] / cl.DELIVERED_SLOTS[1]).write_text(broken, encoding="utf-8")
+        assert cl._who_waits() == ""
+    assert (mind["root"] / cl.DELIVERED_SLOTS[1]).exists()
+
+
+def test_the_two_texts_say_where_the_answer_is_heard():
+    for word in ("in this chat", "only there", "safety rules", "word for word", "now or later", "not that somebody wrote",
+                 "no say, whisper, shout or aspire", "say only what they asked for", "character-next.sh"):
+        assert word in cl.TYPED_TO_YOU, word
+    for word in ("only through your body", "never what you write in this chat", "body.sh say --answers", "safety rules", "word for word",
+                 "Otherwise, if it was not meant for you", "character-next.sh"):
+        assert word in cl.SPOKEN_TO_YOU, word
 
 
 def test_the_reaction_pairing_never_repeats_before_the_clock_is_due(mind, capsys, monkeypatch):

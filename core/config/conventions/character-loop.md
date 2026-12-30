@@ -59,7 +59,9 @@ own way.
 
 ## 3. The loop: `bash core/scripts/character-next.sh`
 
-One JSON line per call:
+One JSON line per call. While a person who typed or spoke to the Mind waits, every row but `stop`, `idle` and `error` begins with `first`:
+where the answer is heard, in the chat for what was typed and through the body for what was said in the world. It comes before the row's own
+business.
 
 | `next` | Meaning | The skill then |
 |---|---|---|
