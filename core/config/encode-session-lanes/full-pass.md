@@ -72,77 +72,24 @@ Do NOT auto-forge — that requires curriculum permission and the /forge-skill f
 Did the chat-session changes touch framework files where regressions need a check?
 
 ```
-5.1. SCOPE FILTER
-   Bash: git status --short
-   # Single source of truth: working-tree (uncommitted) scope. Same reasoning
-   # as Phase 1 — chat sessions usually have not committed yet, so any
-   # commit-relative range would be empty.
-   # (Corrected 2026-07-30, g-115-3539: this comment used to say the
-   # aspirations-spark sq-018 handler uses HEAD@{1}..HEAD "because it runs
-   # post-commit in the loop". BOTH halves were wrong — guard-1320 fires that
-   # spark inline BEFORE state-update commits, and the range was a defect
-   # rather than a design: it spanned iteration-push merges and attributed a
-   # PARTNER's files to the goal. It now resolves the goal's own commits and
-   # falls back to this same working-tree scope. See guard-2001 / rb-5942.)
-   Filter to framework-relevant paths:
-     core/scripts/**, core/config/**, mind_api/src/**, .claude/skills/**,
-     .claude/rules/**, .claude/settings.json
-   # world/ and meta/ are deliberately NOT listed: they are external gitignored
-   # paths (.gitignore `/world/`, `/meta/`, `/.mind-data/`), so `git status
-   # --short` can never report them. Listing them would look like coverage
-   # while matching nothing — the same dead arm removed from sq-018 in
-   # g-115-3539 (rb-5942).
-   #
-   # WHAT COVERS THEM INSTEAD (g-115-3392): nothing here does, and nothing
-   # here can. A convention or knowledge-tree edit made this session reaches
-   # Lane 5 ONLY through your own in-context memory of having made it —
-   # Phase 1 step 4's conversation-scope pass is the sole path. So the SKIP
-   # below means "no TRACKED framework file changed", NOT "no framework-
-   # relevant work happened": if you edited a convention or a tree node this
-   # session and Lane 5 would have proposed a check for it, propose that
-   # check anyway. An empty `git status` is not permission to skip.
-   #
-   # Do NOT try to close this with `git -C "$WORLD_PATH" status` — MEASURED
-   # and it fails SILENTLY (2026-08-02): `--show-toplevel` from
-   # inside the world dir resolves to the PARENT repo, which has that path
-   # ignored, so it returns 0 lines at rc=0 and reads exactly like a clean
-   # tree. An mtime sweep is unsound for a different reason — under
-   # own-cloud the local tree is a read-through cache, so a PARTNER's synced
-   # edit moves local mtimes and cannot be told from your own. The mtime
-   # sweep is only sound where an authorship filter exists: 1269/1335 (95%)
-   # of tree nodes carry `last_update_trigger.session`, but only 6 of 66
-   # conventions carry ANY front matter, so no such filter exists for the
-   # conventions half.
-   #
-   # THE TREE HALF IS NOW PROBED FOR REAL (g-115-4714). That asymmetry used
-   # to be the reason NO probe was built here; it is now the reason the probe
-   # is tree-ONLY. `--list` returns the nodes this session encoded, filtered
-   # by `last_update_trigger.session` — the authorship filter that makes an
-   # mtime sweep sound under own-cloud. It reuses the boolean detector's own
-   # attribution function rather than reimplementing it, so the two cannot
-   # drift apart.
-   Bash: sess=$(bash core/scripts/session-binding-read.sh "$MIND_SID" --field started_at 2>/dev/null)
-   Bash: py -3 core/scripts/tree-edit-since.py "$sess" --list
-   # rc 0 = attributable nodes on stdout, one relative path per line.
-   # rc 1 = none. Nodes another session stamped are counted out and reported
-   # on stderr, so a peer's synced edit cannot be read as your own.
-   #
-   # ITS SCOPE IS TREE-ONLY AND MUST BE REPORTED THAT WAY. Conventions stay
-   # in-context-only — there is no authorship filter to run on 6-of-66 front
-   # matter, and none can be built from data that does not exist. Calling
-   # this output "world/ coverage" would rebuild this lane's original defect
-   # in a new place: a probe covering half the surface reading as coverage of
-   # all of it. Say "tree nodes"; never "world files".
-   #
-   # $sess = THIS session's own start (its binding), not the agent-wide WM
-   # session_start (weeks old here: 113 nodes listed vs 7, g-115-12539).
-   # EMPTY $sess = BLIND, NOT CLEAN (guard-1947): fall back to in-context memory.
-   IF no framework files changed AND the tree list is empty:
+5.1. SCOPE
+   Bash: bash core/scripts/goal-framework-scope.sh --session
+   # Lists the working tree's framework files (vs HEAD plus untracked: core/scripts,
+   # core/config, mind_api/src, .claude/skills, .claude/rules, .claude/settings.json)
+   # or `FRAMEWORK: none`, then this session's tree nodes (`TREE <path>`, or `TREE:
+   # none`). Conventions and other world/ and meta/ files are not covered (why:
+   # core/config/rationale/encode-session.md, "Why Lane 5.1 covers tracked files and
+   # tree nodes only"). Say "tree nodes"; never "world files".
+   Exit 2 or `FRAMEWORK: UNREADABLE`: run `git status --short`, filter it to those
+     paths by hand, and read that list in place of the FRAMEWORK lines.
+   `TREE: BLIND` or `TREE: UNREADABLE` = NOT CLEAN (guard-1947): scope tree nodes
+     from in-context memory.
+   # A convention or tree node you remember editing this session counts even when
+   # both lists are empty: propose its check anyway (g-115-3392).
+   IF `FRAMEWORK: none` AND `TREE: none`:
      Print: "encode-session: no framework files changed, no tree nodes encoded this session — no verify-learning candidates."
      SKIP rest of Lane 5.
-   # EITHER source non-empty → continue to 5.2. A session that encoded tree
-   # nodes but touched no tracked file is precisely the case the old
-   # git-status-only SKIP dropped in silence.
+   # Anything else (a file, a node, BLIND, UNREADABLE) → continue to 5.2.
 
 5.2. PROPOSE CHECKS
    For each changed framework file, encoded tree node, or new behavior:

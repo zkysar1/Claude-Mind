@@ -154,7 +154,7 @@ SHA are INJECTED as dicts, so the full eligibility ladder is unit-testable with
 synthetic goals and synthetic probe maps. main() is the only impure part
 (daemon read + real git/gh probes + Investigate filing).
 
-Sibling pattern (rb-428 detective-sweep family): defer-drift-check.py,
+Sibling pattern (rb-428 detective-sweep family):
 unblock-parent-status-sweep.py, parent-supersession-sweep.py. Guards honored:
 guard-420 (datetime arithmetic — fromisoformat + Z-strip + exception-tolerant),
 guard-383 (per-source read error fatal — a silent empty-aggregate would hide
@@ -180,6 +180,7 @@ if str(SCRIPT_DIR) not in sys.path:
 from _dt import parse_naive_iso  # noqa: E402  (shared tzinfo-stripping naive-ISO parse, )
 from _split_repo import split_repo_names as _shared_split_repo_names  # noqa: E402  (: one registry parse, shared with gates/uncommitted_work.py)
 from _goal_census import TERMINAL_STATUSES  # noqa: E402
+from goal_id_patterns import GOAL_ID_EMBEDDED  # noqa: E402  (the one goal-id shape, lettered units included)
 from _owner_qualified_signal import (  # noqa: E402  (guard-2107, )
     qualified_signal, signal_candidates)
 from gates.goal_title import compose_title  # noqa: E402  (goal-title standard)
@@ -1056,7 +1057,7 @@ def classify_stranded(goal, now, sha_status, default_status, pr_status,
         if n and n not in seen_numbers:
             seen_numbers.add(n)
             other_prs.append({"number": n, "state": r.get("state"),
-                              "url": r.get("url")})
+                              "url": r.get("url"), "title": (r.get("title") or "")[:80]})
 
     # completed_at is guaranteed parseable here: landed_shas returns [] when it
     # is None, and an empty landed list short-circuits above. Keep that coupling
@@ -2845,7 +2846,8 @@ def _repo_name_forms(repo, sibling_names):
 
 def _live_owner_goal(pr, all_goals, sibling_names):
     """Id of a non-terminal, non-recurring goal of another origin whose title or
-    description names this pull request, else None (g-378-18377).
+    description names this pull request, or whose id leads the pull request's
+    title (the fleet's `g-NNN-NN: ...` form), else None (g-378-18377).
 
     Such a goal owns the pull request (guard-4262), so a stranded-unmerged
     Investigate filed beside it only repeats its work. It names it by
@@ -2864,11 +2866,16 @@ def _live_owner_goal(pr, all_goals, sibling_names):
         rf"|(?<![\w-])(?:{names})(?:'s)?[ \t]*[(:]?[ \t]*(?:#|(?:PR|pull request)[ \t]*#?[ \t]*){num}"
         rf"|(?<![\w-])(?:PR|pull request)[ \t]*#?[ \t]*{num}[ \t]+(?:in|of|on)[ \t]+(?:{names})(?![\w-])",
         re.IGNORECASE)
+    # The pull request title itself may lead with its owner's id while that goal names
+    # the pull request only in a progress note ( and PR 1614).
+    lead = GOAL_ID_EMBEDDED.match((pr.get("title") or "").lstrip(" [("))
+    lead_id = lead.group(0) if lead else None
     for g in all_goals:
         if (g.get("status") not in TERMINAL_STATUSES
                 and not g.get("recurring")
                 and not str(g.get("origin_signal") or "").startswith(_SWEEP_SIGNAL_PREFIXES)
-                and named.search(f"{g.get('title') or ''}\n{g.get('description') or ''}")):
+                and ((lead_id and g.get("id") == lead_id)
+                     or named.search(f"{g.get('title') or ''}\n{g.get('description') or ''}"))):
             return g.get("id")
     return None
 

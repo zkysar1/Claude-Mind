@@ -5,28 +5,28 @@
     "PreCompact": [
       {
         "matcher": "auto",
-        "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/precompact-serialize.sh",
+        "command": "bash \"$CLAUDE_PROJECT_DIR\"/core/scripts/precompact-serialize.sh",
         "timeout": 90
       },
       {
         "matcher": "auto",
-        "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/precompact-checkpoint.sh",
+        "command": "bash \"$CLAUDE_PROJECT_DIR\"/core/scripts/precompact-checkpoint.sh",
         "timeout": 10
       }
     ],
     "SessionStart": [
       {
-        "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/sessionstart-orchestrator.sh",
+        "command": "bash \"$CLAUDE_PROJECT_DIR\"/core/scripts/sessionstart-orchestrator.sh",
         "timeout": 300
       }
     ],
     "UserPromptSubmit": [
       {
-        "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/parked-body-gate.sh stamp",
+        "command": "bash \"$CLAUDE_PROJECT_DIR\"/core/scripts/parked-body-gate.sh stamp",
         "timeout": 25
       },
       {
-        "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/user-prompt-retrieval-inject.sh",
+        "command": "bash \"$CLAUDE_PROJECT_DIR\"/core/scripts/user-prompt-retrieval-inject.sh",
         "timeout": 75,
         "statusMessage": "auto-retrieving context for this message..."
       }
@@ -34,23 +34,23 @@
     "UserPromptExpansion": [
       {
         "matcher": "*",
-        "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/user-prompt-skill-record.sh",
+        "command": "bash \"$CLAUDE_PROJECT_DIR\"/core/scripts/user-prompt-skill-record.sh",
         "timeout": 15
       }
     ],
     "Stop": [
       {
-        "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/stop-hook.sh",
+        "command": "bash \"$CLAUDE_PROJECT_DIR\"/core/scripts/stop-hook.sh",
         "timeout": 60
       },
       {
-        "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/assistant-carrier-hook.sh",
+        "command": "bash \"$CLAUDE_PROJECT_DIR\"/core/scripts/assistant-carrier-hook.sh",
         "timeout": 30
       }
     ],
     "StopFailure": [
       {
-        "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/stop-failure-hook.sh",
+        "command": "bash \"$CLAUDE_PROJECT_DIR\"/core/scripts/stop-failure-hook.sh",
         "timeout": 5
       }
     ]

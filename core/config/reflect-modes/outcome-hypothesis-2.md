@@ -414,7 +414,7 @@ If YES:
     IF it returns a goal → skip
 
     Determine target_aspiration_id as sq-013 step 2: current aspiration if it accepts
-      new goals → an active one with matching category → /create-aspiration from-self
+      new goals, else an active one with matching category; never a new one
 
     Build goal JSON:
       title: "Forge skill: {gap.procedure_name}"

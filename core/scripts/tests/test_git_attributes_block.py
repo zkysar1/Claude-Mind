@@ -51,6 +51,9 @@ RELEASE_ROUTES = {
     "agents/a/journal/2026/12/2026-12-10.md": "ayoai-journal-md",
     "core/config/verify-learning-checks.jsonl": "ayoai-append-ledger",
     "agents/a/program-alignment-features.jsonl": "union",
+    "agents/a/decision-rule-features.jsonl": "union",
+    "agents/a/fresh-eyes-signal-features.jsonl": "union",
+    "agents/a/fresh-eyes-code-features.jsonl": "union",
 }
 OLD_ROOT_FILE = "# a root file kept whole from an older release: it routes nothing\n"
 
@@ -298,4 +301,34 @@ def test_two_checkouts_that_both_append_an_alignment_features_row_merge_with_the
                           b'{"n":0}\n', b'{"n":0}\n{"n":1}\n', b'{"n":0}\n{"n":2}\n')
     assert got.returncode == 0, got.stdout + got.stderr
     assert (repo / "agents" / "a" / "program-alignment-features.jsonl").read_bytes().splitlines() == [
+        b'{"n":0}', b'{"n":1}', b'{"n":2}']
+
+
+def test_two_checkouts_that_both_append_a_decision_rule_features_row_merge_with_the_root_file(tmp_path):
+    """Item 542's log, the same way: two appends at EOF from one base are not a conflict."""
+    repo = make_repo(tmp_path / "repo", (ROOT / ".gitattributes").read_text(encoding="utf-8"))
+    got = diverge_appends(repo, repo / "agents" / "a" / "decision-rule-features.jsonl",
+                          b'{"n":0}\n', b'{"n":0}\n{"n":1}\n', b'{"n":0}\n{"n":2}\n')
+    assert got.returncode == 0, got.stdout + got.stderr
+    assert (repo / "agents" / "a" / "decision-rule-features.jsonl").read_bytes().splitlines() == [
+        b'{"n":0}', b'{"n":1}', b'{"n":2}']
+
+
+def test_two_checkouts_that_both_append_a_fresh_eyes_signal_features_row_merge_with_the_root_file(tmp_path):
+    """Item 556's log, the same way: two appends at EOF from one base are not a conflict."""
+    repo = make_repo(tmp_path / "repo", (ROOT / ".gitattributes").read_text(encoding="utf-8"))
+    got = diverge_appends(repo, repo / "agents" / "a" / "fresh-eyes-signal-features.jsonl",
+                          b'{"n":0}\n', b'{"n":0}\n{"n":1}\n', b'{"n":0}\n{"n":2}\n')
+    assert got.returncode == 0, got.stdout + got.stderr
+    assert (repo / "agents" / "a" / "fresh-eyes-signal-features.jsonl").read_bytes().splitlines() == [
+        b'{"n":0}', b'{"n":1}', b'{"n":2}']
+
+
+def test_two_checkouts_that_both_append_a_fresh_eyes_code_features_row_merge_with_the_root_file(tmp_path):
+    """Item 587's log, the same way: two appends at EOF from one base are not a conflict."""
+    repo = make_repo(tmp_path / "repo", (ROOT / ".gitattributes").read_text(encoding="utf-8"))
+    got = diverge_appends(repo, repo / "agents" / "a" / "fresh-eyes-code-features.jsonl",
+                          b'{"n":0}\n', b'{"n":0}\n{"n":1}\n', b'{"n":0}\n{"n":2}\n')
+    assert got.returncode == 0, got.stdout + got.stderr
+    assert (repo / "agents" / "a" / "fresh-eyes-code-features.jsonl").read_bytes().splitlines() == [
         b'{"n":0}', b'{"n":1}', b'{"n":2}']

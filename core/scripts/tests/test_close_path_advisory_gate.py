@@ -148,7 +148,7 @@ def test_the_advisory_points_at_a_recipe_that_exists():
     hits = [i for i, line in enumerate(lines) if anchor in line]
     assert len(hits) == 1, hits
     window = "\n".join(lines[hits[0]:hits[0] + after + 1])
-    for promised in ("worker-release.sh", "not-due", "precondition_unmet"):
+    for promised in ("worker-release.sh", "not-due", "what ENDS it", "--waits-on"):
         assert promised in window, promised
 
 

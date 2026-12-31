@@ -49,6 +49,9 @@ import sys
 import time
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from _claude_records import project_dirs  # noqa: E402
+
 # Fenced blocks that plausibly contain shell commands. An unlabeled fence
 # counts only when its body looks like a command line (see _looks_like_shell).
 _FENCE = re.compile(r"```(bash|sh|shell|console|zsh)?\n(.*?)```", re.S)
@@ -213,15 +216,12 @@ def main() -> int:
     if args.transcript:
         files = [Path(args.transcript)]
     else:
-        base = Path(args.project_dir) if args.project_dir else (
-            Path(os.path.expanduser("~")) / ".claude" / "projects"
-            / ("-" + str(root).lstrip("/").replace("/", "-"))
-        )
+        bases = [Path(args.project_dir)] if args.project_dir else project_dirs(root)
         cutoff = time.time() - args.hours * 3600
         files = sorted(
-            (p for p in base.glob("*.jsonl") if p.stat().st_mtime >= cutoff),
+            (p for base in bases for p in base.glob("*.jsonl") if p.stat().st_mtime >= cutoff),
             key=lambda p: p.stat().st_mtime, reverse=True,
-        ) if base.exists() else []
+        )
 
     # Incremental by default over the project transcript dir, when the agent is known: the offsets
     # live in the agent's cross-session state dir (machine-local, like the transcripts). --transcript

@@ -116,11 +116,10 @@ group A left. Before it, group A ran first and one lane at a time. In 113 budget
 g-378-15164's progress note) group A's `lane_ms` had a median of 54 to 67 s of the 100 s, group B was left a
 median of 33 to 46 s, and 112 of the 113 rows dropped lanes (median 13). The lanes themselves are healthy: the
 30 lanes a hand-run started at parallelism 4 finished in about 70 s, every rc 0 (g-115-12792's progress note,
-echo 2026-10-20). The two groups write DISJOINT goals or fields, one `update-goal` call per field (the audit retirement below
-is one call for two). Group A's apply forms clear `defer_reason`, clear or re-stamp `blocker_ref` and restore a
-blocked goal's `status` (credential-defer-recheck, g-115-3172), ADD at most one goal each (defer-drift-check,
-reason-less-blocked-check), and close moot, unclaimed audit goals (`status` and `outcome_note`,
-defer-drift-check, g-378-15802); group B's write `last_shelved_at`, `last_shelve_reason` and `lastAchievedAt`
+echo 2026-10-20). The two groups write DISJOINT goals or fields, one `update-goal` call per field.
+Group A's apply forms clear `defer_reason`, clear or re-stamp `blocker_ref` and restore a
+blocked goal's `status` (credential-defer-recheck, g-115-3172) and ADD at most one goal
+(reason-less-blocked-check); group B's write `last_shelved_at`, `last_shelve_reason` and `lastAchievedAt`
 (recurring-precondition-sweep) and release claims (abandoned-claim-check, claimed goals only), so a concurrent
 pair loses no update. A group B audit may read a goal from before a group A apply in the same run, and the next run's
 signature diff carries the change. The pool keeps `jobs` workers and group A runs on the scheduler thread
@@ -140,6 +139,11 @@ precheck-medium-battery excludes them for the same reason and its docstring stat
 admission predicate: "does it bare-replace a field another agent owns?". So they are
 DISPATCHED here (their candidates are findings the reducer must see) but never given
 `--apply`; the reducer applies them deliberately via the tier table's Invocation.
+ONE EXCEPTION, which that predicate admits (g-391-421): 0.5b.7 gets `--apply-healed`. It keeps
+the note that stood there and closes only a false alarm about a recurring goal, by the rule of
+the detector that filed it. As a finding such an alarm repaired nothing: measured 2026-12-28 in
+a home woken after four days, the report named it at the first entry, the Mind left it, and for
+the whole run it chose that alarm before the goal it was about.
 
 REDUCER-ONLY. The lanes' apply forms mutate shared reclaim state and the budget meter's
 state file is agent-wide and syncable, so a worker Body gets an explicit SKIPPED report
@@ -385,8 +389,7 @@ _BODY_HOLD = ("held in a Mind with a body: it checks the framework's own source,
 # stalled-goal-ratchet 70.1 and 54.3 s, hand-command-audit 17.7 and 16.8 s. est_s did not move:
 # displaced-id-audit already read 7% over its 55 s floor there, and a floor under what a loaded
 # box measures turns a load spike into a deadline kill that `_lane_needs` then keeps as the
-# lane's need. defer-drift-check (group A) no longer runs `selector_skip` probes: 111.7 s before
-# (94.9 of 101.0 profiled seconds in three command probes), 7.2 s after at load 34.
+# lane's need.
 # The first reading after that code reached the reducer found the three lanes dark anyway
 # ( progress note, block u2): group B was left 21 to 71 s in the five budget-bound
 # runs read, against needs of 30 to 70 s, and the needs the start test read were figures from
@@ -408,16 +411,14 @@ def _lane(name, phase, script, *args, group="B", timeout=120, est_s=3,
 
 LANES = (
     # --- group A: state lanes, protocol order -----------------------------------
-    # guard-4033: dispatched DRY. See the module docstring.
+    # guard-4033: dispatched DRY, but for 0.5b.7's false alarms. See the module docstring.
     _lane("parent-supersession-sweep", "0.5b.6", "parent-supersession-sweep.sh",
           "--max-age-hours", "24", "--min-siblings", "2", group="A"),
     _lane("unblock-parent-status-sweep", "0.5b.7", "unblock-parent-status-sweep.sh",
-          group="A"),
+          group="A", apply_args=("--apply-healed",)),
     _lane("routing-audit-target-status-sweep", "0.5b.8",
           "routing-audit-target-status-sweep.sh", group="A"),
     _lane("credential-defer-recheck", "0.5b.9", "credential-defer-recheck.sh",
-          group="A", apply_args=("--apply",)),
-    _lane("defer-drift-check", "0.5b.10", "defer-drift-check.sh", "--output", "json",
           group="A", apply_args=("--apply",)),
     _lane("reason-less-blocked-check", "0.5b.11", "reason-less-blocked-check.sh",
           "--output", "json", group="A", apply_args=("--apply",)),
@@ -591,7 +592,6 @@ _FINDS: dict = {
                                             "blockers_write_failed", "blockers_board_failed"),
                                  "lists": ("would_clear", "would_clear_blockers",
                                            "would_restamp_blockers")},
-    "defer-drift-check": {"counts": ("drift_count",), "lists": ("drifted", "uncovered_ids")},
     "dependency-cycle-check": {"counts": ("cycles_found", "dangling_count"),
                                "lists": ("cycles", "dangling_edges"),
                                "true": ("archive_degraded",)},
@@ -763,22 +763,15 @@ def _scope_audit_view(payload):
 
 _FP: dict = {
     # --- JSON lanes ---------------------------------------------------------------
-    # `scanned` is the size of the population read; `hours_past` is an age and grows with the
-    # clock (the member that crossed the line stays in `drifted`). Read in ONE pass (the second
-    # was blind), so declared from the payload's shape and the sibling lane's measured `scanned`.
-    # The three audits_* / retire_skipped keys count open audits, which move while the
-    # drift does not (); a retirement or a refusal stays in the fingerprint.
-    "defer-drift-check": {"fp_ignore": ("scanned", "hours_past", "audits_moot",
-                                        "audits_kept", "retire_skipped")},
     "reason-less-blocked-check": {"fp_ignore": ("scanned",)},       # `scanned` moved 5153 -> 5155
     "reclaim-defer-audit": {"fp_ignore": ("scanned_at",),           # a clock; moved between passes
                             "fp_view": _reclaim_defer_view},
     "hardcoded-scope-audit": {"fp_view": _scope_audit_view},
     # `details` traces EVERY blocked goal examined and its parent's status; the finding reads
     # `candidates` and `archive_degraded`, which stay. `parent_status` and `reason` inside
-    # `details` moved between passes.
+    # `details` moved between passes. `healed` and `applied` are what the run itself closed.
     "unblock-parent-status-sweep": {"fp_ignore": ("scanned", "eligible", "archived_ids_resolved",
-                                                  "details")},
+                                                  "details", "healed", "applied")},
     # --- text lanes ---------------------------------------------------------------
     # The RELEASABLE / DEAD-HOLDER rows ARE the finding's members; the `hold` rows and the header
     # counters beside them churn with the fleet's claims. `age=` grows with the clock.

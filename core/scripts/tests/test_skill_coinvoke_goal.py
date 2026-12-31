@@ -87,6 +87,7 @@ def test_window_rows_refusals_and_drops(tmp_path, capsys):
                      _inv("research-topic", "2026-12-20T10:06:00", sid=OTHER),
                      _inv("aspirations-verify", "2026-12-20T10:07:00"),
                      _inv("worker-loop", "2026-12-20T10:07:00"),
+                     _inv("v2-run", "2026-12-20T10:07:00"),
                      _inv("respond", "2026-12-20T10:08:00")],
         refusals=[_ref("tree", "2026-12-20T10:09:00")])
     out, run = _main(capsys, adir, "--goal", "g-1-1", "--skill", "/forge-skill --name x")

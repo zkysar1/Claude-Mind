@@ -2,11 +2,10 @@
 
 Referenced from `.claude/skills/create-aspiration/SKILL.md` → "Mode: from-self".
 Loaded on demand — never in the hot path. Only the `from-self` mode (with or
-without `--plan`) runs these phases; `from-user` and the `from-followup`
-fast path never read this file.
+without `--plan`) runs these phases; `from-user` never reads this file.
 
 Moved word for word from the skill on 2026-12-18 (LLM-reduction item 96), so
-every `from-followup` and `from-user` call reads about 21 KB less. Phase names
+every `from-user` call reads about 21 KB less. Phase names
 are unchanged: `Phase A.0` (consolidation gate), `Phase A.0b` (domain-phase and
 demand gate, the `domain-calendar` slot calling `generation_phase_gate.py`),
 `Phase A.evidence`, then Phases A, A.5, B, C, D, D.5 and E.
@@ -32,12 +31,9 @@ Phase A.0 — Consolidation gate (hard block, from-self only):
        Drain the existing tail before adding new work. Override by
        passing --override-consolidation-gate '<justification>', or
        request this work via /respond (from-user path is exempt)."
-      Bash: aspirations-add-goal.sh --source world ... (HIGH-priority Unblock goal
-        titled "Unblock: drain tail to close aspiration — {asp-id}" in
-        gate.unblock_target; when it is null, the most completion-ready stale aspiration)
-      # The caller observes no new aspiration; next iteration's precheck Phase
-      # 0.5.0a zombie scan routes to aspirations-complete-review.
-      RETURN {created: 0, gate: "consolidation", action: "routed_to_unblock"}
+      # File nothing: the goals of the tail exist already, and the next pass's zombie
+      # scan (precheck Phase 0.5.0a) routes it to aspirations-complete-review.
+      RETURN {created: 0, gate: "consolidation"}
 
 Phase A.0b — Domain-phase + demand gate (from-self only; the `domain-calendar` hook slot):
 
@@ -94,8 +90,8 @@ Phase A.evidence — Evidence-citation requirement (from-self only, governs ALL 
 
     **Category labels are NOT evidence.** A candidate whose evidence reduces
     to "the category 'research' has low coverage" or "Self mentions code
-    quality, so test coverage" is REJECTED at this phase. The B2.5
-    idle-playbook used exactly that pattern and produced session after
+    quality, so test coverage" is REJECTED at this phase. An idle playbook,
+    since removed, used exactly that pattern and produced session after
     session of make-work; this gate prevents the same failure mode at the
     aspiration level.
 
@@ -278,7 +274,8 @@ Phase D — Pain scan:
     aspirations-add-goal.sh. Don't just queue silently. Never block on
     notification failure.)
 
-    Pain-driven aspirations default to priority: HIGH (they're blocking real work).
+    Pain is no priority by itself: HIGH only under its one definition
+    (core/config/cognitive-primitives-digest.md), else MEDIUM.
     Skip if no pain signals found — not every session has problems.
 ```
 

@@ -1,7 +1,7 @@
 """Tests for the two false-carrier cuts in the residual-work gate (, item 3 of the carrier-door fix).
 
-The gate refuses a completed close whose outcome_note names undone work with no live carrier, and its
-caller then files a carrier for that work. Two cuts stop it filing carriers for work that is finished:
+The gate refuses a completed close whose outcome_note names undone work that no open goal holds, and until
+2026-12-26 its caller then filed a goal for it. Two cuts stop it refusing over work that is finished:
 
   1. A bare-noun marker (remainder, successor) needs a work word NEAR the noun. The clause an unwrapped
      note hands the gate is a whole table row of 300 to 500 characters, and a work word anywhere in it
@@ -30,8 +30,6 @@ def _eval(note, *, items=None):
         other_items=None,
         world_dir=None,
         agent_name="alpha",
-        goal_priority=None,
-        goal_category=None,
     )
 
 
@@ -156,7 +154,6 @@ class TestNounNeedsANearbyWorkWord:
         r = _eval(row)
         assert r["matched_markers"] == []
         assert r["would_block"] is False
-        assert r["successor_title"] is None
 
     # --- positive controls: the cut must not have disabled the markers ------------------------------
 
@@ -275,13 +272,12 @@ class TestQuotedTextIsNotAsserted:
         assert len(note) > 202
         assert "deferred_to" in _eval(note)["matched_markers"]
 
-    # --- what the successor is built from is the note as written -----------------------------------
+    # --- the sentence the refusal quotes is the note as written -------------------------------------
 
     def test_the_residual_clause_keeps_the_quoted_text(self):
         r = _eval('Per the plan "see the old spec" the rest is deferred to a later cycle.')
         assert r["matched_markers"] == ["deferred_to"]
         assert '"see the old spec"' in r["residual_clause"]
-        assert '"see the old spec"' in r["successor_description"]
 
 
 class TestMaskKeepsOffsets:

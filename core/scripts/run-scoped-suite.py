@@ -155,6 +155,11 @@ SOURCE_PREFIXES = ("core/scripts/", "mind_api/src/", "core/tests/", "world/scrip
 
 SOURCE_SUFFIXES = (".py", ".sh")
 
+# A change set found here (--since, or the uncommitted files) names what it drops as well
+# (), but only a test, a file at the top or one under these roots: a sync range
+# also holds dozens of the agents' own files, and no test is about those.
+REPORTED_ROOTS = ("core/", ".claude/", "mind_api/")
+
 # A git hook has no suffix and sits outside those roots, and tests name it by its
 # file name, which select() matches like any other file's ().
 HOOK_PREFIX = "core/githooks/"
@@ -395,7 +400,8 @@ def _git(args: list[str]) -> str:
 
 
 def discover_changed(since: str | None) -> list[str]:
-    """Changed source and test files: `--since <ref>` diff, else the uncommitted working set.
+    """Changed files: `--since <ref>` diff, else the uncommitted working set. main() keeps the source and
+    test files and names the rest as dropped (REPORTED_ROOTS).
 
     --no-renames lists a rename's OLD path too: that path is a deletion, and files
     can still name it (g-306-847)."""
@@ -403,7 +409,8 @@ def discover_changed(since: str | None) -> list[str]:
         raw = _git(["diff", "--name-only", "--no-renames", f"{since}...HEAD"])
         files = [f.strip() for f in raw.splitlines() if f.strip()]
     else:
-        raw = _git(["status", "--porcelain", "--no-renames"])
+        # every untracked file by name: git's default names a new folder alone, and the files in it were lost
+        raw = _git(["status", "--porcelain", "--no-renames", "--untracked-files=all"])
         files = []
         for line in raw.splitlines():
             if len(line) > 3:
@@ -412,7 +419,8 @@ def discover_changed(since: str | None) -> list[str]:
                 if " -> " in path:
                     path = path.split(" -> ", 1)[1]
                 files.append(path.strip().strip('"'))
-    return [f for f in files if _is_source(f) or fnmatch(Path(f).name, TEST_GLOB)]
+    return [f for f in files if "/" not in f or f.startswith(SOURCE_PREFIXES + REPORTED_ROOTS)
+            or fnmatch(Path(f).name, TEST_GLOB)]
 
 
 def _is_deleted(path: str) -> bool:
@@ -593,7 +601,7 @@ def main() -> int:
         result["verdict"] = "INCONCLUSIVE"
         if dropped:
             result["reason"] = (
-                f"every one of the {len(dropped)} supplied path(s) was DROPPED before "
+                f"every one of the {len(dropped)} {'supplied' if args.changed else 'changed'} path(s) was DROPPED before "
                 "selection — nothing was verified. This is not 'you changed nothing'. "
                 f"Dropped: {', '.join(dropped)}. A path is dropped unless it sits under "
                 f"{HOOK_PREFIX}, or starts with one of {SOURCE_PREFIXES}, ends with one of "

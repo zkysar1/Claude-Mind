@@ -103,12 +103,16 @@ def file_goal(asp, source, title, request, outcomes, run=_run, override_duplicat
     rc, out, err = run("aspirations-add-goal.sh", asp, "--source", source, *extra, stdin=json.dumps(goal))
     if rc != 0:
         raise RuntimeError("aspirations-add-goal failed, rc=%s: %s" % (rc, _refusal(out, err)))
+    if err:
+        sys.stderr.write(err)  # the writer's warnings, word for word: among them why it parked the goal
     try:
         rec = json.loads(out or "")
     except ValueError:
         rec = {}
-    gid = str(rec.get("id") or rec.get("goal_id") or "") if isinstance(rec, dict) else ""
-    return {"goal_id": gid, "origin_signal": goal["origin_signal"], "status": "in-progress", "filed": True}
+    rec = rec if isinstance(rec, dict) else {}
+    return {"goal_id": str(rec.get("id") or rec.get("goal_id") or ""),
+            "origin_signal": goal["origin_signal"],
+            "status": rec.get("status") or goal["status"], "filed": True}
 
 
 def all_statuses():

@@ -897,3 +897,45 @@ def test_add_derives_goal_id_from_id(running_daemon):
     status, resp = _post_json(port, "/v1/experience/add", {}, rec3)
     assert status == 200, resp
     assert json.loads(resp)["record"]["goal_id"] == "g-999-999"
+
+
+# ---------------------------------------------------------------------------
+# Refused on a box without the runner claim: relayed to the holder ()
+# ---------------------------------------------------------------------------
+
+def test_add_refused_no_claim_is_relayed_to_the_holder(tmp_path, monkeypatch):
+    """The row cannot be added off the claim-holding box. The record and its .md
+    go to the world relay, and the answer stays 409 no_claim."""
+    import body_capture_carrier
+    import owncloud_backend
+    from storage_backend import get_backend
+    from mind_api.src.endpoints import experience_write
+
+    real = get_backend()
+
+    class Unowned:
+        no_claim_error = owncloud_backend.NoClaimError
+
+        def append_jsonl_record(self, path, rec):
+            raise owncloud_backend.NoClaimError("no_claim: not held here")
+
+        def __getattr__(self, name):
+            return getattr(real, name)
+
+    monkeypatch.setattr(experience_write, "get_backend", lambda: Unowned())
+    monkeypatch.setattr(body_capture_carrier, "push", lambda p: True)
+    agent_dir, world = tmp_path / "agents" / "alpha", tmp_path / "world"
+    rel = _make_trace(tmp_path, "agents/alpha/experience/exp-nc-add.md", "the whole trace\n")
+    rec = {"id": "exp-nc-add", "type": "research", "category": "mycat",
+           "summary": "a sufficiently long summary line", "content_path": rel}
+    ctx = _FakeCtx(agent_dir, tmp_path, {}, json.dumps(rec).encode(), world=world)
+
+    resp = experience_write.add(ctx)
+
+    body = json.loads(resp.body)
+    assert resp.status == 409 and body["error"] == "no_claim", body
+    assert body["detail"].startswith("RELAYED to world/experience-relay/alpha/exp-nc-add.")
+    [item] = (world / "experience-relay" / "alpha").glob("*.json")
+    sent = json.loads(item.read_text(encoding="utf-8"))
+    assert sent["md"] == "the whole trace\n" and sent["record"]["id"] == "exp-nc-add"
+    assert not (agent_dir / "experience.jsonl").exists()

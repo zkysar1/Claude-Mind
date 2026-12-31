@@ -499,7 +499,7 @@ def _recon_slug(s):
 
 
 def open_origin_signals(goals):
-    """Set of origin_signals across all OPEN (pending/in-progress) goals in `goals`
+    """Set of origin_signals across all OPEN (not terminal, so parked too) goals in `goals`
     (skill-attribution read_goals records) — the exact-match dedup base for
     `reconsolidation --apply` (a filed candidate carries origin_signal
     investigate:skill-reconsolidation-<slug>, so the next cadence finds it and
@@ -507,7 +507,7 @@ def open_origin_signals(goals):
     Pure: cmd_reconsolidation reads the goal store ONCE and feeds the join's status
     oracle and both dedup halves from that single read."""
     return {g["origin_signal"] for g in goals
-            if g.get("status") in ("pending", "in-progress") and g.get("origin_signal")}
+            if g.get("status") not in TERMINAL_STATUSES and g.get("origin_signal")}
 
 
 def recent_closed_signals(goals, window_days=CLOSED_DEDUP_WINDOW_DAYS, now=None):
@@ -569,7 +569,7 @@ def file_reconsolidation_investigate(candidate, target_asp=ESCALATION_ASP):
     }
     override = {"Duplication": (
         f"reconsolidation exact-origin_signal dedup confirmed '{sig}' not open "
-        "(no pending/in-progress goal carries this key)")}
+        "(no open goal carries this key)")}
     try:
         resp = _rt.aspirations_add_goal(target_asp, record, source=ESCALATION_SOURCE,
                                         overrides=override)

@@ -36,6 +36,7 @@ aspirations-loop:
   - aspirations-edge-cases
   - worker-loop
   - character-loop
+  - v2-run
   type: family
   summary: Perpetual goal-execution loop. Contains the orchestrator and its phase
     + edge-case sub-families.
@@ -610,6 +611,14 @@ update-framework:
   type: utility
   user-invocable: true
   minimum_mode: assistant
+  status: active
+v2-run:
+  file: .claude/skills/v2-run/SKILL.md
+  parent: aspirations-loop
+  children: []
+  type: utility
+  user-invocable: false
+  minimum_mode: autonomous
   status: active
 verify-learning:
   file: .claude/skills/verify-learning/SKILL.md

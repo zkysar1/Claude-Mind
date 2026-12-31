@@ -207,7 +207,7 @@ FOR EACH spark-worthy observation from this work unit (usually 0 or 1, rarely >2
 # Phase 3.6 — EXPERIENCE CAPTURE (g-306-199): the execution NARRATIVE. NOT CONDITIONAL: EVERY
 # executed goal, routine ones included. You MAY also write the experience .md for THIS goal:
 # experience-add.sh takes a worker write SCOPED to a goal this Body holds, rc=3 otherwise; OFF the
-# claim-holding box it returns no_claim: relay, never retry.
+# claim-holding box it returns no_claim: relayed, no retry.
 Bash: bash core/scripts/worker-capture.sh --lane exp --goal <goal-id> --fields-file <f.json>   # {"execution_summary":"<2-3 sentences: what was done and what it produced>","outcome_class":"<deep|routine>","key_decisions":["<decision + why, one per entry>"],"surprise_level":<0-10>,"verbatim_anchors":["<exact error codes / paths / hashes / commit shas — the strings a future reader would grep for>"]}
 # verbatim_anchors matters most: exact strings die with the session that saw them.
 
@@ -317,27 +317,26 @@ Bash: bash core/scripts/iteration-close.sh --phase verify --goal <goal-id> \
 #       Bash: bash core/scripts/worker-release.sh --goal <goal-id> --source <world|agent> --reason "<why>" \
 #               --kind <progress|other>
 #             | --kind role --role-act <act>
-#             | --kind not-due --gate "<the condition>" [--window short|long] [--predicate-file <entry.json>]
+#             | --kind not-due --gate "<the condition>" [--waits-on <goal-id> | --predicate-file <entry.json>] [--window short|long]
 #             | --kind locus --capability <token> [--intended-agent <agent>]
-#     not-due = a NAMED gate remains (elapsed time, a deploy, a partner's leg). One that
-#     holds the goal now is stored ALONE as a predicate (deferred_until = release time,
-#     no defer_reason): the first select-walk after the probe passes offers it. Lead with
-#     the SHORT-WINDOW shape when the gate is a wait under 2 h to act — a peer post,
-#     SLOT OPEN, TURN: the predicate is the only net and NO defer_reason is written
-#     (worker-defer-short-window.md); a long-window defer written at such a wait hides
-#     the goal from every worker.
-#     Keep the defer_reason line for gates a predicate cannot test:
-#     defer_reason "precondition_unmet: <gate>" (not machine-checkable when none), which outlives its
-#     gate until a sweep clears it. --window short|long forces a shape; short = under 2 h to act,
-#     predicate required. Rationale: core/config/rationale/
-#     worker-defer-predicate.md, worker-defer-short-window.md; tree node defer-time-gate-pair-ownership.
+#     not-due = a NAMED gate remains (elapsed time, a deploy, a partner's leg) and the call says
+#     what ENDS it; words alone are refused. In this order: do the missing step yourself now;
+#     --waits-on the open goal that does it (none? file it first); a check (--predicate-file);
+#     a moment to look again ("net <date>T<time>" in --gate; a time alone is today's). Only a
+#     person can act: ask, then --gate "human_blocked: <the question, and where it was put>".
+#     A wait that holds the goal now is stored ALONE (deferred_until = release time, no
+#     defer_reason): the first select-walk after it passes offers the goal. Under 2 h to act (a
+#     peer post, SLOT OPEN, TURN): a check, never a date. --window short|long forces a shape.
+#     Rationale: core/config/rationale/worker-defer-predicate.md, worker-defer-short-window.md;
+#     tree node defer-time-gate-pair-ownership.
 #     locus = a KIND OF BOX this Body is not (a session, a GPU), not a time: no defer; token in
 #     KNOWN_CAPABILITIES (guard-7022). The stamp widens a one-seat intended_agent to either
 #     (guard-2980); --intended-agent sets a holder.
 #     A release alone stores NO gate, so the goal is re-offered to every Body. WORK BOUND TO ONE
 #     MACHINE'S DATA OR STATE, any kind: --predicate-file with file_check on the data the work needs,
 #     host_is only when the remedy IS the machine's own state (predicate.py is the SSOT); never a
-#     platform token alone. A FUTURE date in --gate must read "net <date>" or "by <date>" (a bare one
+#     platform token alone. The writer defaults box_local=true for file_check/host_is so the release
+#     retire never drops them (g-378-20014; rationale: core/config/rationale/box-local-default-machine-bound-waits.md). A FUTURE date in --gate must read "net <date>" or "by <date>" (a bare one
 #     auto-pairs into deferred_until; a defer text refuses it). Rationale: worker-defer-predicate.md,
 #     § The two traps and § Work bound to one machine (g-115-16129).
 #     And if Phase 3.7 returned rc 1 (STRANDED): leave the goal in-progress and SKIP 4a.

@@ -44,7 +44,7 @@ printf 'heartbeat-tick %s|%s|%s\n' "$*" "$MIND_AGENT" "$MIND_SID" >> "$(dirname 
 """
 SEAT_STUB = rb"""import os, sys
 with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "stub-calls.txt"), "a", encoding="utf-8") as fh:
-    fh.write("seat-claim-renew %s|%s|%s\n" % (" ".join(sys.argv[1:]), os.environ.get("MIND_AGENT"), os.environ.get("MIND_SID")))
+    fh.write("seat-claim-renew %s|%s|%s\n" % (" ".join(map(os.path.basename, sys.argv[1:])), os.environ.get("MIND_AGENT"), os.environ.get("MIND_SID")))
 """
 
 # The served path as the dispatcher takes it (Ask, then take() where the answer is used), for a python -S process.
@@ -167,7 +167,7 @@ def left_by(stage: Stage, before: dict, expected_calls: int) -> tuple:
 NOTHING = ([], [], [])
 BODY = ([f"tick sid={SID} body-only via=pre-tool"], [SID], [f"heartbeat-tick --body-only|{AGENT}|{SID}"])
 SEAT = ([f"tick sid={SID} seat-claims via=pre-tool"], [f"seat-{SID}"],
-        [f"seat-claim-renew --agent {AGENT} --sid {SID}|{AGENT}|{SID}"])
+        [f"seat-claim-renew --agent {AGENT} --sid {SID} --stamp seat-{SID}|{AGENT}|{SID}"])
 SCENES = {  # name: (prepare, tool, what the launcher starts, whether the answerer answers)
     "a worker body, a tick due": (lambda s: s.carrier(), "WebFetch", BODY, False),
     "a worker body, none due": (lambda s: (s.carrier(), s.ticked(age=60)), "WebFetch", NOTHING, True),

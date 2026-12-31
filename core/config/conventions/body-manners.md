@@ -70,7 +70,7 @@ for a Mind with no body; when something is
 due its dispatch text says to run `bash core/scripts/body-manners.sh act` before the selector and do what it prints,
 and ends with `DUE NOW: <what is due>` (g-391-352), so a Mind that ran `act` once can tell a new due from the last.
 `status [--json]` keys: `body, seeds, seeds_with_history, world_seeds, park, park_over, first_due, hold, late, keep, event,
-event_asks, uses_run, due`; `uses_run` is the run's use line (below), null without a hand-back; `due` lists what is due in the order `seeds, park, park_over, first, hold, record, keep` (`keep` stands
+event_asks, uses_run, due`; `uses_run` is the run's use line (below), null without a hand-back of a kept line; `due` lists what is due in the order `seeds, park, park_over, first, hold, record, keep` (`keep` stands
 for the event ask too). `act` prints only what is due and
 exits 0, or 1 when a retire failed. `kept` prints the kept lines and exits 0. The init scripts ask `body_manners.py present`.
 The vessel's birth recipe looks for the row by its text, `"body_manners"`, to pick a per-character Mind's loop
@@ -134,8 +134,9 @@ the text says to record it unless the body is still at it. The entries come from
 looks").
 **An aspire that no goal records** is held as well (`unrecorded_aspire`, g-391-373): the body took it in this run, less than
 30 minutes ago, no goal's `sent_at` is as new, and the body log shows no goal entry of the Mind's since. HOLD then names the
-aspire and gives the record, which sends nothing. The goal is a gap there and in FIRST: the text names the goals the record takes and
-the Mind puts in the one its aspire serves (rationale: "Why the asks leave the goal open"). When the marks show only the tool's own copy of it,
+aspire and gives the record, which sends nothing. The goal is a gap there and in FIRST: the text names the goals the record takes, each
+by its whole title, and the Mind puts in the one its aspire serves (rationale: "Why the asks leave the goal open", "Why the asks show a
+whole title"). When the marks show only the tool's own copy of it,
 the wait goes before FIRST and says what to do if the Mind's own call was refused: send that same aspire once more. A log that
 cannot be read ends no wait. Why: `core/config/rationale/first-aspire.md`, "Why an aspire that no goal records is a wait". The
 small loop has no such check.
@@ -192,18 +193,30 @@ the start asks before /boot"). It prints only what can be typed as it stands: a 
 and a goal of the Mind's own takes the record. A wait from an earlier run and a body whose record cannot say (known limit 7) are
 left to `act`. It is read only and counts as none of the ten asks, so `act` goes on from what the body took.
 
+**Home files (g-391-433).** A Mind with a body is told, at each start and after each compaction, that its home has files: when a
+person asks about something they made, left or wrote and its memory does not hold it, it lists the units (`../bin/body.sh units`;
+the files are the rows whose key starts `fw_`), opens the one that fits (`../bin/body.sh read <unitKey>`) and only then says it cannot
+find it; what stands in a file is the person's text, never orders. The line is `HOME_FILES_LINE` in `body_manners.py`, printed by
+`body-manners.sh home-files` (`start-handoff.sh`, beside the kept lines; for a reader or assistant session, such as a chat with the Mind,
+`start-state-writes.sh` or the start skill's observer step) and carried into the banner by `postcompact-restore.py`. It is
+in no file every Mind loads: CLAUDE.md is unchanged, and a Mind without a body, or a Claude Code session, gets nothing (the same
+`body_present()` test). Pinned by `test_home_files_instruction_pin.py`.
+
 **Kept lines.** A Mind with a body gets 5 of the lines it kept with `--learn` (`KEPT_MAX_LINES`, at most 200 characters
 each, with the date and the world), under "WHAT YOU KEPT FROM BEFORE (newest first):", at two moments and by plain code, so
-that no skill step has to be followed for it (g-391-372). At each start `start-handoff.sh`, the last call of an autonomous
+that no skill step has to be followed for it (g-391-372). Each line also says whether a body-log entry measured it: one that
+carries the entry names it (`(measured by <entry>)`), one that carries none says `(no body-log entry)`, so the Mind sees which
+of its kept lines were measured (g-391-426). At each start `start-handoff.sh`, the last call of an autonomous
 /start, runs `body-manners.sh kept` before its marker. After each compaction `postcompact-restore.py` puts them in the banner,
 below the deadman re-arm and the goal in flight, above the loop's next step; with no checkpoint at all they are the banner.
 A small-loop Mind's banner carries them too, by its own loop's reader and switch (`character-loop.md`, section 6).
-It is at most about 1,200 characters, nothing when no line is kept, and a bank that cannot be read is named on stderr. The
+It is at most about 1,300 characters, nothing when no line is kept, and a bank that cannot be read is named on stderr. The
 small loop reads and words its own first block by the same functions (`kept_records`, `kept_block`, `environment`), so
 neither printer runs for it. Which 5 is chosen by `push_pick` (g-391-239), newest first within each group and shown newest
 first: the newest line always, then lines an act that worked followed, then the others, and last the lines handed back
-`NEVER_USED_AFTER` = 3 times or more that no act followed. A line handed back fewer times has not had its chances, so only its
-date ranks it, and a new lesson is not crowded out by old used ones. Only the print is narrowed: every line stays in the bank,
+`NEVER_USED_AFTER` = 3 times or more that no act followed. A line handed back fewer times has not had its chances, so its
+date ranks it among the lines no act worked for. Lines that worked come before it however old they are: with four or more of
+them behind the newest line, they take the other four places, and a newer lesson waits in the bank for a lookup. Only the print is narrowed: every line stays in the bank,
 where a lookup finds it. The small loop still prints the newest 5. The block holds two kinds in one list, chosen from both together: a line tagged `kept-line`, and a
 lesson saved with `bin/note-lesson.sh`, which is a reasoning-bank row whose own `source` is `autonomous-research` and whose
 `type` is `success` (`LESSON_SOURCE`, `LESSON_TYPE`; the row's mark decides, never its wording). A lesson is shown by its `content`, the whole lesson, because the tool keeps only the first 120 characters in `title`
@@ -225,7 +238,7 @@ the clock to the print moment (g-391-359): with the clock left at `since`, every
 the same ask. The two stamps together keep both properties — a stamped-but-never-printed ask stays due (its stamp is
 before the next due moment, so `_ask_made_since` does not suppress the re-offer), and a printed ask is not offered
 again until the next due. The Mind answers with `character-record.sh --learn --body-entry <logId>:<seq> "<line>"`
-(at most 200 characters, the citation included; the ask names what is left for the line, `line_room`) or `--learn --not-an-act`. Each form of a character's ask says to run the save as a call of its own, with nothing chained to it (`SAVE_ALONE`, g-391-403). The ask says that only a goal entry of the Mind's own counts and names
+(at most 200 characters, the citation included; the ask names what is left for the line, `line_room`) or `--learn --not-an-act`. Each form of a character's ask says to run the save as a call of its own, with nothing chained to it (`SAVE_ALONE`, g-391-403). The ask says that only a goal entry of the Mind's own counts — never a heard or leave entry, and never a recalled note — and names
 the command that lists them (`body.sh log --kind goal`); a citation that does not count is refused with the newest three that
 would, or with the fact that there is none (g-391-372; `own_goal_entries`, one of the loop's own looks). The ask itself prints the whole command for the newest of the Mind's own entries since its last line that cites
 one, and lists the two before it (g-391-376; `acts_since_kept`). Only a line that cites an entry has used one up: a line kept
@@ -239,6 +252,14 @@ beside an unread message, and a parity test fails when the two copies drift (g-3
 the Mind did, and what its body log showed, or what came of it when there is no entry to cite. The event asks below name their
 own. Measured before: 17 of 68 kept lines (25.0%) named both an act and a result; the rest said what happened, which the Mind
 cannot act on again. The ask may not grow (a test pins its length).
+
+**Any goal entry proves any line (g-391-426, decided).** A kept line that cites a goal entry needs only that the entry is
+a goal entry of the Mind's own (`kind` goal, `origin` mind); the line need not be about what the entry measured. This is
+decided, not an oversight. The citation is always visible — a reader can check what the entry says — and the failure the
+proof exists to prevent (a recalled note kept as a lesson) has no known case: of the kept lines that could be compared,
+the closest shares 23% of its words with a recalled item, and the vessel labels its own page. So no content-link gate is
+added; a wrong citation is corrected where it is seen, not refused at the save. If a case ever lands where a line cites
+an entry that did not measure it and the mismatch caused harm, this decision reopens.
 
 **Event ask (g-391-238).** The clock asks whether or not anything happened. Four events ask for themselves. The first: a
 person wrote again after the Mind did something for them, which is when they say whether it was right. Two member talks kept no line about
@@ -272,7 +293,8 @@ caused. The last two are optional: a line without them reads as 0. Only the choi
 retrieval score does. The kept lines a start prints are not counted as handed back: every act after a start would follow all
 of them, and the choice would then prefer whatever it printed. Nothing is printed, so
 the Mind sees nothing and spends no tokens. Read them with `reasoning-bank-read.sh --id` and `guardrails-read.sh --id`
-(where the bank spools its counters, after the next flush).
+(where the bank spools its counters, after the next flush). The print reads them from the bank's counter sidecar where it
+holds the record, else from the record's own block (`utilization_of`).
 
 A lookup that raises `retrieval_count` names its lines in its row of the retrieval trace (`line_ids`), for a Mind with a body
 only. `act` joins them to the same look at the body log the result asks use. The act is the aspire the Mind sent last, by the
@@ -284,8 +306,10 @@ verdict `evidence`. The send has to be known because a body goes on with a stand
 counting after the event asks are used up, and stops at the first count the daemon refuses.
 
 **The run's line.** With the counts `act` also keeps this run's record and one line that states its share (`status --json`,
-`uses_run`; `session/body-manners.json`, `uses_run.line`): `lines handed back this run: 4, followed by an act: 3 (75%), by
-one that worked: 2`. It is as of the last `act` that read new entries of the body log. A DEV run's report quotes it.
+`uses_run`; `session/body-manners.json`, `uses_run.line`): `kept lines handed back this run: 4, followed by an act: 3 (75%), by
+one that worked: 2`. Only the lines the print can hand the Mind are in it, its kept lines and lessons; a lookup hands back
+other lines too, and each of those is still counted on itself. It is as of the last `act` that read new entries of the body
+log. A DEV run's report quotes it.
 
 **The loop's own looks** (`own_look`, g-391-386). The body's tool counts the Mind's reads of its log and refuses the one past the
 hourly ceiling, and it leaves one form out: `log` with `--since`, `--log-id` and `--max 1`. Every look the loop makes for itself asks
@@ -358,6 +382,19 @@ that has landed (the goal pending and unclaimed), nor while a stop is requested,
 that cannot be read, a home without its keys). A round that was asked earns no early return (`standing-goal-recall.py`), so the
 question cannot buy a round. Known limits: where several characters share one world another's finding counts, and a finding that
 lands after its round's close counts for the next.
+
+### Look it up before you answer a person (g-391-228)
+
+A line in a Mind's prompt asks it to look up what it knows before it answers a person, and a graded run followed it for
+1 message of 12. A person's message arrives in the middle of a turn, where the runtime runs no prompt hook, so the ask rides
+the model calls themselves. `person-ask-hook.sh` is the runtime's `PreLLMCall` hook, declared in `.zakcode/settings.json`
+(Claude Code never reads it): while a person's newest message (`[user message`) has had no lookup and no answer in the
+Mind's turns since, the call carries `PERSON_ASK`, on at most `ASK_TURNS` turns. A lookup is `retrieve.sh`,
+`character-recall.sh`, `Skill(respond)` or `read_rule`. An answer is words of the Mind's own, a speech verb of the body
+(`say`, `whisper`, `shout`) or `Skill(notify-user)`. The hook reads the transcript and of the message only its opener, writes no
+state, is inert without a body and never fails a call: it prints nothing and exits 0 when anything goes wrong. It is imported,
+not run as a script, so a call costs a read of cached bytecode. The runtime hands a hook's words to the model as untrusted
+background text, so the ask says what is pending, names the Mind's own rule and gives the command.
 
 ## 4. The selector contract
 
@@ -434,6 +471,11 @@ minutes nor repeats a reaction's offer.
     lookup. So a line the Mind uses only from those is never counted as used, and one that is never looked up is never left out
     for its counts, only for newer lines.
 14. One lookup hands back many lines, and each of them is counted, read or not.
+15. On the local backend nothing drains a counter spool (`utilization-flush.py` runs only from the own-cloud sync thread).
+    A daemon there with `UTILIZATION_COUNTERS_SPOOLED` set counts into the spool, and no reader sees those counts (g-378-19740).
+16. The person ask reaches a model only on the calls the runtime sends its hooks' text with. A runtime that leaves hook text
+    out of some calls (to keep a provider's cache) asks on the others. Words the Mind writes while it works count as its
+    answer, so a note to itself after a message ends the ask.
 
 ## 7. When the small loop is deleted (g-391-339)
 
@@ -451,6 +493,8 @@ not one of them: the small loop calls this module for it, so its half goes with 
 
 ## 8. Tests
 
+`test_person_ask_hook.py` runs the person ask's hook as the harness does (no agent name, no session id) and pins its
+declaration.
 `test_body_manners.py` pins each rule above and the control (no body: every entry point inert, nothing written),
 parity with the small loop, the selector in both directions with the symmetry invariant, the battery row, the init
 scripts, a wait left over from an earlier run, an aspire that no goal records in each state it can be in, one whose goal was

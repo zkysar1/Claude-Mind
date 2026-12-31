@@ -113,19 +113,17 @@ def _strip_leading_label(reference):
 
 
 # ---------------------------------------------------------------------------
-# Title minting ()
+# Title minting
 # ---------------------------------------------------------------------------
-# The DETECTION half of this gate is deliberately untouched by everything in
-# this section. What was wrong was the MINTING half: the title was a raw
-# `match_text[:50]` slice that begins AT the trigger keyword, so a sentence
-# REPORTING a finished diagnosis became an imperative HIGH blocker —
-# "Unblock: Fix ROOT CAUSE, measured not assumed: core/config/veri…".
-# Measured population (, world queue): 26 gate-filed goals, 22 HIGH,
-# 10 (38%) terminally `skipped`.
+# A keyword match is a lead, never proof that something is needed now, so nothing here
+# files HIGH or an `unblock:` origin: those are the two ways past the intake check
+# (gates/intake_route.py), which parks everything this gate files. Until 2026-12-26 a
+# match on "root cause" or "bug in" became a HIGH "Unblock: Fix <sentence>" goal;
+#  measured 22 HIGH among 26 filed, and 10 of the 26 ended `skipped`.
 TITLE_MAX_CHARS = 50
-TITLE_MIN_SUBSTANCE_ALNUM = 10
 
-HIGH_SIGNAL_TYPES = frozenset({"root_cause", "bug_identified", "investigation_finding"})
+#: patterns that name a defect: a question to look into. The others name an idea.
+DEFECT_TYPES = frozenset({"root_cause", "bug_identified", "investigation_finding"})
 
 # The `--scan-outcome-note` (idea-capture) lane scans ONLY this set. .
 #
@@ -154,30 +152,7 @@ HIGH_SIGNAL_TYPES = frozenset({"root_cause", "bug_identified", "investigation_fi
 # that instead (measured on : the match moved from "defect in my own
 # predicate: `_board_paths" to "DEFECT IN MY FIX, and this is the part worth…").
 # The window is not the lever; the lane's pattern set is.
-#
-# This EXTENDS  (see TITLE_MAX_CHARS above) rather than contradicting
-# it: that goal repaired title MINTING for this same class and its repair holds,
-# but the 26/26 sample shows minting repair alone could not fix a lane whose
-# inputs are categorically wrong.
 OUTCOME_NOTE_LANE_TYPES = frozenset({"deferred_idea"})
-
-# Connectives left dangling once the trigger phrase is removed ("root cause
-# ->is that<- the handler drops the fence").
-_LEADING_CONNECTIVE_RE = re.compile(r"^[\s,;:.\-—]+")
-_LEADING_COPULA_RE = re.compile(r"^(?:is|was|were|are)\s+(?:that\s+)?", re.IGNORECASE)
-
-# A diagnosis already ESTABLISHED is not an open blocker. These verbs standing
-# immediately after the trigger mark a note reporting a FINISHED diagnosis
-# ("root cause identified exactly", "ROOT CAUSE, measured not assumed") rather
-# than one naming live work. This is deliberately trigger-LOCAL: 
-# measured that a note-level veto (e.g. "the note cites a guardrail id") is far
-# too broad and trades this precision defect for a recall one. A genuinely open
-# finding reads "root cause IS x" / "root cause: x", which no verb here matches.
-_ESTABLISHED_RE = re.compile(
-    r"^(identified|confirmed|measured|established|found|traced|determined"
-    r"|diagnosed|isolated|located|understood|known|proven|verified)\b",
-    re.IGNORECASE,
-)
 
 
 def _truncate_on_word_boundary(text, limit=TITLE_MAX_CHARS):
@@ -209,47 +184,13 @@ def _truncate_on_word_boundary(text, limit=TITLE_MAX_CHARS):
     return cut.rstrip(" ,;:.-—") + "…"
 
 
-def _strip_leading_connective(text):
-    """Strip punctuation and copulas the trigger removal left dangling."""
-    out = (text or "").strip()
-    prev = None
-    while out != prev:
-        prev = out
-        out = _LEADING_COPULA_RE.sub("", _LEADING_CONNECTIVE_RE.sub("", out)).strip()
-    return out
-
-
 def mint_title(signal, match, source_goal):
-    """Return (title, priority, origin_prefix) for one signal.
+    """Return (title, origin_prefix) for one signal."""
+    if signal["type"] in DEFECT_TYPES:
+        return (f"Investigate: {source_goal} reports {_truncate_on_word_boundary(match)}",
+                "investigate:")
+    return f"Idea: {match}", "idea:"
 
-    The title is AUTHORED from the finding's substance — the match minus the
-    trigger phrase that detected it — never the raw slice that opens on the
-    keyword. Three shapes are refused as HIGH `Unblock: Fix …` titles:
-
-      * a slice truncated mid-token (fixed by `_truncate_on_word_boundary`);
-      * a bare trigger with nothing after it ("Unblock: Fix Root cause");
-      * a past-tense ESTABLISHED diagnosis, which reports closed work.
-
-    The refused ones are NOT dropped — dropping them would be the recall loss
-    g-115-9247 warns against. They file as MEDIUM `Investigate:` naming the
-    source goal, so a reader can open the note and decide. The raw match rides
-    along in that title to keep it distinguishable for `_title_similar` dedup.
-    """
-    if signal["type"] not in HIGH_SIGNAL_TYPES:
-        return f"Idea: {match}", "MEDIUM", "idea:"
-
-    substance = _strip_leading_connective(
-        _sanitize_fragment(signal.get("substance") or "") or match
-    )
-    nameable = len(re.sub(r"[^A-Za-z0-9]", "", substance)) >= TITLE_MIN_SUBSTANCE_ALNUM
-    if nameable and not _ESTABLISHED_RE.match(substance):
-        return f"Unblock: Fix {_truncate_on_word_boundary(substance)}", "HIGH", "unblock:"
-    return (
-        f"Investigate: {source_goal} outcome note reports "
-        f"{_truncate_on_word_boundary(match)}",
-        "MEDIUM",
-        "investigate:",
-    )
 
 # Five structural signal patterns. Each is (name, match_pattern, resolution_filter_pattern).
 # match_pattern is compiled case-insensitive. resolution_filter_pattern is also
@@ -310,8 +251,7 @@ SIGNAL_PATTERNS = [
         # point of the gate for the idea-capture lane (scan-outcome-note): the
         # recommendation an agent writes into outcome_notes and then forgets.
         #
-        # Idea MEDIUM, never HIGH (make_child_goal: not in high_signal_types) —
-        # a recommendation is a lead, not a confirmed bug.
+        # It files an Idea: a recommendation is a lead, not a confirmed bug.
         #
         # DELIBERATELY ANCHORED on an explicit label-colon, a "recommend +
         # gerund/that", an explicit "file/create/open/add ... goal(s)" verb
@@ -450,30 +390,8 @@ def scan_signals(insight_text, allowed_types=None):
                     extra={"decision_path": "degenerate-match"},
                 )
                 continue
-            # Title-minting inputs (). DETECTION IS UNCHANGED — these
-            # are additional fields on an already-emitted signal, read only by
-            # mint_title. `substance` is the match MINUS its trigger phrase, so
-            # the title can be authored from what the finding SAYS instead of
-            # opening on the keyword that detected it.
-            #
-            # The trigger span is derived from the pattern's OWN last capturing
-            # group, never from a second hand-kept copy of the trigger words: a
-            # re-listed copy drifts out of sync with SIGNAL_PATTERNS the moment
-            # either side changes, and nothing fails when it does (guard-2190).
-            # The five patterns close their trigger alternation at group 1 or 2;
-            # a groupless pattern (deferred_idea) yields "" and mint_title falls
-            # back to the full match, which is correct — it is not a HIGH type.
-            substance = (
-                match_text[m.end(match_re.groups) - m.start():]
-                if match_re.groups
-                else ""
-            )
             reference = _truncate_on_word_boundary(reference)
-            signals.append({
-                "type": name,
-                "match": reference,
-                "substance": _sanitize_fragment(substance),
-            })
+            signals.append({"type": name, "match": reference})
             # Pattern matched + resolution filter passed → this becomes a
             # child goal. "block" in telemetry semantics = gate fired and
             # caller acted on it ().
@@ -579,14 +497,11 @@ def make_child_goal(signal, source_goal, source_category, insight_text):
     # title carrying an embedded newline breaks display, token-overlap dedup, and
     # every line-oriented consumer downstream.
     match = _strip_leading_label(_sanitize_fragment(signal["match"]))
-    # Title authoring lives in mint_title () — see its docstring for
-    # which fragment shapes are refused a HIGH `Unblock: Fix …` title and why
-    # they are re-routed rather than dropped.
-    title, priority, origin_prefix = mint_title(signal, match, source_goal)
+    title, origin_prefix = mint_title(signal, match, source_goal)
     return {
         "title": title,
         "status": "pending",
-        "priority": priority,
+        "priority": "MEDIUM",
         "skill": None,
         "participants": ["agent"],
         "category": source_category,
@@ -798,7 +713,8 @@ def main():
         )
         return
 
-    # Step 3: dedup.
+    # Step 3: dedup, then ONE goal at most. The text is one goal's closing words, and the
+    # description carries all of it, so a second match in it needs no goal of its own.
     dedup_titles = load_dedup_titles(args.aspiration)
 
     created = 0
@@ -810,10 +726,11 @@ def main():
         if args.dry_run:
             print(f"▸ DRY-RUN: would create {goal_json['title']} in {args.aspiration}")
             created += 1
-            continue
+            break
         if dispatch_goal(goal_json, args.aspiration, args.source):
             print(f"▸ FINDINGS GATE: Created {goal_json['title']} in {args.aspiration} from {args.goal}")
             created += 1
+            break
 
     # Final machine-parseable summary line (state-update-audit reads this).
     print(f"findings_count={len(signals)} created={created}")

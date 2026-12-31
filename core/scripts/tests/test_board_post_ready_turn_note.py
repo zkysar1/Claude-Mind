@@ -51,6 +51,7 @@ def test_a_ready_names_its_pr_in_the_watch(tmp_path, monkeypatch):
     err = _run(tmp_path, monkeypatch, READY, "--channel", "coordination", "--type", "ready")
     assert NOTE + b" --pr service#7" in err
     assert NOTE + b" --takeover 5 --pr service#7" in err
+    assert b"one merged in a set gets no TURN" in err  # : the watch ends on its merge record too
 
 
 @pytest.mark.parametrize("body,args", [

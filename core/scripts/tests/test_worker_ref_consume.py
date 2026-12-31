@@ -1953,6 +1953,32 @@ def test_merge_refused_by_dirty_tree_is_not_called_a_conflict(repo):
     assert (work / "a.txt").read_text() == "local\n", "the dirty file is untouched"
 
 
+def test_merge_refuses_a_ref_that_would_write_over_a_live_untracked_file(repo):
+    """: the ref was cut before main untracked an agent file and still changes it. A plain
+    merge reports modify/delete and writes the ref's copy over the live, ignored file (guard-7503)."""
+    work = repo["work"]
+    (work / "agents" / "alpha").mkdir(parents=True)
+    live = work / "agents" / "alpha" / "log.jsonl"
+    live.write_text("one\n")
+    _git(work, "add", ".")
+    _git(work, "commit", "-m", "track the log")
+    _git(work, "checkout", "-b", "carrier")
+    live.write_text("one\ncarrier\n")
+    _git(work, "commit", "-am", "carrier appends")
+    _git(work, "push", "origin", "carrier:refs/workers/alpha/sid-cccc")
+    _git(work, "checkout", "main")
+    (work / "agents" / ".gitignore").write_text("/*/log.jsonl\n")
+    _git(work, "rm", "-q", "--cached", "agents/alpha/log.jsonl")
+    _git(work, "add", "agents/.gitignore")
+    _git(work, "commit", "-m", "untrack the log")
+    live.write_text("one\nlive\n")
+    r = _consume(work, "--merge", "refs/workers/alpha/sid-cccc")
+    assert r.returncode == 1, (r.stdout, r.stderr)
+    assert "MERGE REFUSED" in r.stderr and "guard-7503" in r.stderr, r.stderr
+    assert not _has_merge_head(work)
+    assert live.read_text() == "one\nlive\n", "the live file is untouched"
+
+
 def test_real_merge_conflict_is_still_called_a_conflict(conflict_repo):
     """Positive control for the test above (guard-4166): the refused-merge
     branch must not swallow a genuine conflict, which DOES leave a MERGE_HEAD."""

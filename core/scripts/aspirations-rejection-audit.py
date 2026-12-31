@@ -13,7 +13,7 @@ source of truth shared with the gate. Do NOT inline the check.
 Run modes:
   --since-hours <N>      # only count events from the last N hours (default 24)
   --json                 # machine-readable JSON output
-  --transcripts-dir <p>  # override default Claude Code projects dir
+  --transcripts-dir <p>  # read this one folder instead
   --exit-on-hits         # exit 1 if any hits in window (cron regression shape)
 
 Wrapper goal usage (the "files an Investigate goal" part of Layer C lives
@@ -67,10 +67,8 @@ What it counts (per agent transcript):
 
 SID -> agent mapping uses the project root's `.active-agent-<SID>` files.
 
-Cross-platform note: the default transcripts dir is computed from project
-root by replacing `:` and `/` with `-`. Verified on Windows (Git Bash). On
-POSIX the convention may differ — pass `--transcripts-dir` explicitly if
-the default doesn't resolve.
+Without `--transcripts-dir` it reads this project's transcripts in every
+Claude Code settings folder of this machine (`_claude_records.project_dirs`).
 """
 
 import argparse
@@ -83,6 +81,7 @@ from pathlib import Path
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPT_DIR))
+from _claude_records import project_dirs  # noqa: E402
 from _swakeup_predicate import is_bad_slash_prefix  # noqa: E402
 
 REJECTION_NEEDLE = "can only be invoked by Claude"
@@ -192,18 +191,6 @@ def _health_ledger_ts(project_root, agent, cutoff):
     return out
 
 
-def _default_transcripts_dir(project_root: Path) -> Path:
-    """Claude Code transcripts dir for a given project root.
-
-    Convention: ~/.claude/projects/<dashified-path>, where the dashified path
-    replaces both `:` and `/` (and `\\`) with `-`. Example on Windows:
-        C:/path/to/my-repo -> C--path-to-my-repo
-    """
-    s = str(project_root.resolve()).replace("\\", "/")
-    dashified = s.replace(":", "-").replace("/", "-")
-    return Path(os.path.expanduser("~/.claude/projects")) / dashified
-
-
 def _parse_args():
     default_root = Path(__file__).resolve().parents[2]
     p = argparse.ArgumentParser(description=__doc__)
@@ -212,10 +199,7 @@ def _parse_args():
     p.add_argument("--project-root", type=Path, default=default_root)
     p.add_argument("--transcripts-dir", type=Path, default=None)
     p.add_argument("--exit-on-hits", action="store_true")
-    args = p.parse_args()
-    if args.transcripts_dir is None:
-        args.transcripts_dir = _default_transcripts_dir(args.project_root)
-    return args
+    return p.parse_args()
 
 
 def _load_agent_map(project_root: Path) -> dict:
@@ -336,14 +320,16 @@ def _scan_transcript(path: Path, cutoff: datetime) -> dict:
     }
 
 
-def _build_report(transcripts_dir: Path, project_root: Path,
+def _build_report(transcripts_dir, project_root: Path,
                   since_hours: int) -> dict:
+    """`transcripts_dir` None: this project's folder in every settings folder."""
+    dirs = [transcripts_dir] if transcripts_dir else project_dirs(project_root.resolve())
     cutoff = datetime.now(timezone.utc) - timedelta(hours=since_hours)
     sid_to_agent = _load_agent_map(project_root)
     per_agent = {}
     health_filtered = 0        # : high-conf gaps downgraded by ledger
     try:
-        files = sorted(transcripts_dir.glob("*.jsonl"))
+        files = sorted(p for d in dirs for p in d.glob("*.jsonl"))
     except OSError:
         files = []
     for path in files:
@@ -417,8 +403,8 @@ def _build_report(transcripts_dir: Path, project_root: Path,
         "total_health_ledger_filtered": health_filtered,
         "since_hours": since_hours,
         "cutoff_utc": cutoff.isoformat(),
-        "transcripts_dir": str(transcripts_dir),
-        "transcripts_dir_exists": transcripts_dir.exists(),
+        "transcripts_dir": ", ".join(str(d) for d in dirs),
+        "transcripts_dir_exists": any(d.exists() for d in dirs),
     }
     return {"totals": totals, "per_agent": per_agent}
 

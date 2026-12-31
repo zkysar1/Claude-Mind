@@ -147,7 +147,7 @@ these; a rename here needs a matching change there:
 |---|---|
 | `Decide:`, `USER DIRECTIVE:`, `USER:`, `PARKED tracker:` | `gates/user_leg_scope.py` `DECISION_TITLE_PREFIXES` |
 | `Investigate:`, `Maintain:`, `Idea:`, `Unblock:`, `Apply:` → origin signal | `gates/origin_signal.py` `_AUTO_DERIVE_MAP` |
-| `Residual:` | `gates/residual_work.py` |
+| `Residual:` | `precheck-eval.py` (the cycle detector leaves these skips out) |
 | `Question:` | `_pending_question_goal.py` |
 | `Forge skill:` | `mind_api/src/endpoints/aspirations_write.py` `_is_forge_goal` |
 | `Maintain: drain ` | `_drain_title.py` |
@@ -156,9 +156,8 @@ these; a rename here needs a matching change there:
 | `Apply:`, `Fix:`, `Maintain:`, `Investigate:`, `Verify:`, `Idea:`, `Forge:` → commit type | `iteration-commit.sh` |
 | `Unblock: ... for <goal-id>`, only on goals with no `unblock:<goal-id>` origin signal | Unblock dedup in `aspirations_write.py` and `aspirations.py`; `unblock-parent-status-sweep.py` (after the origin signal) |
 | deployment prefixes | `gates/capability_route.py` `TITLE_PREFIX_ROUTES` |
-| `Apply: <verb>` → the kind of a board-sweep goal | `apply_goal_done.py` `apply_kind` |
 | a producer's fixed title shape, for skipped condition reports | `precheck-eval.py` `_CONDITION_REPORT_TITLES` (the cycle detector; `origin_signal` is not in its projection) |
-| goal ids in an audit's title or description | `audit_open_coverage.py`, `defer-drift-check.py` `_audit_members` (audits filed before 2026-12-11 list their members in the title too) |
+| goal ids in an audit's title or description | `audit_open_coverage.py` (audits filed before 2026-12-11 list their members in the title too) |
 
 An Unblock goal's key is its origin signal, `unblock:<goal-id>`
 (`gates/capability.py` `unblock_target`), since 2026-12-11. The title form above
@@ -182,29 +181,27 @@ full text stays in the description.
 |---|---|---|
 | capability gate (Layer D) | `Unblock: <action> — <title of the goal it unblocks>` | `origin_signal: unblock:<goal-id>` |
 | blocker filing, `create-blocker.py` | `Unblock: <failure reason>`, else `Unblock: clear the <skill> failure` | `origin_signal: unblock:<goal-id>` |
-| board-insight sweep, `insight-trigger-sweep.py` | `Apply: <verb> — <post's first line>`, else the affected goal's title, else `Apply: <verb>` | `origin_signal: insight_trigger:<msg-id>` |
-| drift sweep, `defer-drift-check.py` | `Investigate: [N] defer date(s) passed — <most overdue goal's title>` | member list in the description |
 | reason-less lane, `reason-less-blocked-check.py` | `Investigate: [N] blocked goal(s) name no blocker — <first goal's title>` | member list in the description |
 | closure sweep, `completed-not-committed-sweep.py` | `Investigate: <flagged goal's title> — stranded, PR unmerged` (or `— commit not pushed`) | `origin_signal`, per flagged goal |
 | failed-deploy gate, `pending-deploys-gate.sh` | `Unblock: fix the <repository> deploy` | `origin_signal: unblock:pending-deploy-<sha>` |
 
 The closure sweep puts the flagged goal first because it keeps many goals open at
 once, and titles sharing their first 40 characters read as one goal (rule 6).
-The two audits are batches, one open at a time as a rule, so their count leads.
+The audit is a batch, one open at a time as a rule, so its count leads.
 
 **Identical titles.** The duplication gate refuses a title equal to an open
 goal's (`title_exact`). Titles no longer carry an id that made each one unique,
 so two filings can now collide. The audits retry once with an audited
-duplication override, and the board sweep files with `--override-all`. The
-closure sweep retries once with an audited override when the refusal matched only
-by title and every matched open goal has an `origin_signal` other than this
-flagged goal's own key, whichever script filed it: it has already deduped on its
-own key, so the match is not a duplicate. The override names the goals it clears,
-so the gate still refuses any other match, such as a twin filed between the
-refusal and the retry. Any other refusal, including a match on a goal with no
-`origin_signal`, goes in its filing report. The deploy gate keeps one Unblock per
-repository: a later failed commit stays in its ledger, which keeps closures
-not-clean, and files when the open Unblock closes.
+duplication override. The closure sweep retries once with an audited override
+when the refusal matched only by title and every matched open goal has an
+`origin_signal` other than this flagged goal's own key, whichever script filed
+it: it has already deduped on its own key, so the match is not a duplicate. The
+override names the goals it clears, so the gate still refuses any other match,
+such as a twin filed between the refusal and the retry. Any other refusal,
+including a match on a goal with no `origin_signal`, goes in its filing report.
+The deploy gate keeps one Unblock per repository: a later failed commit stays in
+its ledger, which keeps closures not-clean, and files when the open Unblock
+closes.
 
 ## Known gaps and follow-ups
 
@@ -216,12 +213,10 @@ not-clean, and files when the open Unblock closes.
   here names the other two. They need the same change wherever they are written.
 - **Producers here that still write ids into titles.** Goal ids:
   `cargo-cult-detector.py` (its duplicate check also reads the title),
-  `recurring-starvation-check.py`, `streak-break-reflector.py`,
-  `gates/closure_evidence.py` (`Residual: ... (from <goal-id>)`) and
-  `insight-trigger-gate.py`. A message id: the sweep's `Audit-stale:` goals. A
-  hash: `agent-watchdog.py`'s Body-hold probe. A path: `health-revert.py`. Fix
-  each before its rule refuses; the report's `site` and `origin_signal` columns
-  show which producer wrote a title.
+  `recurring-starvation-check.py` and `streak-break-reflector.py`. A hash:
+  `agent-watchdog.py`'s Body-hold probe. A path: `health-revert.py`. Fix each
+  before its rule refuses; the report's `site` and `origin_signal` columns show
+  which producer wrote a title.
 - **Look-alike titles do not make goals duplicates.** A run of open goals with
   the same start is usually one script's template (one goal per review verdict,
   one per alarm), and each can be a different event. Merge two goals only after

@@ -490,9 +490,8 @@ def test_the_seed_measures(cli, world, capsys):
     assert all('"%s"' % p in sweep for p in cli.SWEEP_ORIGINS), "the sweep files its findings under these origins"
 
 
-def test_a_commit_already_on_its_branch_no_longer_waits(cli, world, tmp_path, capsys):
-    """: two commits that had reached main kept the reading up because their carrier goal stayed open."""
-    from gates import uncommitted_work as gate
+def _svc_repo(tmp_path):
+    """A clone of a bare origin with three branches off main: one merged, one squash-merged, one still open."""
 
     def git(*args, cwd):
         return subprocess.run(["git", "-C", str(cwd), *args], check=True, capture_output=True, text=True).stdout.strip()
@@ -521,11 +520,14 @@ def test_a_commit_already_on_its_branch_no_longer_waits(cli, world, tmp_path, ca
     git("merge", "-q", "--squash", "squashed", cwd=repo)
     git("commit", "-q", "-m", "squashed (#2)", cwd=repo)
     git("push", "-q", "origin", "main", cwd=repo)
+    return repo, tips
 
-    (world / "delivery-repos.yaml").write_text('roots:\n  - "%s/*"\n' % repo.parent.as_posix(), encoding="utf-8")
+
+def _carried_rows(world, rows):
+    """One close-gate row per (recorded path, sha, days old), each carried by the open goal g-7-2."""
+    from gates import uncommitted_work as gate
+
     goals(world, {"id": "g-7-2", "status": "pending"})
-    rows = [("/nowhere/gone", "0" * 40, 4), (str(repo), "1" * 40, 6), (str(repo), tips["open"], 5),
-            (str(repo), tips["merged"], 30), ("C:\\work\\svc", tips["squashed"], 20)]  # recorded on another box
     for path, sha, _ in rows:
         gate._log_override(world, "tester", "g-7-9", "x", [], own_commits={
             "kind": "carried-by", "carrier": "g-7-2", "why": None, "commits": ["%s:%s" % (path, sha)]})
@@ -533,9 +535,31 @@ def test_a_commit_already_on_its_branch_no_longer_waits(cli, world, tmp_path, ca
     written = [json.loads(ln) for ln in ledger.read_text(encoding="utf-8").splitlines()]
     ledger.write_text("".join(json.dumps(dict(r, ts=(NOW - timedelta(days=age)).isoformat())) + "\n"
                               for r, (_, _, age) in zip(written, rows)), encoding="utf-8")
+
+
+def _oldest_unlanded(cli, world, capsys):
     code = cli.cmd_measure(cli.World(str(world), NOW), type("A", (), {"name": "oldest-unlanded-days"})())
-    assert (code, capsys.readouterr().out.strip()) == (0, "6"), \
+    return code, capsys.readouterr().out.strip()
+
+
+def test_a_commit_already_on_its_branch_no_longer_waits(cli, world, tmp_path, capsys, monkeypatch):
+    """: two commits that had reached main kept the reading up because their carrier goal stayed open."""
+    repo, tips = _svc_repo(tmp_path)
+    monkeypatch.setattr(cli, "_box_repos", lambda: {})
+    (world / "delivery-repos.yaml").write_text('roots:\n  - "%s/*"\n' % repo.parent.as_posix(), encoding="utf-8")
+    _carried_rows(world, [("/nowhere/gone", "0" * 40, 4), (str(repo), "1" * 40, 6), (str(repo), tips["open"], 5),
+                          (str(repo), tips["merged"], 30), ("C:\\work\\svc", tips["squashed"], 20)])  # recorded on another box
+    assert _oldest_unlanded(cli, world, capsys) == (0, "6"), \
         "merged and squashed commits have landed; an open branch, a sha no checkout holds and an unknown repo still count"
+
+
+def test_a_box_whose_delivery_list_misses_reads_its_own_checkouts(cli, world, tmp_path, capsys, monkeypatch):
+    """: the delivery list named one box layout, so elsewhere a landed commit kept counting."""
+    repo, tips = _svc_repo(tmp_path)
+    monkeypatch.setattr(cli, "_box_repos", lambda: {"svc": repo})
+    (world / "delivery-repos.yaml").write_text('roots:\n  - "/elsewhere/*"\n', encoding="utf-8")
+    _carried_rows(world, [("/elsewhere/svc", tips["merged"], 30), ("/elsewhere/svc", tips["open"], 5)])
+    assert _oldest_unlanded(cli, world, capsys) == (0, "5"), "the merged commit has landed; the open one still counts"
 
 
 def test_the_owner_question_measure_counts_only_what_waits_on_the_owner(cli, world, capsys, monkeypatch):

@@ -146,7 +146,7 @@ def test_the_spawn_hands_the_tail_no_stdio_and_an_absolute_bash():
     launcher = _launcher_code(text)
     for stream in ("stdin", "stdout", "stderr"):
         assert f'"{stream}": subprocess.DEVNULL' in launcher, stream
-    assert "0x00000008 | 0x00000200" in launcher and "start_new_session" in launcher
+    assert "0x08000000 | 0x00000200" in launcher and "start_new_session" in launcher
     # A bare `bash` from Windows Python resolves System32's WSL launcher (rb-247).
     assert '_ss_bash="$BASH"' in text
     spawn = next(ln for ln in text.splitlines() if SPAWN in ln)

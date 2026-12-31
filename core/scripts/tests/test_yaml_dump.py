@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import ast
 import datetime
+import os
 import random
 import re
 import sys
@@ -78,14 +79,42 @@ def test_random_texts_read_back():
     reads_back([{"t": "".join(rng.choices(pieces, k=rng.randrange(1, 90)))} for _ in range(3000)])
 
 
-def test_half_a_character_pair_is_still_written_and_read_and_it_is_said_once(monkeypatch, capsys):
-    monkeypatch.setattr(_yaml_dump, "_said", set())
-    data = {"slots": {"note": LONE, "after": "生活"}}
-    text = _yaml_dump.dump_text(data)
-    text.encode("utf-8")
+HALVES = [
+    LONE, "\ud83d", "\ude42", "\ud83d\ude42 as two halves", "\udc9d", "\\\ud83d", "\\\\\ud83d", "\\ud83d as letters \ud83d",
+    "'\ud83d'", "\"\ud83d\"", "key: \ud83d #", "\ud83d\n  \ud83d\n", ("word \ud83d " * 60) + "\\ ", "🙂\ud83d生",
+]
+
+
+@LIBYAML
+def test_half_a_character_pair_is_written_and_read_by_libyaml(monkeypatch, capsys):
+    monkeypatch.setattr(yaml.SafeDumper, "__init__", None)
+    monkeypatch.setattr(yaml.SafeLoader, "__init__", None)
+    data = {"slots": {"half": HALVES, "letters": ["\\ud83d", "a \\\\uD83D"], "after": "生活"}, LONE: 1}
+    text = _yaml_dump.dump_text(data).encode("utf-8").decode("utf-8")
     assert shape(safe_load(text)) == shape(data)
-    _yaml_dump.dump_text(data)
-    assert capsys.readouterr().err.count("slow emitter") == 1
+    assert capsys.readouterr().err == ""
+
+
+def test_half_a_character_pair_reads_back_anywhere():
+    for value in HALVES:
+        reads_back({"list": [value], "map": {value: value}, "after": VALUES["unicode"]})
+
+
+def test_random_texts_with_half_pairs_read_back():
+    rng = random.Random(733)
+    pieces = [" ", "\n", ": ", " #", "- ", "'", '"', "\\", "\\\\", "\\u", "\\ud83d", "ud83d", "U", "é", "🙂", "a", "word", "0",
+              "\x85", "\ud83d", "\ude42", "\udfff", "\ud800"]
+    reads_back([{"t": "".join(rng.choices(pieces, k=rng.randrange(1, 60)))} for _ in range(3000)])
+
+
+@pytest.mark.parametrize("taken", ["\U0010d83d", "\\U0010D83D", "\\U0010dfff"], ids=["character", "letters", "lower case"])
+def test_a_text_that_holds_the_stand_in_itself_goes_the_slow_way_and_it_is_said_once(taken, monkeypatch, capsys):
+    monkeypatch.setattr(_yaml_dump, "_said", set())
+    reads_back({"a": taken})  # alone it is an ordinary text
+    assert capsys.readouterr().err.count("slow emitter") == (0 if hasattr(yaml, "CSafeDumper") else 1)
+    for _ in range(2):
+        reads_back({"a": taken, "b": LONE})
+    assert capsys.readouterr().err.count("slow emitter") == (1 if hasattr(yaml, "CSafeDumper") else 0)
 
 
 @LIBYAML
@@ -125,9 +154,11 @@ def test_the_service_and_the_script_write_the_same_bytes(tmp_path):
 # Found by reading the sources, not from a list: a list cannot name the writer it forgot (two were).
 
 REPO = CORE_SCRIPTS.parent.parent
-NAMES_THE_FILE = re.compile(r"working-memory\.yaml|wm_path|WM_PATH")  # also inside a longer name
+NAMES_THE_FILE = re.compile(r"working-memory\.yaml|wm_path|WM_PATH|write_wm|read_wm")  # also inside a longer name
 #: What puts the text into the file: the helper itself, or the one writer of the scripts and that of the service.
-WRITES = {"dump_text", "write_yaml", "_write_wm"}
+#: write_wm is the wm.py entry point the scripts call (compact-restore-slots, interrupt_task, infra-health).
+#: _write_yaml_atomic is body-merge's own atomic writer, called by capture_fast_lane via the bmg alias.
+WRITES = {"dump_text", "write_yaml", "_write_wm", "write_wm", "_write_yaml_atomic"}
 #: Programs that name the file and dump YAML, but not into it. Add one only after reading where its text goes.
 DUMPS_ELSEWHERE = {
     "core/scripts/_yaml_dump.py": "the helper itself",
@@ -140,20 +171,49 @@ DUMPS_ELSEWHERE = {
 
 def _programs():
     for top in ("core", "mind_api/src", ".claude"):
-        for path in sorted((REPO / top).rglob("*.py")):
+        found = []
+        for dirpath, dirnames, filenames in os.walk(REPO / top):
+            # core/logs is run output, not program source: a box with a scratch archive holds
+            # half a million .py files there, and one dangling link stops the read.
+            if Path(dirpath) == REPO / "core":
+                dirnames[:] = [d for d in dirnames if d != "logs"]
+            found += [Path(dirpath) / f for f in filenames if f.endswith(".py")]
+        for path in sorted(found):
             source = path.read_text(encoding="utf-8", errors="replace")
             if "tests" not in path.parts and NAMES_THE_FILE.search(source):
                 yield path.relative_to(REPO).as_posix(), ast.parse(source)
 
 
 def _yaml_calls(tree, names):
-    return [n for n in ast.walk(tree) if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
-            and n.func.attr in names and isinstance(n.func.value, ast.Name) and n.func.value.id.strip("_") == "yaml"]
+    """yaml.safe_load / yaml.load / yaml.dump / ... — attribute form, and the bare
+    `safe_load(...)` a `from yaml import safe_load` brings into scope (echo's gap 2).
+
+    A bare name is only a yaml call when it is bound to the yaml module's function,
+    not to a lookalike: `from _yaml_load import safe_load` is the FAST loader and
+    `load = getattr(module, "load_budget")` is not yaml at all."""
+    slow_bindings = set()  # only names bound to a real `from yaml import ...` count
+    for n in ast.walk(tree):
+        if isinstance(n, ast.ImportFrom) and n.module == "yaml":
+            for a in n.names:
+                if a.name in names:
+                    slow_bindings.add(a.asname or a.name)
+    out = []
+    for n in ast.walk(tree):
+        if not isinstance(n, ast.Call):
+            continue
+        f = n.func
+        if isinstance(f, ast.Attribute):
+            if f.attr in names and isinstance(f.value, ast.Name) and f.value.id.strip("_") == "yaml":
+                out.append(n)
+        elif isinstance(f, ast.Name) and f.id in slow_bindings:
+            out.append(n)
+    return out
 
 
 def _writes(tree):
-    """Is one of WRITES called, plain or as wm.write_yaml?"""
-    return any(isinstance(n, ast.Call) and ast.unparse(n.func).removeprefix("wm.") in WRITES for n in ast.walk(tree))
+    """Is one of WRITES called — plain, as wm.write_yaml, as bmg._write_yaml_atomic,
+    or under any other module alias (the last segment is the name that matters)."""
+    return any(isinstance(n, ast.Call) and ast.unparse(n.func).split(".")[-1] in WRITES for n in ast.walk(tree))
 
 
 def test_every_writer_of_the_file_uses_the_helper():
@@ -166,10 +226,23 @@ def test_every_writer_of_the_file_uses_the_helper():
 
 
 def test_no_writer_reads_the_file_with_the_slow_loader_while_it_holds_the_lock():
-    """The pure loader needs 4 s for a 5 MB file, loop_state_cas_retry reads twice, and the lock lasts 10 s."""
+    """The pure loader needs 4 s for a 5 MB file, loop_state_cas_retry reads twice, and the lock lasts 10 s.
+
+    The flag is every safe_load/load call in a writer program, minus reads of files
+    that are NOT the working memory: cfg_path / ASPIRATIONS_CONFIG / monitor-probes.yaml
+    (infra-health), CHECKPOINT_PATH (compact-restore-slots), HEALTH_FILE and
+    infra-health.yaml (infra-health), and the unit manifest (capture_fast_lane).
+    A planted slow read of the WM itself — in any writer, by attribute or bare name —
+    still turns this red.
+    """
+    NOT_WM = ("cfg_path", "ASPIRATIONS_CONFIG", "monitor-probes", "HEALTH_FILE", "infra-health",
+              "health_file", "CHECKPOINT_PATH", "_MANIFEST_FILENAME", "manifest")
     slow = []
     for path, tree in _programs():
         if _writes(tree):
-            slow += ["%s:%d" % (path, c.lineno) for c in _yaml_calls(tree, ("safe_load", "load"))
-                     if "cfg_path" not in ast.unparse(c)]  # a small config file
+            source = (REPO / path).read_text(encoding="utf-8", errors="replace").splitlines()
+            for c in _yaml_calls(tree, ("safe_load", "load")):
+                window = "\n".join(source[max(0, c.lineno - 10):c.lineno + 5])
+                if not any(tok in window for tok in NOT_WM):
+                    slow.append("%s:%d" % (path, c.lineno))
     assert slow == []

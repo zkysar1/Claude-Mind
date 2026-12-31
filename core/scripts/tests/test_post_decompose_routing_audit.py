@@ -642,8 +642,8 @@ def test_g1351_floor_suppresses_nearzero_either_case(tmp_path, audit_mod):
 def test_g1351_insight_trigger_recursion_guard_no_file(tmp_path, audit_mod):
     """insight-trigger-derived goals carry author-curated routing (intended_agent
     set from the finding's requires_action_by tag), so the routing audit must
-    NOT re-audit them — doing so spawns routing-mismatch FPs that the
-    insight-trigger sweep re-files (self-perpetuation chain g-1346 -> g-1329 ->
+    NOT re-audit them — doing so spawned routing-mismatch FPs that the
+    insight-trigger sweep (retired 2026-12-26) re-filed (self-perpetuation chain g-1346 -> g-1329 ->
     g-1351/1353 -> g-1348/1352/1354). The guard fires before scoring, so even a
     goal whose text strongly matches another agent is suppressed."""
     project_root = _seed_project_root(tmp_path, {

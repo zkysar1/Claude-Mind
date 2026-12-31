@@ -49,6 +49,11 @@ predicates have released, and the selector, which evaluates every predicate per 
 the goal only where the pin passes. A state test that carries the tag stops gating the clear
 as well, so tag ONLY the which-box test.
 
+Any predicate may also carry `net_at: <naive UTC ISO time>`, its time limit (g-353-13847). From that
+time on the predicate passes even when its own test fails, with `observed_value.event_seen: false` and a
+`reason` that starts with `TIME LIMIT`. It says "look again now", never "the event happened". The
+writers set it on a stored wait on an event: § "Stored waits: the time limit".
+
 ### `file_exists_after`
 
 At least `min_count` files matching `path` must have a written-time ≥ the
@@ -181,11 +186,10 @@ over a gate that never ran, so the goal would read as kept while it starved.
 `selector_skip: true` tells the selector filter to ignore this predicate
 (still re-evaluated at the pre-claim re-check). Use when the command is slow
 enough that evaluating it every selector pass would thrash. It does NOT take
-the gate out of the defer sweeps: defer-drift-check and
-precondition-defer-recheck call `evaluate_all(..., include_skippable=True)`, so
-a skipped gate on a deferred goal still runs in those sweeps. A slow gate also
-needs `cache_ttl_minutes` (measured 2026-11-10: a skipped gate took 40 to 52 s
-cold and used up the deferrable battery's 100 s budget on each run, g-115-12792).
+the gate out of the defer sweep: precondition-defer-recheck calls
+`evaluate_all(..., include_skippable=True)`, so a skipped gate on a deferred
+goal still runs there. A slow gate also needs `cache_ttl_minutes` (measured
+2026-11-10: a skipped gate took 40 to 52 s cold, g-115-12792).
 
 `cache_ttl_minutes: N` (optional, default off) reuses this predicate's last
 result for N minutes instead of re-running the command. Use it when the command
@@ -596,15 +600,18 @@ APPROVE: two such scripts hid rejected goals from every walk for hours (g-378-19
 - type: review_verdict
   id: pc-review-verdict
   # goal_id: g-NNN-NN      # optional: the setter fills the goal the entry is stored on
-  # since: <ISO>           # optional: the setter fills the storing claim's claimed_at, else now
+  # since: <ISO>           # optional: the setter fills the moment the goal's own review was asked for
+                           # (review_requested), else the storing claim's claimed_at, else now
 ```
 
 - Store it with `goal-precondition-set.sh` or a not-due `worker-release.sh`
   `--predicate-file` (which stores it alone, no `defer_reason`).
-- A verdict written after the claim began passes at once, so a verdict that lands
-  while the releasing Body still holds the goal is not lost.
+- A verdict written after that moment passes at once, so a verdict that lands while the
+  releasing Body still holds the goal is not lost. The request counts and not the claim,
+  because a session that renews its claim moves `claimed_at` past a verdict that came
+  in between (g-353-13854).
 - A not-due release does not keep a goal whose verdict wait was unmet at store time
-  for its 12 h: the wait itself holds it until the verdict arrives.
+  for its 12 h: the wait itself holds it until the verdict arrives or the wait's time limit passes.
 - When a verdict is written, `close-review-verdict.py` also clears a
   `precondition_unmet:` defer written beside such a wait (through the defer sweep,
   with its guards), so the goal is offered on the next walk.
@@ -637,8 +644,8 @@ evaluate_all(predicates: list, *, mode="fail_fast", include_skippable=True) -> l
 PredicateResult with `passed=False` and a descriptive `reason`.
 
 Unknown types, malformed predicates, and evaluator errors all fail closed
-for the offending predicate only. The caller decides whether to block the
-goal on the result.
+for the offending predicate only, until its `net_at` if it carries one. The caller decides
+whether to block the goal on the result.
 
 ## Fail-Open Behaviour
 
@@ -646,9 +653,10 @@ goal on the result.
   skipped (neither blocks the goal nor causes a crash).
 - **Unknown predicate type** blocks the goal. Surface in
   `collect_blocked` diagnostics.
-- **Misconfigured predicate that never passes** still expires via the existing
-  `defer_reason_timeout_hours` fail-open (default 120h) in `goal-selector.py`.
-  A goal can't be blocked forever.
+- **A predicate that never passes** withholds its goal until its `net_at`, and for good when it carries
+  none (§ "Stored waits: the time limit" says which do not). `defer_reason_timeout_hours` does NOT end
+  it: that timeout ends a `defer_reason`, and the selector goes on evaluating the predicate after it.
+  Until 2026-12-26 this line claimed the opposite, and 75 stored waits of open goals had no end at all.
 
 ## Deferral Flow
 
@@ -666,8 +674,8 @@ goal on the result.
    defer_reason_set_at = "<now>"
    ```
 
-   The 120h `defer_reason_timeout_hours` fail-open protects against
-   misconfiguration.
+   `defer_reason_timeout_hours` (120h) ends the defer. What ends the predicate behind it, when its
+   event does not come, is its own `net_at`.
 
 3. **Auto-clear sweep** — runs in `aspirations-precheck` Phase 0.5b.3, once
    per loop iteration. For any goal whose `defer_reason` starts with
@@ -687,6 +695,12 @@ adds the entry or replaces the one with the same `id`, and reads back that nothi
 moved. A goal whose `verification` is null or absent gets `{outcomes: [], checks: [],
 preconditions: [entry]}`; any other non-object is refused with rc 4 (g-115-16247).
 `--dry-run` also serves as a read-only check of a stored entry (`action: unchanged`).
+
+An entry whose check cannot START here (the shell's exit 126 or 127) is refused with rc 2 and the shell's
+own words: it would read as "not met yet" for ever and never see its event (g-353-13854; g-391-433 named a
+world script by its name in `core/scripts`). A script that is newer than this checkout is such a case too:
+pull first. A check that can run on one other machine only says `box_local: true`, and an entry beside a
+pin (`host_is` and the like) is not asked.
 
 **Writing the defer without freezing the goal.** `aspirations-update-goal.sh <goal>
 defer_reason "precondition_unmet: ..."` also reads a date in that text and stores it as
@@ -725,10 +739,12 @@ runs its command) and every one rides every claim response. Three rules bound th
   evaluates it, so a claim proves nothing about it), a `box_local: true` wait (its verdict is one box's
   or agent's, so a claim elsewhere proves nothing about it: it is retired only by id), a wait stored at
   or after the claim's start (stored DURING the claim being ended: a Body stores its gate before it
-  releases) and a string entry. A retire
-  that would START a not-due hold is skipped and noted: a spent wait anchored at or after the goal's
-  last not-due release is what lifts that 12 h hold (`reducer_selection_policy.goal_not_due_release_at`),
-  and a later release retires it.
+  releases; one that session has renewed since stays the same claim: the daemon marks the wait
+  `carried_at`), a wait whose time limit had passed when the claim began (the claim may rest on the
+  limit alone; it goes once the claim stored a wait on an event itself, which takes its place) and a string
+  entry. A retire that would START a not-due hold is skipped and noted: a spent wait anchored at or after
+  the goal's last not-due release is what lifts that 12 h hold
+  (`reducer_selection_policy.goal_not_due_release_at`), and a later release retires it.
 - **The cap.** `core/config/aspirations.yaml` `stored_waits.max_per_goal` bounds a goal's LIVE
   entries, everything in `preconditions` that is not spent. A write is refused only when it leaves the
   goal with more live entries than the cap AND more than it held (introduced-only), so a goal already
@@ -745,6 +761,56 @@ An id the goal does not hold is refused, and the read-back checks that everythin
 The READ-SURFACE line of `aspirations-claim.sh` counts the `verification` block in its total too, so a
 pile shows at claim time.
 
+### Stored waits: the time limit (g-353-13847)
+
+A failing stored wait withholds its goal at every selection, and nothing else ends it. A wait on an event
+that nobody was asked to bring about therefore hid its goal for good, important ones too. A wait on an
+event now gets an end, `net_at`, in the write that stores it (`time_limit` in
+`core/scripts/gates/net_backoff.py`):
+
+- **How long.** One step of the net-backoff ladder plus an hour, counted from the write: 24 h up to the
+  second not-due hand-back since the last progress entry, 48 h from the third, 96 h from the fifth, the
+  one about to follow counted in. A moment that the command itself names (`--net`, `$(date ...)` against
+  a time) is no end of the wait, because it may be one of two conditions that both have to hold: when it
+  lies ahead, the step counts from there.
+- **Who sets it.** `goal-precondition-set.sh` on the wait it stores; the daemon on every wait a goal is
+  filed with, alone or in a new aspiration, and on each new wait in a whole `verification` write (not when
+  an aspiration's `goals` are rewritten whole). The writer is told: a NOTE on stderr, or `warnings`. The
+  same wait stored again through the setter keeps a limit that is still ahead; one that has passed, is
+  missing, or was crossed by the goal's current claim starts anew. In a whole-block write it keeps what it
+  had.
+- **A wait on another goal** (`goal_completed_after`) holds past its limit for as long as that goal is open
+  (pending, in progress or blocked): what keeps it is looked for there. From its limit on it opens when that
+  goal ended without completing, was parked as a candidate, completed before the cutoff, or cannot be read.
+  Two goals that wait on each other stay shut past every limit; `dependency-cycle-check.py` finds those.
+- **Which waits get none.** One that ends by itself (`after_time`, `--safety-after`); a test of the box or
+  the agent (`box_local: true`, `host_is`, the platform and curriculum checks); a `selector_skip` or
+  `not_machine_checkable` entry; any wait of a recurring goal, whose interval is its gate; and a guard. Tag
+  a which-box or which-agent test `box_local: true`: without the tag its limit offers the goal to the very
+  box or agent the test keeps out.
+- **A guard** has to stay shut however long it takes ("production is on hold"). It says so itself:
+  `no_limit: "<why, and who ends it>"`. Anything in that field but words counts as nothing. The daily
+  stuck-goal list names each one that nobody has confirmed for a week; the same wait given to
+  `goal-precondition-set.sh` again confirms it (`confirmed_at`).
+- **What happens then.** The goal is offered again. Its claim looks once more, and when the event has still
+  not happened it prints `NO RECORD THAT THIS HAS HAPPENED` with the wait. The claimer finds who must act
+  (does that step, or finds or files the goal that does it), and waits on that goal with
+  `goal_completed_after` or `blocked_by`.
+- **What a hand-back does.** A wait on an event that the claimer stored takes the place of the ones whose
+  limit had passed when the claim began: those go. Without one (an `after_time` clock, a test of the box and a
+  guard are none) a not-due release says that the event is still to come, so the wait stays and its passed
+  limit moves one step of the ladder on. Any other kind leaves the goal offered.
+- **A limit proves nothing.** Whatever asks whether the event has happened (the defer sweep, the setter's
+  `holds_now`, the drift check, the release warning) evaluates the wait without its limit (`event_only`), so
+  a passed limit never clears a defer.
+- **Naming your own.** An entry may carry its own `net_at`. In the setter and in a whole-block write the net
+  backoff bounds it from below, like any clock; nothing bounds it from above, so a far date is the writer's
+  own choice. A completion check in a `verification` the daemon is given to store never keeps one, since a
+  check must not pass by waiting.
+
+A hold in words alone (`defer_reason: "precondition_unmet: ..."`, no stored wait) ends by the same ladder:
+goal-schemas.md § Deferred Goal Fields.
+
 ## Contrast with Other Mechanisms
 
 | Mechanism | What it expresses | Written when | Cleared when |
@@ -752,7 +818,7 @@ pile shows at claim time.
 | **Structured precondition** (this doc) | "This *declared* dependency must hold before I can start" | Goal template / creation time | Auto on predicate flip |
 | **Blocker** (CREATE_BLOCKER protocol) | "I was surprised by an infrastructure failure during execution" | Post-failure by the agent | Unblocking goal completes |
 | **`blocked_by`** | "This goal depends on another goal reaching terminal status" | Goal creation | Prereq goal completes |
-| **Free-text `defer_reason`** | "Some condition I can only describe in prose" | Manually or by LLM | Manually or 120h timeout |
+| **Free-text `defer_reason`** | "Some condition I can only describe in prose" | Manually or by LLM | Manually; `precondition_unmet:` after 24 to 96 h or at a moment it names; any other after 120 h |
 
 The four exist side by side. Preconditions are the right tool when the
 condition is declared up front AND machine-checkable. Blockers remain for

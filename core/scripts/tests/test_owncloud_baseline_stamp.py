@@ -224,20 +224,20 @@ def test_concurrent_different_path_stamps_both_survive(cloud, tmp_path, monkeypa
 
     monkeypatch.setattr(owncloud_sync, "_JOURNAL_FOLD_BYTES", 1)  # every append folds
     monkeypatch.setattr(owncloud_sync, "_FOLD_FAILED_AT", 0.0)
-    real_load = owncloud_sync._load_manifest_strict
+    real_read = owncloud_sync._read_manifest_files  # what the fold rebuilds the base from
     first_read = threading.Event()
     second_done = threading.Event()
     reads = []
 
-    def _slow_load():
-        m = real_load()
+    def _slow_read(strict):
+        m = real_read(strict)
         reads.append(threading.current_thread().name)
         if len(reads) == 1:
             first_read.set()
             second_done.wait(timeout=1.0)  # hold this fold's read open
         return m
 
-    monkeypatch.setattr(owncloud_sync, "_load_manifest_strict", _slow_load)
+    monkeypatch.setattr(owncloud_sync, "_read_manifest_files", _slow_read)
 
     errors = []
 
@@ -349,14 +349,14 @@ def test_identical_refresh_with_current_baseline_skips_the_manifest_rewrite(
     assert len(_read_manifest(tmp_path)) == 5
 
     saves, loads = [], []
-    real_save, real_load = owncloud_sync._save_manifest, owncloud_sync._load_manifest_strict
+    real_save, real_load = owncloud_sync._save_manifest, owncloud_sync._read_manifest_whole
     real_append = owncloud_sync._append_manifest_changes
     monkeypatch.setattr(owncloud_sync, "_save_manifest",
                         lambda m: (saves.append(1), real_save(m))[1])
     monkeypatch.setattr(owncloud_sync, "_append_manifest_changes",
                         lambda c: (saves.append(1), real_append(c))[1])
-    monkeypatch.setattr(owncloud_sync, "_load_manifest_strict",
-                        lambda: (loads.append(1), real_load())[1])
+    monkeypatch.setattr(owncloud_sync, "_read_manifest_whole",
+                        lambda strict: (loads.append(1), real_load(strict))[1])
 
     def _idents():  # the base and its journal: either may be absent
         return (owncloud_sync._file_ident(owncloud_sync._manifest_path()),

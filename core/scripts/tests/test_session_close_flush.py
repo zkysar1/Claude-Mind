@@ -99,6 +99,15 @@ def test_bad_args():
     assert scf.main(["--goal-id", "g"]) == 2
 
 
+def test_a_child_wrapper_does_not_inherit_msys_no_pathconv(tmp_path, monkeypatch):
+    """A child that inherits it hands its /c/... script path to Windows python unconverted, and the
+    read-back goes blind (rb-103455). Only a real child shows it: the Runner above is a fake."""
+    (tmp_path / "show.sh").write_text('printf "%s" "${MSYS_NO_PATHCONV-unset}"\n')
+    monkeypatch.setenv("MSYS_NO_PATHCONV", "1")
+    monkeypatch.setattr(scf, "SCRIPTS", tmp_path)
+    assert scf._run(["show.sh"]).stdout == "unset"
+
+
 def test_the_skill_calls_the_flush():
     skill = (SCRIPTS.parents[1] / ".claude/skills/encode-session/SKILL.md").read_text(encoding="utf-8")
     assert "session-close-flush.sh --goal-id encode-session" in skill

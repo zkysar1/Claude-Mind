@@ -33,7 +33,7 @@ model.
       $MIND_AGENT.
 
   publish --findings-file <json list> --source-tag <guard-343|g-248-07|g-248-08|user-invocation>
-          [--author <reviewed agent>]
+          [--author <reviewed agent>] [--record-files-json <json list> --record-snapshot <path>]
       Posts each finding (Phase 4.5's list, each object with the model's
       `body` added) through board-post.sh --channel findings --type finding,
       the body on stdin and the tags from tags_for (why each tag: its
@@ -44,6 +44,19 @@ model.
       tagged: each is named `REFUSED (<why>)` and the run exits 2, since an
       untagged or wrongly tagged post routes to nobody in silence
       (g-115-5265).
+      The two --record-* flags go together: one alone, or a list that is not
+      JSON, is usage (exit 2) before anything posts. With them, publish runs
+      `record` (as $MIND_AGENT) after the posts, only when every finding
+      landed, and prints one last line: `record: <record's JSON>`, `record:
+      not run (<why>)` (a refusal or a post that did not land, so nothing
+      claims coverage), or `record: FAILED (<why>) -- ...` (run `record`
+      alone). The record line never changes publish's exit code.
+      A publish that was not refused then appends one row to
+      agents/<agent>/fresh-eyes-code-features.jsonl (item 587, training data
+      for a later model; nothing reads it): the reviewed files with their
+      Phase 1 signatures, each finding's id, file, severity, probe dimension
+      and evidence (no prose), and HEAD. Fail-open: a failed log is one
+      stderr line and changes neither the lines above nor the exit code.
 
 Exit: 0 ok; 1 a read, the team-state write or a post failed (`failures` or
 the FAILED / NO-ID lines say which; the record step is fail-open for the
@@ -219,70 +232,28 @@ def tags_for(finding, source_tag, reviewed_agent=None):
     `user-invocation` (shape γ). Lets downstream auditors filter by trigger source.
     Raises ValueError for a finding it cannot tag (refuse_reason says why).
 
-    Moved from SKILL.md Phase 5, word for word:
+    Who reads the posts: `insight-trigger-scan.py`, each agent's own scan of the
+    findings channel, once per pass of its main loop (aspirations-select Phase 2.07).
 
-    Route via insight-trigger infrastructure (consumes via insight-trigger-gate.py).
-
-    `requires_action_by:` is LOAD-BEARING, not decoration. insight-trigger-gate.py
-    `_collect_triggers` SKIPS any trigger whose requires_action_by is absent, by
-    documented policy ("if requires_action_by is absent, BOTH agents see it and
-    neither is required to act — skip to avoid duplicate work"). This skill omitted
-    the tag, so its own findings were unroutable by the consumer its own Phase 5
-    names. Measured 2026-08-07 (alpha, uname -r 6.8.0-136-generic)
-    over the live findings channel, 5282 records: 1139 fresh-eyes-code posts, 496
-    carrying invalidates|constrains, and only 15 carrying requires_action_by: —
-    so 481 actionable findings were dropped in silence. Counterfactual on a real
-    post (msg-20260807-195917-alpha-5270): identical tags + requires_action_by:
-    → routes.
-
-    `affects:<file-path>` is NOT the blocker, contrary to what g-115-5265 was filed
-    claiming: the gate parses affects: with a generic prefix parser and extracted
-    the file path fine. (The sibling insight-trigger-sweep.py DOES require
-    affects:g-NNN-NN, but it drops these posts one clause earlier anyway — it needs
-    requires_action_by: AND action_type:, and neither is emitted here. See the
-    "Two consumers, two contracts" note below.)
+    `requires_action_by:` is LOAD-BEARING, not decoration. The scan skips a trigger
+    without it: a finding that names nobody is owed by nobody. This skill once
+    omitted the tag. Measured 2026-08-07 over the live findings channel, 5282
+    records: 1139 fresh-eyes-code posts, 496 carrying invalidates|constrains, and
+    only 15 carrying requires_action_by: — so 481 actionable findings were dropped
+    in silence (g-115-5265).
 
     α (own post-state-update files) and γ (user-directed): the author IS the
-    actor and is already present. The gate skips self-triggers by design
-    (`author == self_agent` → continue), so an address here would route to
-    nobody. Deliberately unaddressed — this is the "separated, recorded" half.
+    actor and is already present, so an address would ask the author to act on its
+    own post. Deliberately unaddressed — this is the "separated, recorded" half.
 
-    Two consumers, two contracts — know which one you are writing for (g-115-5265)
-
-    `insight_trigger` posts are read by two scripts with **deliberately different**
-    predicates. A finding that satisfies one is not thereby routed by the other, and
-    neither reports what it declined to admit — so a post that reaches nobody looks
-    exactly like a post with nothing to route.
-
-    | | `insight-trigger-gate.py` | `insight-trigger-sweep.py` |
-    |---|---|---|
-    | role | immediate, narrow severity | periodic, broader severity, idempotent |
-    | requires | `insight_trigger` + `requires_action_by:` + severity ∈ {invalidates, constrains} | `requires_action_by:` **and** `action_type:` |
-    | skips self-triggers | yes (`author == self_agent`) | no |
-    | parses `affects:` as | any string (generic prefix parser) | `^affects:(g-\d+-\d+)$` only |
-
-    **This skill writes for the GATE.** It emits no `action_type:`, so the sweep will
-    never admit its posts — that is intended, not a second bug to fix: the sweep is for
-    explicitly-addressed agent-to-agent routing, and a code-review finding is not that.
-
-    Consequences worth carrying:
-
-    - The gate is the reason `requires_action_by:` is mandatory above. It is also why
-      addressing a finding to yourself accomplishes nothing.
-    - An `affects:<file-path>` value survives the gate but has no goal to probe, so
-      `_act_on_trigger` files the Investigate goal with an
-      `affects target not found in any queue` warning. That is a **degraded**, not
-      broken, path. Emitting `affects:<goal-id>` instead — when the finding is
-      attributable to a specific goal — upgrades it to a real target-status re-probe
-      and suppresses the warning. Prefer the goal-id form when a goal is known.
-    - Do not "fix" the gap by widening the sweep's `AFFECTS_RE` to accept file paths.
-      That widens a matcher over a live corpus (guard-2201) whose fresh-eyes-code
-      population is ~1,100 posts, and it would not route a single additional finding,
-      because those posts fail the `action_type:` clause first. Measured, not assumed.
+    An `affects:<file-path>` value names no goal, so the scan lists the finding as
+    one it cannot place and never acks it as stale. Prefer `affects:<goal-id>` when
+    the finding is attributable to a goal: the note then lands on that goal, and a
+    finding about finished work is acked instead of acted on.
 
     Pinned by `core/scripts/tests/test_fresh_eyes_code_trigger_contract.py`, which
-    feeds this function's tag shape through the gate's own `_collect_triggers` and
-    carries a positive control proving the pre-fix shape was dropped.
+    feeds this function's tag shape through the scan itself and
+    carries a positive control proving the pre-fix shape is skipped.
     """
     why = refuse_reason(finding, source_tag, reviewed_agent)
     if why:
@@ -367,6 +338,144 @@ def publish(findings, source_tag, reviewed_agent=None):
     return lines, 0 if landed == len(tagged) else 1
 
 
+def publish_record(code, files, snapshot, agent):
+    """publish's `record:` line: Phase 5b's write, run only after a publish where every finding landed."""
+    if code == 2:
+        return "record: not run (nothing posted)"
+    if code != 0:
+        return ("record: not run (a post did not land: re-post the failed findings together without the "
+                "--record-* flags, then run `record` alone)")
+    try:
+        res = record(files, snapshot, agent)
+    except Exception as exc:  # noqa: BLE001 — the posts landed; the record is fail-open
+        res = {"failures": [f"{type(exc).__name__}: {exc}"]}
+    if res["failures"]:
+        return f"record: FAILED ({'; '.join(res['failures'])}) -- run `fresh-eyes-code-io.sh record` alone"
+    return "record: " + json.dumps(res)
+
+
+# agents/<agent>/: one row per publish that was not refused (item 587).
+FEATURES_NAME = "fresh-eyes-code-features.jsonl"
+TEXT_CHARS = 1000
+UNVERIFIED = " (citation unverified)"  # finding-snippet-check.py DOWNGRADE_NOTE
+
+
+def _sha16(text):
+    import hashlib
+    return hashlib.sha256(str(text).encode("utf-8", "replace")).hexdigest()[:16]
+
+
+def _head():
+    """HEAD at publish time, or None: best effort, never raises."""
+    try:
+        p = subprocess.run(["git", "rev-parse", "HEAD"], capture_output=True, text=True, timeout=10,
+                           cwd=str(PROJECT_ROOT))
+    except (OSError, subprocess.SubprocessError):
+        return None
+    head = (p.stdout or "").strip()
+    return head if p.returncode == 0 and re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", head) else None
+
+
+def _screen(fields, keys):
+    """_judgment_log.withhold, plus the signal log's extra key shapes (withheld by name too) and its mail rule
+    (each address becomes `[mail address]`); then each text is capped. Non-text values are read as JSON text."""
+    import _judgment_log as jl
+    from _fresh_eyes_features import EXTRA_KEY_SHAPES, MAIL
+    fields = dict(fields)
+    for k in keys:
+        v = fields.get(k)
+        fields[k] = v if v is None or isinstance(v, str) else json.dumps(v, sort_keys=True)
+    out = jl.withhold(fields, keys)
+    held = set(out.get("withheld", []))
+    for k in keys:
+        v = out.get(k)
+        if v is None:
+            continue
+        if any(p.search(v) for p in EXTRA_KEY_SHAPES):
+            out[k] = None
+            held.add(k)
+        else:
+            out[k] = jl.clip(MAIL.sub("[mail address]", v), TEXT_CHARS)
+    out.pop("withheld", None)
+    if held:
+        out["withheld"] = sorted(held)
+    return out
+
+
+def feature_row(findings, source_tag, reviewed_agent, rec_files, snapshot, agent_root, head, now=None):
+    """The row for one publish. The reviewed files carry their Phase 1 signature (no-snapshot when the snapshot
+    lacks one); the files that drew no finding are the negatives. Each finding keeps its id, file, severity,
+    probe_dimension and evidence, never its body or summary (the files are in git at `head`)."""
+    files, files_why = [], None
+    if rec_files is None:
+        files_why = "no --record-files-json: an empty target set, or a run that did not pass it"
+    else:
+        paths = _dedupe([f for f in rec_files if isinstance(f, str)])[:CAP]
+        if not paths:
+            files_why = "--record-files-json held no paths"
+        else:
+            sigs, files_why = snapshot_sigs(paths, snapshot)
+            files = [_screen({"path": p, "sig": sigs[p]}, ("path",)) for p in paths]
+    kept = []
+    for f in findings:
+        summary = f.get("summary")
+        kept.append(_screen({
+            "id_sha": _sha16(f["finding_id"].strip()), "finding_id": f["finding_id"].strip(),
+            "file": f.get("file"), "severity": f.get("severity"), "probe_dimension": f.get("probe_dimension"),
+            "evidence": f.get("evidence"),
+            "citation_unverified": isinstance(summary, str) and summary.endswith(UNVERIFIED),
+        }, ("finding_id", "file", "severity", "probe_dimension", "evidence")))
+    only = findings[0] if len(findings) == 1 else {}
+    row = {
+        "ts": (now or datetime.now()).strftime("%Y-%m-%dT%H:%M:%S"),
+        "agent": Path(agent_root).name if agent_root else None,
+        "source_tag": source_tag, "reviewed_agent": reviewed_agent, "head": head,
+        "files": files, "files_why": files_why, "findings": kept,
+        "zero_finding": only.get("severity") == "informs" and not (isinstance(only.get("file"), str)
+                                                                   and only["file"].strip()),
+    }
+    return _screen(row, ("reviewed_agent", "files_why"))
+
+
+def _id_shas(row):
+    return sorted(f.get("id_sha") for f in (row.get("findings") or []) if isinstance(f, dict))
+
+
+def log_features(findings, source_tag, reviewed_agent, rec_files, snapshot):
+    """Append the publish's row. A row whose findings were all logged before (a re-post of failed findings,
+    alone or together) adds nothing. Never raises: why nothing was logged, or None."""
+    try:
+        import _judgment_log as jl
+        import body_manners
+        if body_manners.body_present():
+            return None  # a member's home: the rows never leave it, and the 30-day erase misses them
+        import _paths
+        path, why = jl.store(_paths.AGENT_DIR, FEATURES_NAME)
+        if path is None:
+            return why
+        row = feature_row(findings, source_tag, reviewed_agent, rec_files, snapshot, _paths.AGENT_DIR, _head())
+        from groom_kit import read_jsonl
+        logged, malformed, _ = read_jsonl(path)
+        if not malformed:  # a malformed file is refused by append, with its reason
+            seen = {s for r in logged if isinstance(r, dict) for s in _id_shas(r)}
+            if set(_id_shas(row)) <= seen:
+                return None
+        return jl.append(path, [row], lambda r: tuple(_id_shas(r)))
+    except Exception as exc:  # noqa: BLE001 - fail-open: the log never changes what publish reports
+        return "%s: %s" % (type(exc).__name__, str(exc)[:200])
+
+
+def report_features(*args):
+    """log_features, with its one stderr line when nothing was logged."""
+    problem = log_features(*args)
+    if problem:
+        try:
+            print(f"[fresh-eyes-code-io] features NOT LOGGED ({problem}); the lines above stand",
+                  file=sys.stderr, flush=True)
+        except Exception:  # noqa: BLE001 - a closed stderr never changes publish's exit code
+            pass
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="fresh-eyes-code-io")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -384,6 +493,8 @@ def main(argv=None):
     p.add_argument("--findings-file", required=True)
     p.add_argument("--source-tag", required=True, choices=SOURCE_TAGS)
     p.add_argument("--author")
+    p.add_argument("--record-files-json")
+    p.add_argument("--record-snapshot")
     args = ap.parse_args(argv)
     if args.cmd == "publish":
         try:
@@ -393,8 +504,24 @@ def main(argv=None):
             ap.error(f"--findings-file unreadable: {exc}")
         if not isinstance(findings, list):
             ap.error("--findings-file must hold a JSON list of findings")
+        rec_files = None
+        if (args.record_files_json is None) != (args.record_snapshot is None):
+            ap.error("--record-files-json and --record-snapshot go together")
+        if args.record_files_json is not None:
+            try:
+                rec_files = json.loads(args.record_files_json)
+            except ValueError:
+                ap.error("--record-files-json is not JSON")
+            if not isinstance(rec_files, list):
+                ap.error("--record-files-json must be a JSON list")
         lines, code = publish(findings, args.source_tag, args.author)
-        print("\n".join(lines))
+        # The message ids print before the record write, which may take minutes, so a
+        # cut-off call still shows what posted (review of PR 790).
+        print("\n".join(lines), flush=True)
+        if rec_files is not None:
+            print(publish_record(code, rec_files, args.record_snapshot, os.environ.get("MIND_AGENT")), flush=True)
+        if code != 2:  # item 587: after every line is out; a refused publish logs nothing
+            report_features(findings, args.source_tag, args.author, rec_files, args.record_snapshot)
         return code
     if args.cmd == "assemble":
         sources = sum(bool(x) for x in (args.paths, args.goal, args.since))

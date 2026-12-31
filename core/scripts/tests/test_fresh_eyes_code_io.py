@@ -313,3 +313,125 @@ def test_skill_publishes_through_the_script_not_by_hand():
     assert "fresh-eyes-code-io.sh publish" in skill
     # A hand-built emission line next to publish would let the two drift ().
     assert '--tags "' not in skill and "board-post.sh --channel findings" not in skill
+
+
+# --- publish --record-files-json / --record-snapshot (Phase 5b folded in) -----
+
+def record_argv(good, snap, files=("core/scripts/x.py",)):
+    return ["publish", "--findings-file", str(good), "--source-tag", "guard-343",
+            "--record-files-json", json.dumps(list(files)), "--record-snapshot", str(snap)]
+
+
+def test_publish_with_record_flags_records_once_after_the_posts(mod, monkeypatch, tmp_path, capsys):
+    store = FakeStore()
+    monkeypatch.setattr(mod, "_run", store)
+    monkeypatch.setenv("MIND_AGENT", "alpha")
+    good = tmp_path / "findings.json"
+    good.write_text(json.dumps([fnd("f1", "informs"), fnd("f2", "enables")]))
+    snap = tmp_path / "sigs.json"
+    snap.write_text(json.dumps({"core/scripts/x.py": "aaaaaaaaaaaa"}))
+    assert mod.main(record_argv(good, snap)) == 0
+    assert [c[0] for c in store.calls] == ["board-post.sh", "board-post.sh", "team-state-update.sh"]
+    assert store.calls[2][1][:2] == ("--field", "agent_status.alpha.last_fresh_eyes_run")
+    out = capsys.readouterr().out.splitlines()
+    assert out[:3] == ["f1 -> msg-001", "f2 -> msg-002", "published 2 of 2"]
+    assert out[3].startswith("record: ") and len(out) == 4
+    rec = json.loads(out[3][len("record: "):])
+    assert rec["written"] is True and rec["value"]["content_signatures"] == {"core/scripts/x.py": "aaaaaaaaaaaa"}
+
+
+def test_message_ids_print_before_the_record_write(mod, monkeypatch, tmp_path, capsys):
+    # Review of PR 790: the record write may take minutes; the ids must already be out,
+    # so a cut-off call never invites a second publish.
+    store = FakeStore()
+    monkeypatch.setattr(mod, "_run", store)
+    monkeypatch.setenv("MIND_AGENT", "alpha")
+    seen = []
+    def slow_record(files, snapshot, agent):
+        seen.append(capsys.readouterr().out)
+        return {"failures": ["store slow"]}
+    monkeypatch.setattr(mod, "record", slow_record)
+    good = tmp_path / "findings.json"
+    good.write_text(json.dumps([fnd("f1", "informs")]))
+    assert mod.main(record_argv(good, tmp_path / "s.json")) == 0
+    assert seen and seen[0].splitlines() == ["f1 -> msg-001", "published 1 of 1"]
+    assert capsys.readouterr().out.startswith("record: FAILED (store slow)")
+
+
+def test_refused_or_partial_publish_records_nothing(mod, monkeypatch, tmp_path, capsys):
+    store = FakeStore()
+    monkeypatch.setattr(mod, "_run", store)
+    monkeypatch.setenv("MIND_AGENT", "alpha")
+    refused = tmp_path / "refused.json"
+    refused.write_text(json.dumps([fnd("nofile", "invalidates", file=None)]))
+    assert mod.main(record_argv(refused, tmp_path / "s.json")) == 2
+    assert store.calls == []
+    assert capsys.readouterr().out.splitlines()[-1] == "record: not run (nothing posted)"
+
+    def run(name, *argv, stdin=None):
+        store.calls.append((name, argv))
+        return (1, "", "boom") if stdin == "body of f2" else (0, "msg-1\n", "")
+    monkeypatch.setattr(mod, "_run", run)
+    partial = tmp_path / "partial.json"
+    partial.write_text(json.dumps([fnd("f1", "informs"), fnd("f2", "informs")]))
+    assert mod.main(record_argv(partial, tmp_path / "s.json")) == 1
+    assert [c[0] for c in store.calls] == ["board-post.sh", "board-post.sh"]
+    assert capsys.readouterr().out.splitlines()[-1] == (
+        "record: not run (a post did not land: re-post the failed findings together without the "
+        "--record-* flags, then run `record` alone)")
+
+
+def test_record_flag_alone_or_bad_list_is_usage_before_any_post(mod, monkeypatch, tmp_path):
+    store = FakeStore()
+    monkeypatch.setattr(mod, "_run", store)
+    good = tmp_path / "findings.json"
+    good.write_text(json.dumps([fnd("f1", "informs")]))
+    base = ["publish", "--findings-file", str(good), "--source-tag", "guard-343"]
+    for extra in (["--record-files-json", "[]"], ["--record-snapshot", "s.json"],
+                  ["--record-files-json", "{not json", "--record-snapshot", "s"],
+                  ["--record-files-json", "{}", "--record-snapshot", "s"]):
+        with pytest.raises(SystemExit) as e:
+            mod.main(base + extra)
+        assert e.value.code == 2
+    assert store.calls == []
+
+
+def test_record_failure_after_good_publish_keeps_exit_0(mod, monkeypatch, tmp_path, capsys):
+    monkeypatch.setattr(mod, "_run", FakeStore(fail={"team-state-update.sh"}))
+    monkeypatch.setenv("MIND_AGENT", "alpha")
+    good = tmp_path / "findings.json"
+    good.write_text(json.dumps([fnd("f1", "informs")]))
+    assert mod.main(record_argv(good, tmp_path / "s.json")) == 0
+    last = capsys.readouterr().out.splitlines()[-1]
+    assert last.startswith("record: FAILED (team-state-update.sh failed (rc 1): boom)")
+    assert "fresh-eyes-code-io.sh record` alone" in last
+
+    def run(name, *argv, stdin=None):
+        if name == "team-state-update.sh":
+            raise mod.subprocess.TimeoutExpired(name, 300)
+        return 0, "msg-1\n", ""
+    monkeypatch.setattr(mod, "_run", run)
+    assert mod.main(record_argv(good, tmp_path / "s.json")) == 0
+    assert capsys.readouterr().out.splitlines()[-1].startswith("record: FAILED (TimeoutExpired")
+    monkeypatch.delenv("MIND_AGENT")
+    assert mod.main(record_argv(good, tmp_path / "s.json")) == 0
+    assert capsys.readouterr().out.splitlines()[-1].startswith("record: FAILED (no agent")
+
+
+def test_publish_without_record_flags_prints_no_record_line(mod, monkeypatch, tmp_path, capsys):
+    store = FakeStore()
+    monkeypatch.setattr(mod, "_run", store)
+    good = tmp_path / "findings.json"
+    good.write_text(json.dumps([fnd("f1", "informs")]))
+    assert mod.main(["publish", "--findings-file", str(good), "--source-tag", "guard-343"]) == 0
+    assert not any(ln.startswith("record:") for ln in capsys.readouterr().out.splitlines())
+    assert [c[0] for c in store.calls] == ["board-post.sh"]
+
+
+def test_skill_folds_record_into_publish_and_keeps_the_fallback():
+    skill = (PROJECT_ROOT / ".claude" / "skills" / "fresh-eyes-code" / "SKILL.md").read_text(encoding="utf-8")
+    phase5 = skill.split("## Phase 5: Publish Findings", 1)[1].split("## Phase 5b", 1)[0]
+    assert "--record-files-json" in phase5 and "--record-snapshot" in phase5
+    phase5b = skill.split("## Phase 5b", 1)[1].split("## Phase 6", 1)[0]
+    assert "record: FAILED" in phase5b and "fresh-eyes-code-io.sh record" in phase5b
+    assert "**Schema**" not in skill and "**Consumer**" not in skill

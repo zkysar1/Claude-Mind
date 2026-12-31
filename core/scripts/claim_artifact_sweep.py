@@ -567,6 +567,14 @@ EXCLUSIONS = (
               "reports their skill regenerates: correct the source they were built from"),
     Exclusion("agent", ("board-triage-features.jsonl",),
               "training data (item 515): dispositions with the posts they were given to, events, not beliefs"),
+    Exclusion("agent", ("decision-rule-features.jsonl",),
+              "training data (item 542): decision rules with the goal and node they came from, events, not beliefs"),
+    Exclusion("agent", ("fresh-eyes-signal-features.jsonl",),
+              "training data (item 556): fresh-eyes signal scores with the briefing they were read from, "
+              "events, not beliefs"),
+    Exclusion("agent", ("fresh-eyes-code-features.jsonl",),
+              "training data (item 587): fresh-eyes-code findings with the files they were reviewed in, "
+              "events, not beliefs"),
     Exclusion("agent", ("local-paths.conf", ".initialized", "*.lock", "*.bak*", "*-backup*", "*.tmp"),
               "path settings, markers and residue"),
 )

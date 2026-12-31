@@ -114,10 +114,17 @@ def test_a_save_never_builds_the_whole_listing(tmp_path, monkeypatch):
     with monkeypatch.context() as patched:
         patched.setattr(hs, "_list_manifest_files", refuse)
         for k, content in enumerate(versions):
-            hs.save(target, content, base, agent="a", timestamp=f"2026-12-22T10:00:0{k}.000000")
+            hs.save(target, content, base, agent="a", timestamp=f"2026-12-22T10-00-0{k}.000000")
     snapshots = hs.list_snapshots(target, base)[::-1]
     assert [s["encoding"] for s in snapshots] == ["full"] + ["delta"] * 4
     assert [hs.restore(target, s["snapshot_id"], base) for s in snapshots] == versions
+
+
+def test_saves_within_one_step_of_the_clock_all_stay(tmp_path):
+    base, target = _store(tmp_path)
+    for content in (b"one", b"two", b"three"):
+        hs.save(target, content, base, agent="a", timestamp="2026-12-22T10-00-00.000000")
+    assert [hs.restore(target, s["snapshot_id"], base) for s in hs.list_snapshots(target, base)] == [b"three", b"two", b"one"]
 
 
 def test_a_line_delta_that_does_not_rebuild_is_never_stored(tmp_path, monkeypatch, capsys):
@@ -127,9 +134,9 @@ def test_a_line_delta_that_does_not_rebuild_is_never_stored(tmp_path, monkeypatc
         with monkeypatch.context() as patched:
             patched.setattr(hs, "_line_opcodes", lambda a, b: [("equal", 0, len(a), 0, len(b))])
             hs._encode_delta(old, new)
-    hs.save(target, old, base, agent="a", timestamp="2026-12-22T10:00:00.000000")
+    hs.save(target, old, base, agent="a", timestamp="2026-12-22T10-00-00.000000")
     monkeypatch.setattr(hs, "_line_opcodes", lambda a, b: [("equal", 0, len(a), 0, len(b))])
-    hs.save(target, new, base, agent="a", timestamp="2026-12-22T10:00:01.000000")
+    hs.save(target, new, base, agent="a", timestamp="2026-12-22T10-00-01.000000")
     newest = hs.list_snapshots(target, base)[0]
     assert newest["encoding"] == "full"
     assert hs.restore(target, newest["snapshot_id"], base) == new

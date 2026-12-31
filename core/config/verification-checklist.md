@@ -50,7 +50,7 @@ Use this after running a fresh `/start` → `/stop` test cycle. Read the state f
 10. `core/config/evolution-triggers.yaml` has 7th trigger `evolution_cadence` (sessions_without_evolution: 7, cooldown_sessions: 5)
 11. `world/evolution-triggers.yaml` has matching initial state entry for `evolution_cadence`
 12. `core/config/evolution-triggers.yaml` `modifiable:` has `evolution_cadence_sessions` with bounds {min: 3, max: 15, default: 7}
-13. `aspirations-evolve/SKILL.md` Step 6 calls `aspirations-meta-update.sh last_evolution` after logging
+13. `aspirations-evolve/SKILL.md` Step 6's `annecs-update.sh` call passes `--stamp-last-evolution` (the meta's `last_evolution` write)
 14. `core/config/evolution-triggers.yaml` has 8th trigger `evolution_goal_cadence` (goals_without_evolution: 15, cooldown_sessions: 0)
 15. `world/evolution-triggers.yaml` has matching initial state entry for `evolution_goal_cadence`
 16. `core/config/evolution-triggers.yaml` `modifiable:` has `evolution_goal_cadence_goals` with bounds {min: 8, max: 30, default: 15}
@@ -481,8 +481,8 @@ No intermediate snapshot file is used — `/prime` and `retrieve.sh` read source
 ### Q2. Spark Handlers
 5. `aspirations/SKILL.md` has sq-013 handler section ("Work Discovery Spark Handler")
 6. `aspirations/SKILL.md` has sq-007 handler section ("Aspiration Generation Spark Handler")
-7. sq-013 handler step 2 has three-tier routing: current aspiration → other active → `/create-aspiration`
-8. sq-013 handler step 2c skips to step 9 (log + increment) — `/create-aspiration` handles its own goals
+7. sq-013 handler step 2 keeps the work in an aspiration that exists: current → other active → current. One discovery never opens a new one
+8. sq-013 handler step 0: a step of the goal just done, or a repair of a few minutes, is done now and files nothing
 9. sq-013 handler adds goals via aspirations-add-goal.sh, the gated single-goal writer (never the aspirations-update.sh whole-aspiration form)
 10. sq-013 handler discovery types include `fix` and `capability_gap` (not just requirement/dependency/follow-up/opportunity)
 11. sq-007 handler invokes /create-aspiration from-self
@@ -796,7 +796,7 @@ _(Domain-specific items live in `world/verification-checklist.md`, seeded from `
 1. `reflect/SKILL.md` Q6 has forge criteria check after gap registration (threshold + value + developmental gate)
 2. `reflect/SKILL.md` Q6 has `gap.status == "forged"` guard before forge criteria check
 3. `reflect/SKILL.md` Q6 has dedup check: search active goals for gap ID before creating forge goal
-4. `reflect/SKILL.md` Q6 routes forge goals using same three-tier routing as sq-013 (current → matching → create-aspiration)
+4. `reflect/SKILL.md` Q6 routes forge goals the way sq-013 step 2 does (current → matching → current, never a new aspiration)
 5. `reflect/SKILL.md` Q6 logs forge-ready event via `evolution-log-append.sh` with `trigger_reason: reflect-q6-gap-detection`
 6. `aspirations/SKILL.md` Phase 9.2 evolve has explicit per-gap loop: `For EACH gap where status != "forged"`
 7. `aspirations/SKILL.md` Phase 9.2 invokes `/forge-skill check` for integrity audit before gap → goal creation
@@ -830,15 +830,15 @@ _(Domain-specific items live in `world/verification-checklist.md`, seeded from `
 ## Z. HTN Goal Decomposition Wiring
 
 ### Z1. Phase 3 Compound Detection
-1. `aspirations/SKILL.md` Phase 3 has 6 compound detection criteria inline (from `/decompose` Step 3)
-2. Phase 3 criteria: "and" in title, requires discovery, depends on findings, vague verbs, 2+ skills, effort > 1 session
+1. `decompose/SKILL.md` Step 3 splits a goal only when one holder cannot carry it to its end: two results, more than one session, or something to wait for
+2. Step 3 says that steps (reading first, the test, the read, the merge, the write-up) never make a goal compound
 3. Phase 3 invokes `/decompose goal.id` when compound criteria match
 4. Phase 3 `continue` is CONDITIONAL on `goal.status == "decomposed"` (prevents infinite loop on heuristic false positives)
 5. Phase 3 comment explains the else case: heuristic false positive → fall through to Phase 4
 6. No undefined function calls: `is_compound()` does NOT appear anywhere in aspirations/SKILL.md
 
 ### Z2. /decompose Skill Completeness
-7. `decompose/SKILL.md` has 5-point primitiveness test (Step 2) and 6-point compound detection (Step 3)
+7. `decompose/SKILL.md` has 4-point primitiveness test (Step 2) and 3-point compound detection (Step 3)
 8. `decompose/SKILL.md` sets parent goal status to `"decomposed"` (Step 6)
 9. `decompose/SKILL.md` adds sub-goals to aspiration via `aspirations-add-goal.sh` (Step 6)
 10. `core/scripts/goal-selector.py` treats `"decomposed"` as terminal status (same as `"completed"`)
@@ -1328,6 +1328,7 @@ Verifies the `goal-selector.sh blocked` subcommand and `/open-questions` blocked
 5. Protocol is invoked by Phase 4.0, Phase 4.1e, AND Phase 0.5a (single source of truth)
 
 ### AQ2. Phase 4.0 Fast-Path (with Recovery Attempt)
+Phase 4.0's heading and first paragraph stay in aspirations-execute; its body (items 9-9b) and the CREATE_BLOCKER section's text (AQ1 item 5) are in `core/config/execute-branches/skip-fastpath.md` (item 585).
 6. aspirations-execute has Phase 4.0 BEFORE Phase 4.1
 7. Phase 4.0 handles INFRASTRUCTURE_UNAVAILABLE and RESOURCE_BLOCKED markers
 8. Phase 4.0 attempts ONE recovery via `infra-health.sh check` (which has auto-recovery probes for known components) before blocking
@@ -1349,11 +1350,11 @@ Verifies the `goal-selector.sh blocked` subcommand and `/open-questions` blocked
 18. Phase 0.5b still checks (`blocker-escalation-due.sh --resolve`): user goal completion, `no_probe_expiry_hours` expiry, infra-health success
 19. known_blockers schema has: type, unblocking_goal, diagnostic_context fields
 
-### AQ6. Cognitive Primitives (Three Types)
+### AQ6. Cognitive Primitives (One Event, One Goal at Most)
 20. aspirations-execute has "Cognitive Primitives (Always Available)" section before Phase 4
-21. Section documents all three types: Unblock (HIGH), Investigate (MEDIUM), Idea (MEDIUM)
+21. Section says a step of the goal in hand is done there, and that one event is ONE goal of the kind that fits: Unblock (HIGH), Investigate (MEDIUM), Idea (MEDIUM), Maintain (filed completed)
 22. Unblocking goals created ONLY via CREATE_BLOCKER (never manually)
-23. Investigation + Idea goals created ad-hoc via aspirations-add-goal.sh (anytime)
+23. Investigation + Idea goals go through `primitive-goal-file.sh`, are filed MEDIUM and wait as ideas until they are needed
 24. Title conventions enforced: "Unblock:", "Investigate:", "Idea:"
 25. Dedup instruction: check for similar existing goals before creating
 26. Cross-aspiration placement: pick the RIGHT aspiration, not just current
@@ -1981,7 +1982,7 @@ Verifies the Self-anchored alignment check replaces binary boredom, `--plan` fla
 12. `create-aspiration/SKILL.md` documents `--plan` flag in invocation patterns table
 13. Step 2.5 (Self-Grounded Web Research) is `--plan` only — reads Self and tree for research queries
 14. Step 3.5 (Structured Deliberation) is `--plan` only — re-reads Self, evaluates candidates, journals the planning cycle
-15. Context-Aware Routing section documents auto-detection for `follow_up_context`, `discovery_context`, `forge_context`, `batch_context`
+15. A caller's own context (what it found, and where) is used as given; the skill opens no aspiration for a single follow-up or discovery
 16. Chaining section does NOT list `work-alignment.sh` (alignment data is passed in, not called by this skill)
 17. Self is read at 3 points during `--plan`: Step 1 (baseline), Step 2.5 (research), Step 3.5 (deliberation)
 
@@ -2303,7 +2304,7 @@ Verifies the dedicated working memory script layer (`wm-*.sh`) with slot_meta ti
 ### BF1. Schema Foundation
 1. `core/config/aspirations.yaml` has `aspiration_scopes` with three tiers: sprint, project, initiative
 2. `core/config/aspirations.yaml` has `default_scope: project`
-3. Each tier has: `description`, `goal_range`, `research_required`, `archival_min_sessions`, `goal_addition_research`
+3. Each tier has: `description`, `research_required`, `archival_min_sessions`, `goal_addition_research`, and no number of goals
 4. `core/scripts/aspirations.py` `VALID_SCOPES = {"sprint", "project", "initiative"}`
 5. `core/scripts/aspirations.py` `validate_aspiration()` accepts optional `scope` — rejects invalid values
 6. `core/scripts/aspirations.py` `validate_aspiration()` accepts optional `sessions_active` — must be number
@@ -2312,17 +2313,17 @@ Verifies the dedicated working memory script layer (`wm-*.sh`) with slot_meta ti
 ### BF2. Create-Aspiration Integration
 8. `create-aspiration/SKILL.md` Step 3.7 (Scope Classification) is after Step 3 (Determine Aspirations), before Step 2.5 (Research)
 9. Step 2.5 has scope-dependent depth: sprint SKIP, project+ deep research (full page reads)
-10. Step 4a.5 (Plan the Plan) for project+ scope: RESEARCH → BUILD → TEST → INTEGRATION → KNOWLEDGE lifecycle
-11. Step 4b scope-based goal ranges: sprint 2-5, project 5-15, initiative first 8-12
-12. Step 4b CALIBRATION CHECK for project+: at least 1 research goal, 1 test per build, 1 knowledge goal
-13. Step 4c MANDATORY verification for project+: every build/change goal MUST have companion test goal
+10. Step 4a.5: the outline is a plan, not a list of goals
+11. Step 4b: one goal is one result somebody can use or check; the fewest goals that reach the purpose, no minimum at any scope
+12. Step 4b files only the goals needed now; one fix is one goal in an aspiration that exists
+13. Step 4c: how the work is proven is an outcome of the same goal, never a companion test goal
 
 ### BF3. Aspirations Loop Integration
 14. Phase -0.5 initializes `aspirations_touched_this_session = set()`
-15. Phase 7.6 (Maturity Check) adds depth goals when aspiration completes too quickly for scope
+15. No phase adds goals because an aspiration finished quickly (the old Phase 7.6 did, retired 2026-12-26); Step 7.5.2b adds the ONE next goal toward what is missing
 16. Phase 2 ambition check counts small aspirations, logs to evolution-log when >= 3
 17. Phase 8.1 increments `sessions_active` once per aspiration per session; `iteration-close.sh` `do_state_update` owns the write (g-001-217)
-18. `add` sub-command: sprint → /decompose, project+ → `/create-aspiration from-self --plan`
+18. `add` sub-command: sprint → the fewest goals that reach the purpose, project+ → `/create-aspiration from-self --plan`
 
 ### BF4. Evolution & Spark Integration
 19. `aspirations-evolve/SKILL.md` Step 2 merge check: clusters sprint-scope aspirations by category
@@ -2332,8 +2333,8 @@ Verifies the dedicated working memory script layer (`wm-*.sh`) with slot_meta ti
 ### BF5. Runtime
 22. **Runtime**: New aspirations have `scope` field set (default: project)
 23. **Runtime**: `sessions_active` increments after goal execution
-24. **Runtime**: Project-scope aspirations have 5+ goals with research and test companions
-25. **Runtime**: Maturity check fires when project-scope aspiration completes in 1 session
+24. **Runtime**: No aspiration holds a goal whose whole work is the test, the read or the merge of another goal
+25. **Runtime**: An aspiration that finishes in one session closes without extra goals
 
 ---
 
@@ -3152,25 +3153,7 @@ unanchored grep would match the comment and pass forever (guard-1099).
 50. **Static**: `grep -qE '^\s+--domain\)\s+DOMAIN=' core/scripts/team-belief-write.sh && grep -qE '^\[ -n "\$DOMAIN" \] && PY_ARGS\+=\(--domain ' core/scripts/team-belief-write.sh` — `team-belief-write.sh` must both PARSE `--domain` into `DOMAIN` and FORWARD it into `PY_ARGS`. Either half alone silently restores the vacuous-detector state described above. Mutation-proven 2026-08-03: deleting the case arm turns the check red; deleting the forward turns it red independently. Verified by g-115-4777 window (alpha).
 51. **Runtime**: `bash core/scripts/team-belief-write.sh --about <partner> --belief "<text>" --domain "<focus>"` then read `agent_status.<self>.beliefs` — the newest entry's `domain` must be the passed string, NOT null. This is the live-behavior twin of check 50 and catches the whole class rather than one wrapper's syntax: a drop introduced at the wrapper, in `_team_belief.py`, or at the daemon write all present identically as a null field. Pair it with the negative control (same call WITHOUT `--domain` must still exit 0 and store null) — without the pair, a wrapper that hard-codes a non-null domain would pass. Verified by g-115-4777 window.
 
-The check below guards a gate that was UNREACHABLE BY CONSTRUCTION rather than merely wrong — the
-worst shape to leave uncovered, because an unreachable gate and a gate that finds nothing produce
-identical output forever. `aspirations-all-blocked` B6.7 Target 1 grouped blocked goals by the FULL
-`blocker_ref.external_id`, which is near-unique per goal, then gated aspiration synthesis on
-`affected_count >= 2`. The PRIMARY synthesis target — added first, explicitly to honor a user
-directive about creating more aspirations — could therefore never fire. Filed by omni from
-ZDS-Mind (76 ids / 76 distinct / max-sharing 1); reproduced here on a live 169-goal blocked queue
-(159 distinct of 169, max-sharing 3 — so a rare group CAN reach 2, making the defect intermittent
-rather than total, which is exactly why it survived). Fixed to group by the external_id CLASS
-PREFIX (text before the first colon), which yields 6 patterns at >= 2.
-
-BOTH halves are required and they fail differently. Without the positive half a revert to any other
-key passes silently; without the negative half the old line could be restored alongside the new one
-and the positive grep would still match. The negative half filters comment lines FIRST because the
-SKILL.md deliberately documents the defect in prose ("DO NOT group by the FULL external_id") — an
-unfiltered grep would match that documentation and report the bug present forever (guard-1099, the
-same anchoring trap check 50 describes).
-
-52. **Static**: `grep -qE '^[[:space:]]+Iterate parsed\.blocked_goals\. Group by the external_id CLASS PREFIX' .claude/skills/aspirations-all-blocked/SKILL.md && ! grep -vE '^[[:space:]]*#' .claude/skills/aspirations-all-blocked/SKILL.md | grep -qE 'Group by blocker_ref\.external_id'` — B6.7 Target 1 must group by the external_id CLASS PREFIX and must NOT carry the full-external_id form on any non-comment line. Both halves run and verified green 2026-08-04 (bravo, uname -r 6.8.0-136-generic); the positive pattern occurs exactly once in the file, on the executable line. MUTATION-PROVEN the same day against a temp copy, three cases: rewriting the key to `blocker_ref.type` turns it red; appending the old full-external_id form on an executable line turns it red independently; appending that same form inside a `#` comment leaves it GREEN — the third case is the one worth running, because it proves the comment filter works rather than asserting it, and this file's own prose documents the defect it must not match. Verified by g-115-4923.
+52. **Retired 2026-12-26.** It guarded how `aspirations-all-blocked` B6.7 grouped blocked goals into new "Unblock" aspirations. That step was removed: it grouped by the selector's own words for why a goal waits, and those are not causes. The number is kept because check 53's text names it.
 
 53. **Static**: `grep -qE '^[[:space:]]*Bash: bash core/scripts/fresh-eyes-series-n\.sh( --prior( --rules)?)?$' .claude/skills/fresh-eyes-review/SKILL.md && grep -qE 'sort -n \| tail -1' core/scripts/fresh-eyes-series-n.sh && grep -qE 'directive-lane-series-' core/scripts/fresh-eyes-series-n.sh && ! grep -vE '^[[:space:]]*#' .claude/skills/fresh-eyes-review/SKILL.md | grep -qE "sed -n '1,140p'|match\(" && ! grep -qE '\$[0-9]|\$@|\$\*' .claude/skills/fresh-eyes-review/SKILL.md` — fresh-eyes-review Phase 2.0(a) must CALL the series-index probe script (`core/scripts/fresh-eyes-series-n.sh`, bare or with `--prior`, which adds the prior point from the same read: LLM-reduction item 395, or `--prior --rules`, which also prints the Decision Rules' headers and rule starts: item 494), the script must derive N as the MAX over the shard's own indices (order-independent), and the SKILL.md must NOT carry the old positional top-entry read or an inline awk `match(` on any non-comment line, nor ANY positional parameter (`$0`-`$9`, `$@`, `$*`) anywhere, because a skill body is rewritten with the invocation arguments before it is read (g-115-10980, guard-5508).
 

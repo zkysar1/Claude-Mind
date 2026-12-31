@@ -132,11 +132,13 @@ def test_main_writes_a_wait_on_a_quiet_channel(world, monkeypatch, capsys):
     assert [d for d, _ in _rows(logged)] == ["pass"]
 
 
-def test_an_unchanged_wait_is_not_asked(world, monkeypatch, capsys):
+@pytest.mark.parametrize("limit, writes", [({"net_at": "2099-01-01T00:00:00"}, 0), ({}, 1)],
+                         ids=["unchanged", "gets-only-its-time-limit"])  # 
+def test_an_unchanged_wait_is_not_asked(world, monkeypatch, capsys, limit, writes):
     entry = _wait("--channel coordinaton")
-    store = _Store([entry])
+    store = _Store([{**entry, **limit}])
     rc, _, _, logged = _main(monkeypatch, capsys, store, entry)
-    assert rc == 0 and store.writes == [] and _rows(logged) == [] and world.asked == []
+    assert rc == 0 and len(store.writes) == writes and _rows(logged) == [] and world.asked == []
 
 
 def test_an_unreadable_board_folder_still_stores_the_wait(world, monkeypatch, capsys, tmp_path):

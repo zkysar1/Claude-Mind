@@ -11,8 +11,8 @@ daemon's `_validate_goal` is a deliberate subset — id format, status enum,
 recurring, interval_hours. Fourth instance of the guard-547 orphaning already
 documented by gates.prose_verification / gates.check_schema /
 gates.depends_on_consistency. Measured 2026-08-21: 5 live goals carried
-"agent" / "reducer" / "any" — all filed by insight-trigger-sweep.py, which
-copied the board tag `requires_action_by:<x>` verbatim into the field.
+"agent" / "reducer" / "any" — all filed by a script that copied the board tag
+`requires_action_by:<x>` verbatim into the field.
 
 WHY REFUSE AT WRITE TIME WHEN THE READ SIDE TOLERATES OFF-VOCAB. g-115-3482
 made the selector AND the claim path treat an off-vocabulary value as "either"
@@ -33,9 +33,8 @@ store). Write-time refusal is still correct, for four reasons:
   4. CLI parity (guard-547): the CLI check refuses; one behavior, both paths.
 
 Writers that convert free-text addressing into goals must NORMALIZE before
-filing (off-roster -> "either", provenance kept in tags) — see
-insight-trigger-sweep.py::_build_goal_payload. This gate is the backstop for
-hand filings, not a substitute for writer-side normalization.
+filing (off-roster -> "either", provenance kept in tags). This gate is the
+backstop for hand filings, not a substitute for writer-side normalization.
 
 Public API:
     evaluate(goal, *, roster=None, meta_dir=None, agent_name=None) -> dict

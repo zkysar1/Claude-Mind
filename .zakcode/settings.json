@@ -1,11 +1,33 @@
 {
+  "conversationStarters": {
+    "title": "Start an agent before you ask anything",
+    "text": "This workspace has agents that learn. Starting one loads who it is and what it has learned, and ties it to this chat. A new chat starts with no agent.\n\nA question typed first is answered without the agent: none of its identity, and none of what it has learned. Assistant mode answers and works when you ask, and does nothing on its own.",
+    "starters": [
+      {
+        "each": "agents/*/self.md",
+        "label": "Start {name} in assistant mode",
+        "prompt": "/start {name} --mode assistant"
+      }
+    ]
+  },
   "hooks": {
+    "PreLLMCall": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"$CLAUDE_PROJECT_DIR\"/core/scripts/person-ask-hook.sh",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
     "ObservationReceived": [
       {
         "hooks": [
           {
             "type": "command",
-            "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/observation-received-hook.sh",
+            "command": "bash \"$CLAUDE_PROJECT_DIR\"/core/scripts/observation-received-hook.sh",
             "timeout": 30
           }
         ]
@@ -16,7 +38,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/typed-stop-arm.sh",
+            "command": "bash \"$CLAUDE_PROJECT_DIR\"/core/scripts/typed-stop-arm.sh",
             "timeout": 30
           }
         ]

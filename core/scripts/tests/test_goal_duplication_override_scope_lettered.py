@@ -57,8 +57,8 @@ def test_prose_after_a_plain_id_is_not_a_suffix():
 
 
 def test_named_ids_helper_reads_every_id_whole():
-    # Both call sites (the scope and the detector-repeat survivor check) read ids
-    # through this helper: a findall on the pattern returns the suffix alone.
+    # The scope reads ids through this helper: a findall on the pattern returns the
+    # suffix alone.
     assert _override_named_ids("g-370-12419-a, g-370-12420 and a g-115-7992-style one") == {
         "g-370-12419-a", "g-370-12420", "g-115-7992"}
     assert _override_named_ids(None) == set()

@@ -229,8 +229,8 @@ Continue to Phase 4.5.
 
 ## Phase 4.5: Finding Filter (asymmetric fact-check, g-115-11574)
 
-`invalidates` and `constrains` findings become insight triggers and then goals, so
-a false positive costs real fleet churn, and nothing between Phase 4 and Phase 5
+`invalidates` and `constrains` findings become insight triggers another agent must act
+on, so a false positive costs real fleet churn, and nothing between Phase 4 and Phase 5
 challenges one. Dropping a TRUE finding is silent and unrecoverable; keeping a
 false one costs a reader seconds. So the filter defaults to KEEP.
 
@@ -274,16 +274,20 @@ above) to `findings`, write the list as JSON to
 ```
 Bash: bash core/scripts/fresh-eyes-code-io.sh publish \
         --findings-file agents/<agent>/temp/scratch/<SID>/fresh-eyes-code-findings.json \
-        --source-tag <guard-343 (α) | g-248-07 or g-248-08 (β) | user-invocation (γ)> [--author <reviewed agent>]
+        --source-tag <guard-343 (α) | g-248-07 or g-248-08 (β) | user-invocation (γ)> [--author <reviewed agent>] \
+        [--record-files-json '<target_files as JSON>' \
+         --record-snapshot agents/<agent>/temp/scratch/<SID>/fresh-eyes-code-sigs.json]   # Phase 5b: only for a non-empty target_files
 ```
 
-It tags each finding (`invalidates`/`constrains` as `insight_trigger` posts for
-`insight-trigger-gate.py`; any severity but those and `enables` as `informs`) and posts it through `board-post.sh`. `--author` routes
+It tags each finding (`invalidates`/`constrains` as `insight_trigger` posts, which the
+named agent's own scan lists; any severity but those and `enables` as `informs`) and posts it through `board-post.sh`. `--author` routes
 `invalidates`/`constrains` to the reviewed agent; α and γ pass none, because the
-gate skips self-triggers. A `FAILED` line is a post that did not land: re-run
+author is the one who acts. A `FAILED` line is a post that did not land: re-run
 `publish` with that finding alone. `NO-ID` may have landed: check the board
 first. `REFUSED` means nothing was posted: fix that finding and re-run. Why each
-tag, and the two consumers: `fresh-eyes-code-io.py` `tags_for`.
+tag, and who reads it: `fresh-eyes-code-io.py` `tags_for`.
+Unless refused, `publish` also appends the run to `fresh-eyes-code-features.jsonl`
+(training data; never read by the loop).
 
 ## Phase 5b: Cross-Agent Coverage Tracking (g-115-291 / rb-593)
 
@@ -297,12 +301,16 @@ Rationale (option b' from g-115-288 / rb-593): per-agent WM cannot bridge
 cross-agent. team-state is the canonical shared world state — same pattern
 `recent_completions` and `agent_status.<agent>.in_flight` already use.
 
+Phase 5's `publish` makes this write when given the `--record-*` flags (never for
+an empty target_files: an empty record shields nothing), once every finding has
+landed; its last line is `record: {...}`. On `record: FAILED`, or with no record
+line, run it alone. After FAILED posts, re-post the failed ones together without the
+flags, then run it alone. A REFUSED publish posted nothing: fix and publish again:
+
 ```
-# SKIP if target_files is empty: an empty record adds noise without shielding anything.
-IF count(target_files) > 0:
-    Bash: bash core/scripts/fresh-eyes-code-io.sh record \
-            --files-json '<target_files as JSON>' \
-            --snapshot agents/<agent>/temp/scratch/<SID>/fresh-eyes-code-sigs.json
+Bash: bash core/scripts/fresh-eyes-code-io.sh record \
+        --files-json '<target_files as JSON>' \
+        --snapshot agents/<agent>/temp/scratch/<SID>/fresh-eyes-code-sigs.json
 ```
 
 The script writes `agent_status.${MIND_AGENT}.last_fresh_eyes_run` through
@@ -326,27 +334,8 @@ cooldown signal, not the audit trail. A file unreadable at
 Phase 1 has no hash in the snapshot, so it takes the no-snapshot sentinel and
 the reader counts it not covered.
 
-**Schema** (documented in `core/config/conventions/coordination.md` →
-"`last_fresh_eyes_run` Field — Cross-Agent Coverage Window"):
-
-```
-agent_status.<agent-name>.last_fresh_eyes_run:
-  files: ["path/relative/to/repo", ...]   # unique reviewed paths, capped at 20
-  time: "ISO 8601 local timestamp"
-  count: N                                 # len(files)
-  content_signatures:                      # g-115-573 amend-detection
-    "path/relative/to/repo": "<sha1[:12]>" # content hash at review time
-    ...                                    # missing path = no sig (path-only fallback)
-```
-
-**Consumer**: `core/scripts/post-state-update-gate.sh` cooldown block. Reads
-`agent_status.*.last_fresh_eyes_run` for ALL non-self agents within
-`COOLDOWN_HOURS`. For each candidate path P in the current change set:
-sig-bearing records with matching hash → covered; sig-bearing records with
-mismatching hash → NOT covered (amend detected, ignore path-only fallback);
-records without `content_signatures` (or path P missing from the dict) →
-path-only coverage (legacy / backward-compat). Suppress dispatch only when
-all candidate paths are covered by at least one source.
+Schema and the gate's read: `core/config/conventions/coordination.md` →
+"`last_fresh_eyes_run` Field — Cross-Agent Coverage Window".
 
 ## Phase 6: Recurring-Goal Close (Shape β Only — Terminal)
 
@@ -368,10 +357,9 @@ text. Terminal action depends on invocation source:
 
 - **β path** (g-248-07 / g-248-08): Phase 6's `recurring-close.sh` call.
 - **α path** (guard-343 post-state-update) and **γ path** (user `/fresh-eyes-code`):
-  Phase 5b's `team-state-update.sh` call (cross-agent coverage tracking, runs
-  unconditionally after Phase 5 when `count(target_files) > 0`). When
-  `count(target_files) == 0` Phase 5b is skipped and Phase 5's `publish` call
-  is the terminal — Phase 4 guarantees at least one finding
+  Phase 5's `publish` call (with `count(target_files) > 0` it also writes the
+  Phase 5b coverage record), or Phase 5b's `record` call when that runs alone.
+  Phase 4 guarantees at least one finding
   (zero-bug case → `informs`; empty-target case → `informs`), so Phase 5 always
   fires at least one board-post.
 
@@ -396,8 +384,9 @@ tag retrieves them cross-agent. Single source of truth.
   flag; the wrapper filters on committer timestamp internally and does NOT pass
   `git log --since`, which is a traversal cutoff — g-115-6959 / guard-4539).
 - **Modifies**: board findings channel (append), journal (append), recurring
-  goal state (β path only). Does NOT modify the reviewed files — findings are
-  advisory; fixes happen via follow-up goals.
+  goal state (β path only), `agents/<agent>/fresh-eyes-code-features.jsonl`
+  (append). Does NOT modify the reviewed files — findings are advisory; fixes
+  happen via follow-up goals.
 
 ## Relationship to Sibling Mechanisms
 

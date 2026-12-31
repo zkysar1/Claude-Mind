@@ -19,7 +19,9 @@ precedence:
              someone else owns or a time; or a never-handed-back pending goal holds a
              stored wait: it waits on another actor, a clock or a machine gate.
   PARKED     status candidate: filed, never promoted to the workable queue.
-  BLOCKED    status blocked, or a defer_reason is set.
+  BLOCKED    status blocked, or a defer_reason is set, or it waits its turn: a goal that its
+             blocked_by names is still open, or its deferred_until is still ahead. The picker
+             does not offer it, so nobody can have passed it over.
   STARVED    pending, never handed back, no stored wait, created more than STARVE_H hours
              ago: offered and never picked.
   MOVING     anything else.
@@ -27,10 +29,15 @@ precedence:
 ALARM lines name what needs a fix now: every ORPHANED goal; a goal handed back not-due
 NOT_DUE_FLAG or more times that holds no wait a machine can settle (the owner's ask of
 2026-12-16: "flag a goal handed back not due twice without one"); a HIGH goal STARVED; a
-HIGH candidate older than PARKED_HIGH_H hours. Each kind prints at most ALARM_CAP lines.
+HIGH candidate older than PARKED_HIGH_H hours; HELD, a goal behind a wait that carries
+`no_limit` and that nobody confirmed for HELD_H hours: nothing else ends such a wait, so somebody
+asks once a week whether its reason still holds, and giving goal-precondition-set.sh the same wait
+again says yes (g-353-13847). Each kind prints at most ALARM_CAP lines.
 
 It refuses to print a table from an empty read (exit 2): a live queue is never empty, so
 zero rows means the read failed, and a clean-looking table would hide that.
+
+Goals in progress are read too, for their ids only: a goal behind one of them waits its turn.
 
 The world queue and the agent queue are read together, and their ids repeat: an agent
 goal can carry a world goal's id, and an agent aspiration a world aspiration's. So a goal
@@ -68,6 +75,7 @@ LOOP_WINDOW_H = 48
 STARVE_H = 72
 NOT_DUE_FLAG = 2
 PARKED_HIGH_H = 12
+HELD_H = 168
 ALARM_CAP = 10
 OPEN_STATUSES = ("pending", "candidate", "blocked")
 CAUSES = ("PAUSED", "ORPHANED", "LOOPING", "WAITING", "PARKED", "BLOCKED", "STARVED", "MOVING")
@@ -134,10 +142,22 @@ def stored_waits(goal: dict) -> list:
     return [p for p in _preconditions(goal) if p.get("type") not in NOT_A_WAIT]
 
 
-def classify(goal: dict, now: datetime, asp_status: dict | None = None):
+def waits_its_turn(goal: dict, now: datetime, open_ids=frozenset()) -> bool:
+    """The picker holds the goal back: a goal in its blocked_by is open, or its deferred_until is ahead.
+
+    `open_ids` holds (queue, id). A blocked_by entry means the goal's own queue, and the world's when
+    the own queue has no open goal of that id; it can be a bare string (goal-selector._ensure_list)."""
+    names = goal.get("blocked_by") or []
+    until = _ts(goal.get("deferred_until"))
+    return bool(until and until > now) or any(
+        (q, b) in open_ids for b in ([names] if isinstance(names, str) else names)
+        for q in (queue(goal), "world"))
+
+
+def classify(goal: dict, now: datetime, asp_status: dict | None = None, open_ids=frozenset()):
     """(cause, last hand-back or {}) for one open goal; the first cause that holds wins.
 
-    `asp_status` is {asp-id: STATUS} for the goal's OWN queue."""
+    `asp_status` is {asp-id: STATUS} for the goal's OWN queue; `open_ids` as waits_its_turn reads it."""
     rel = releases(goal)
     last = rel[-1] if rel else {}
     status = goal.get("status")
@@ -159,7 +179,7 @@ def classify(goal: dict, now: datetime, asp_status: dict | None = None):
         return "WAITING", last
     if status == "candidate":
         return "PARKED", last
-    if status == "blocked" or goal.get("defer_reason"):
+    if status == "blocked" or goal.get("defer_reason") or waits_its_turn(goal, now, open_ids):
         return "BLOCKED", last
     if status == "pending" and not rel and stored_waits(goal):
         return "WAITING", last
@@ -189,13 +209,20 @@ def alarms(goal: dict, cause: str, now: datetime) -> list:
         out.append(("STARVED", f"{gid}: HIGH, pending {age_h:.0f} h, never claimed: {title}"))
     if pr == "HIGH" and cause == "PARKED" and age_h is not None and age_h > PARKED_HIGH_H:
         out.append(("PARKED", f"{gid}: HIGH candidate for {age_h:.0f} h, not promoted: {title}"))
+    for w in stored_waits(goal):
+        why, since = w.get("no_limit"), _ts(w.get("confirmed_at")) or _ts(w.get("stored_at")) or created
+        if isinstance(why, str) and why.strip() and since and now - since > timedelta(hours=HELD_H):
+            out.append(("HELD", f"{gid} {pr}: wait {w.get('id')} has no end and nobody confirmed it since "
+                                f"{since:%Y-%m-%d} ({' '.join(why.split())[:120]}): {title}"))
     return out
 
 
-def census(goals: list, now: datetime, asp_status: dict | None = None) -> dict:
+def census(goals: list, now: datetime, asp_status: dict | None = None, busy: list = ()) -> dict:
     """The whole report as data. Recurring goals and rows read twice are skipped.
 
-    `asp_status` is {queue: {asp-id: STATUS}}, one summary per queue."""
+    `asp_status` is {queue: {asp-id: STATUS}}, one summary per queue. `busy` are the goals in
+    progress: not counted, but a goal behind one of them waits its turn."""
+    open_ids = {(queue(g), g.get("id") or g.get("goal_id")) for g in [*goals, *busy]}
     table = {c: {p: 0 for p in PRIORITIES} for c in CAUSES}
     by_cause = {c: [] for c in CAUSES}
     found = []
@@ -209,7 +236,7 @@ def census(goals: list, now: datetime, asp_status: dict | None = None) -> dict:
         if not gid or key in seen or g.get("recurring"):
             continue
         seen.add(key)
-        cause, last = classify(g, now, (asp_status or {}).get(queue(g)))
+        cause, last = classify(g, now, (asp_status or {}).get(queue(g)), open_ids)
         pr = str(g.get("priority") or "MEDIUM").upper()
         table[cause][pr if pr in PRIORITIES else "MEDIUM"] += 1
         rel = releases(g)
@@ -302,7 +329,7 @@ def main(argv=None) -> int:
     ap.add_argument("--top", type=int, default=5)
     a = ap.parse_args(argv)
     now = datetime.now(timezone.utc).replace(tzinfo=None)
-    goals, read = [], {}
+    goals, busy, read = [], [], {}
     if a.files:
         for f in a.files:
             raw = Path(f).read_text(encoding="utf-8")
@@ -316,7 +343,7 @@ def main(argv=None) -> int:
                 src, f = "world", spec
             summary.setdefault(src, {}).update(parse_summary(Path(f).read_text(encoding="utf-8")))
     else:
-        for st in OPEN_STATUSES:
+        for st in (*OPEN_STATUSES, "in-progress"):
             rc, out, err = _call(["core/scripts/aspirations-query.sh", "--goal-status", st, "--full"])
             if rc != 0:
                 print(f"stuck-goal-census: query for {st} failed rc={rc}: {err.strip()[:300]}",
@@ -324,7 +351,7 @@ def main(argv=None) -> int:
                 return 3
             rows = _rows(out)
             read[st] = {"rows": len(rows), "bytes": len(out)}
-            goals.extend(rows)
+            (busy if st == "in-progress" else goals).extend(rows)
         summary = {}
         for src in ("world", "agent"):
             rc, out, err = _call(["core/scripts/aspirations-read.sh", "--summary", "--source", src])
@@ -338,7 +365,7 @@ def main(argv=None) -> int:
               f"queue is never empty, so this is a failed read, not a clean queue",
               file=sys.stderr)
         return 2
-    report = census(goals, now, summary)
+    report = census(goals, now, summary, busy)
     report["read"] = read
     text = render(report, read, top=a.top)
     print(json.dumps(report, indent=1) if a.json else text)

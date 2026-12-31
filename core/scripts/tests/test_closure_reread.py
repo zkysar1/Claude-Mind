@@ -779,3 +779,60 @@ def test_an_earlier_pass_is_shown_as_history():
     # A row that only a named release holds still stands, so its block does too.
     third = RELEASED.replace("OUTCOME 2 is still open", "OUTCOME 3: MET - 4 of 4.\nOUTCOME 2 is still open")
     assert cr.HISTORY_HEAD not in cr.reader_note(closed.replace(RELEASED, third))
+
+
+# ─── an answer that does not judge every MET row (research desk, 2026-12-13) ──
+
+ONE_OF_TWO = '[{"row": 1, "verdict": "SHOWN", "clause": "", "why": "fine"}]'
+NESTED = "[" + C_ANSWER + "]"
+KEYED_OUTCOME = C_ANSWER.replace('"row":', '"outcome":')
+
+
+@pytest.mark.parametrize("answer, judged", [("[]", 0), (ONE_OF_TWO, 1), (NESTED, 0), (KEYED_OUTCOME, 0)])
+def test_an_answer_that_skips_met_rows_is_an_error_and_is_not_cached(answer, judged, armed, tmp_path,
+                                                                    monkeypatch, capsys):
+    """C_NOTE has two MET rows. An answer that judges fewer of them gave findings 0, no skip
+    and no error, a quiet pass, and the empty answer was cached and served again at the
+    close. It is now recorded as an error and never cached."""
+    armed.answer = answer
+    found, checked, skipped, error, _ = cr.reread(C_GOAL, C_NOTE, tmp_path, time.monotonic() + 60)
+    assert (found, skipped) == ([], "")
+    assert error == "re-read answer judged %d of 2 MET rows" % judged, error
+    assert not (tmp_path / "cache").exists() or not any((tmp_path / "cache").iterdir())
+    rc, doc, err = _gate(tmp_path, monkeypatch, capsys, C_GOAL, C_NOTE, "--reread-call")
+    assert (rc, doc["decision"]) == (0, "pass")
+    assert doc["reread_advisory_error"] == "re-read answer judged %d of 2 MET rows" % judged
+    assert "re-read advisory not checked" in err
+
+
+def test_an_answer_that_judges_every_met_row_is_unchanged(armed, tmp_path):
+    """Control: the recorded answer for C_NOTE judges both rows and both fire."""
+    found, checked, skipped, error, _ = cr.reread(C_GOAL, C_NOTE, tmp_path, time.monotonic() + 60)
+    assert (len(found), checked, skipped, error) == (2, 2, "", "")
+
+
+def test_a_row_a_short_answer_fires_still_holds(armed, tmp_path, monkeypatch, capsys):
+    """An answer that judges only row 1, NOT_SHOWN, is recorded as short, and row 1 is still
+    held: the coverage error does not cost the hold the fired row applies."""
+    armed.answer = '[{"row": 1, "verdict": "NOT_SHOWN", "clause": "x", "why": "y"}]'
+    found, checked, skipped, error, meta = cr.reread(C_GOAL, C_NOTE, tmp_path, time.monotonic() + 60)
+    assert [f["row"] for f in found] == ["1"] and meta["hold"]
+    assert error == "re-read answer judged 1 of 2 MET rows"
+    rc, doc, err = _gate(tmp_path, monkeypatch, capsys, C_GOAL, C_NOTE, "--reread-call")
+    assert doc["decision"] != "pass" and [h["row"] for h in doc["reread_hold"]] == ["1"]
+    assert doc["reread_advisory_error"] == "re-read answer judged 1 of 2 MET rows"
+
+
+def test_a_short_answer_that_fires_is_replayed_when_the_reader_is_down(armed, tmp_path, monkeypatch, capsys):
+    # A short answer that flags a row holds the note at the pre-flight. The close must replay
+    # that hold from the cache when the reader is down, as main does, not pass the note.
+    armed.answer = '[{"row": 1, "verdict": "NOT_SHOWN", "clause": "x", "why": "y"}]'
+    _, doc, _ = _gate(tmp_path, monkeypatch, capsys, C_GOAL, C_NOTE, "--reread-call")
+    assert doc["decision"] != "pass"
+
+    def down(cfg, prompt):
+        raise OSError("reader down")
+    monkeypatch.setattr(cr, "post", down)
+    _, doc, _ = _gate(tmp_path, monkeypatch, capsys, C_GOAL, C_NOTE)
+    assert doc["decision"] != "pass", doc
+    assert [h["row"] for h in doc["reread_hold"]] == ["1"]

@@ -176,7 +176,7 @@ def test_wrapper_execs_the_script():
 
 def test_skill_phase_8_calls_the_script_and_the_history_moved():
     skill = SKILL.read_text(encoding="utf-8")
-    phase = skill.split("## Phase 8: Record the Tick", 1)[1].split("## Relationship", 1)[0]
+    phase = skill.split("## Phase 8: Record the Tick", 1)[1].split("## Chaining", 1)[0]
     assert "Bash: bash core/scripts/felt-sense-record.sh" in phase
     assert "fresh-eyes-record-tick.sh" in phase and "last_felt_sense_checkin" in phase
     assert "cat <<'JSON' | bash core/scripts/journal-add.sh" in phase

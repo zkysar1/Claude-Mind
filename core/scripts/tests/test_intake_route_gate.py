@@ -1,14 +1,17 @@
 """test_intake_route_gate.py — B2: the candidate tier's routing gate ().
 
-goal-intake-management.md §3 routes a NEW goal by the head of its
-origin_signal, and §8 ships the flag dark. WHAT THIS SUITE PINS:
+goal-intake-management.md §3 PARKS a new goal unless a row says it is needed
+now, and §8 ships the flag dark. WHAT THIS SUITE PINS:
 
   1. THE ROUTING TABLE, one test per §3 row: flag off, world-source user
-     context, every exempt origin, every candidate origin, maintain filed
-     completed, a resolve goal (hypothesis_id, or skill /review-hypotheses as
-     its first token) filed pending whatever its head (g-353-185), a HIGH goal
-     filed pending whatever its head (owner 2026-10-28: HIGH is never parked),
-     and the unknown head that FAILS OPEN to pending (I1).
+     context, every exempt origin, every candidate origin, a goal filed already
+     over (kept as filed), a resolve goal (hypothesis_id, or skill
+     /review-hypotheses as its first token) and a recurring goal filed pending
+     whatever their head (g-353-185), a HIGH goal filed pending whatever its
+     head (owner 2026-10-28: HIGH is never parked), an owner head only when the
+     stamp shows the owner's own words, a goal that waits on the owner, a new
+     aspiration's seeds, and every other head, listed or not, PARKED (owner
+     2026-12-26).
   2. ONLY `candidate` CHANGES A GOAL: apply() leaves every other verdict's
      goal exactly as it arrived, and with the flag off it changes nothing for
      any head or status (the flag-off byte-identity the goal asks for).
@@ -32,11 +35,8 @@ origin_signal, and §8 ships the flag dark. WHAT THIS SUITE PINS:
      first, unless the function is a named MOVE of an existing record; and a
      goal NEW to the queue that arrives through a whole-aspiration rewrite is
      routed while the goals already there keep their status.
-  8. INTAKE PRESSURE (§3a, owner directive 2026-10-28): while a fresh shared
-     reading says `pressured`, a park origin filed pending parks as a candidate
-     unless it is HIGH, names the user or is a resolve goal; every other row is
-     unchanged, the flag still governs, and a fixture daemon parks only under a
-     fresh pressured reading. A bad pressure block switches off pressure alone.
+  8. THE QUEUE'S LOAD IS NOT READ HERE: a `pressured` reading (§3a) changes no
+     verdict at the door.
 
 Run: py -3 -m pytest core/scripts/tests/test_intake_route_gate.py -q
 """
@@ -45,9 +45,10 @@ from __future__ import annotations
 
 import ast
 import copy
-import datetime as dt
 import json
 import re
+import shlex
+import shutil
 import sys
 import tempfile
 import urllib.error
@@ -66,6 +67,7 @@ CONFIG_PATH = PROJECT_ROOT / "core" / "config" / "aspirations.yaml"
 sys.path.insert(0, str(SCRIPT_DIR))
 sys.path.insert(0, str(CORE_SCRIPTS))
 
+import _goal_source  # noqa: E402
 from _daemon_fixture import DaemonFixture  # noqa: E402
 from gates import intake_route as ir  # noqa: E402
 from gates.origin_signal import world_user_context  # noqa: E402
@@ -76,12 +78,12 @@ AGENT = "alpha"
 # insight_trigger moved from exempt to candidate on 2026-11-13 (owner in chat, "tighten
 # these too"; goal-intake-management.md §3): 17 filed in 72 h, 0 completed.
 SPEC_CANDIDATE = {"investigate", "idea", "maintain", "insight_trigger"}
-# P4 (owner in chat, 2026-11-29): the owner's own lanes (user-directed, chat-goal,
-# pending_question) and the Review Gate's ask (review_request) are exempt. They were
-# already committed through the fail-open branch; the label is now explicit.
-SPEC_EXEMPT = {"unblock", "alert-email", "failing_test", "drift_detected",
-               "user_directive", "user_directed", "decomposition",
-               "user-directed", "chat-goal", "pending_question", "review_request"}
+# P4 (owner in chat, 2026-11-29): the owner's own lanes (user-directed, chat-goal) and the
+# Review Gate's ask (review_request) are exempt. failing_test, drift_detected and
+# pending_question left the list on 2026-12-26: a filer that wanted past the tier typed one
+# (below HIGH, 10 such goals done and 93 dropped); a question for the owner names the owner.
+SPEC_EXEMPT = {"unblock", "alert-email", "user_directive", "user_directed", "decomposition",
+               "user-directed", "chat-goal", "review_request"}
 
 ON = {"enabled": True, "candidate_origins": frozenset(SPEC_CANDIDATE),
       "exempt_origins": frozenset(SPEC_EXEMPT)}
@@ -90,11 +92,11 @@ ON = {"enabled": True, "candidate_origins": frozenset(SPEC_CANDIDATE),
 RESOLVE_SKILL = "/review-hypotheses --hypothesis 2026-10-02_x"
 
 
-def _route(origin_signal, status=None, *, config=ON, user_context=False, **fields):
+def _route(origin_signal, status=None, *, config=ON, user_context=False, seed=False, **fields):
     goal = {"title": "t", "origin_signal": origin_signal, **fields}
     if status is not None:
         goal["status"] = status
-    return ir.route_intake(goal, config=config, user_context=user_context)
+    return ir.route_intake(goal, config=config, user_context=user_context, seed=seed)
 
 
 # ---------------------------------------------------------------------------
@@ -114,7 +116,7 @@ def test_user_context_files_pending_even_for_a_candidate_origin():
 
 @pytest.mark.parametrize("head", sorted(SPEC_EXEMPT))
 def test_exempt_origins_file_pending(head):
-    assert _route(f"{head}:x") == "pending"
+    assert _route(f"{head}:x", **(_stamp("cited") if head in ir.OWNER_HEADS else {})) == "pending"
 
 
 @pytest.mark.parametrize("signal", ["investigate:x", "idea:forge-ready-y",
@@ -128,8 +130,34 @@ def test_maintain_not_completed_files_candidate(status):
     assert _route("maintain:z", status) == "candidate"
 
 
-def test_maintain_filed_completed_stays_completed():
-    assert _route("maintain:z", "completed") == "completed"
+@pytest.mark.parametrize("head", ["maintain", "investigate", "spark", "unblock"])
+@pytest.mark.parametrize("status", sorted(ir.KEPT_STATUSES))
+def test_a_goal_filed_over_keeps_its_status(head, status):
+    """A record is no queue work: parking it would reopen it."""
+    assert _route(f"{head}:z", status) == status
+    assert ir.KEPT_STATUSES.isdisjoint({"pending", "in-progress", "blocked", "candidate"})
+
+
+@pytest.mark.parametrize("fields, verdict, stored", [
+    ({}, "candidate", "candidate"), ({"priority": "HIGH"}, "pending", "in-progress"),
+    ({"recurring": True}, "pending", "in-progress")])
+def test_the_word_in_progress_commits_nothing(fields, verdict, stored):
+    """Nobody holds a goal that is being filed. The word kept its goal out of the tier, and the
+    no-claim sweep made it pending work minutes later. What says "needed now" still counts."""
+    goal = {"title": "t", "origin_signal": "idea:x", "status": "in-progress", **fields}
+    assert ir.apply(goal, config=ON, source="world", agent_name=AGENT) == verdict
+    assert goal["status"] == stored
+
+
+@pytest.mark.parametrize("who, expected", [
+    (["user"], "pending"), (["agent", "user"], "pending"),
+    (["agent"], "candidate"), ([], "candidate"), (None, "candidate")])
+def test_a_goal_that_waits_on_the_owner_is_kept_in_their_sight(who, expected):
+    """The owner cannot answer what is parked. Who it waits on says so, not its label."""
+    for signal in ("pending_question:x", "idea:x"):
+        assert _route(signal, participants=who) == expected, signal
+    # an owner label nothing backs is still no ask (P7)
+    assert _route("user_directive:x", participants=who, **_stamp("none")) == "candidate"
 
 
 @pytest.mark.parametrize("head", sorted(SPEC_CANDIDATE))
@@ -175,10 +203,73 @@ def test_a_completed_maintain_goal_stays_completed_when_high():
     assert _route("maintain:z", "completed", priority="HIGH") == "completed"
 
 
-@pytest.mark.parametrize("signal", ["spark:x", "investigatex:y", "Idea:x", "",
-                                    None])
-def test_unknown_heads_fail_open_to_pending(signal):
-    assert _route(signal) == "pending"
+UNLISTED = ["spark:x", "successor:g-1-1", "residual:g-1-1", "parent_aspiration:asp-1",
+            "failing_test:x", "drift_detected:x", "pending_question:x",
+            "investigatex:y", "Idea:x", "", None]
+
+
+@pytest.mark.parametrize("status", [None, "", "pending", "blocked"])
+@pytest.mark.parametrize("signal", UNLISTED)
+def test_a_head_no_row_names_is_parked(signal, status):
+    """Owner 2026-12-26: "only commit to it if we actually need it". Until that day an unlisted
+    head was committed, so the label decided, and 78 of 100 filings went straight into the queue."""
+    assert _route(signal, status) == "candidate"
+
+
+@pytest.mark.parametrize("fields", [{"priority": "HIGH"}, {"hypothesis_id": "2026-10-02_x"},
+                                    {"skill": RESOLVE_SKILL}, {"recurring": True}])
+@pytest.mark.parametrize("signal", UNLISTED)
+def test_what_says_it_is_needed_now_commits_an_unlisted_head(signal, fields):
+    """The positive control for the row above: the head was never the reason."""
+    assert _route(signal, **fields) == "pending"
+
+
+def _stamp(kind, **more):
+    return {"owner_ask_provenance": {"kind": kind, **more}}
+
+
+@pytest.mark.parametrize("head", sorted(ir.OWNER_HEADS))
+@pytest.mark.parametrize("fields, expected", [
+    ({}, "candidate"),                                        # a label the stamp does not know
+    ({"priority": "HIGH"}, "pending"),                        # ... and what else commits still does
+    (_stamp("cited"), "pending"),
+    (_stamp("question"), "pending"),
+    (_stamp("user_context"), "pending"),
+    (_stamp("interactive", quotes_owner=True), "pending"),
+    (_stamp("interactive", quotes_owner=False), "candidate"),
+    (_stamp("interactive"), "pending"),                       # stamped before anything looked
+    (dict(_stamp("interactive", quotes_owner=False), priority="HIGH"), "pending"),
+    (dict(_stamp("none"), priority="HIGH"), "candidate"),     # P7 outranks the filer's HIGH
+])
+def test_an_owner_label_commits_only_on_the_owners_own_words(head, fields, expected):
+    assert _route(f"{head}:x", **fields) == expected
+
+
+def test_a_label_the_stamp_does_not_know_exempts_nothing():
+    """Every filing site stamps before it routes, so a missing stamp is a head infer() does not take
+    for the owner's: "user_directive:<msg-id>" went into the queue with no proof asked."""
+    for origin in ("user_directive:msg-1", "user_directed", "chat-goal"):
+        goal = {"id": "g-1-1", "title": "t", "priority": "MEDIUM", "origin_signal": origin}
+        _goal_source.apply_owner_provenance(goal, "autonomous", cite_check=lambda g: False)
+        assert "owner_ask_provenance" not in goal, origin
+        assert ir.apply(goal, config=ON, source="world", agent_name=AGENT) == "candidate", origin
+
+
+def test_a_lane_that_is_no_owner_label_needs_no_owner_proof():
+    """Every other exempt head commits on the head alone, whatever the stamp says of a session."""
+    for head in sorted(SPEC_EXEMPT - ir.OWNER_HEADS):
+        assert _route(f"{head}:x", **_stamp("interactive", quotes_owner=False)) == "pending", head
+
+
+@pytest.mark.parametrize("signal, expected", [
+    ("parent_aspiration:asp-1", "pending"), ("spark:x", "pending"),
+    ("investigate:x", "candidate"), ("idea:x", "candidate")])
+def test_a_new_aspirations_seeds_commit_unless_their_head_is_an_idea(signal, expected):
+    """The aspiration passed its own gates and its seeds are its plan. The same goal added later
+    is a filing like any other."""
+    assert _route(signal, seed=True) == expected
+    assert _route(signal) == "candidate"
+    assert _route(signal, seed=True, **_stamp("none")) == "candidate"
 
 
 # ---------------------------------------------------------------------------
@@ -201,7 +292,7 @@ def test_apply_leaves_a_resolve_goal_exactly_as_it_arrived():
 
 @pytest.mark.parametrize("signal,status", [("unblock:g-1-1", None),
                                            ("maintain:z", "completed"),
-                                           ("spark:x", None),
+                                           ("unblock:g-1-1", "in-progress"),
                                            ("alert-email:x", "pending")])
 def test_apply_leaves_every_other_verdict_untouched(signal, status):
     goal = {"title": "t", "origin_signal": signal}
@@ -222,6 +313,23 @@ def test_apply_leaves_a_high_goal_exactly_as_it_arrived(status):
     assert goal == before
 
 
+@pytest.mark.parametrize("typed, stored, status", [("high", "HIGH", "pending"), ("High", "HIGH", "pending"),
+                                                   (" medium", "MEDIUM", "candidate"), ("low", "LOW", "candidate")])
+def test_apply_stores_the_priority_in_the_spelling_the_selector_reads(typed, stored, status):
+    """The door read "high" as HIGH while the selector ranks a word it does not know as MEDIUM:
+    the goal walked in as urgent and then waited its turn."""
+    goal = {"title": "t", "origin_signal": "investigate:x", "priority": typed}
+    assert ir.apply(goal, config=ON, source="world", agent_name=AGENT) == status
+    assert goal["priority"] == stored
+
+
+@pytest.mark.parametrize("word", ["URGENT", "", None])
+def test_apply_leaves_a_word_that_is_no_priority_as_it_was_typed(word):
+    goal = {"title": "t", "origin_signal": "investigate:x", "priority": word}
+    ir.apply(goal, config=ON, source="world", agent_name=AGENT)
+    assert goal["priority"] == word
+
+
 def test_apply_with_the_flag_off_changes_nothing_for_any_head_or_status():
     for head in sorted(SPEC_CANDIDATE | SPEC_EXEMPT | {"spark", ""}):
         for status in (None, "pending", "completed", "in-progress"):
@@ -239,6 +347,59 @@ def test_apply_files_the_owner_pending_through_the_shared_predicate():
     goal = {"title": "t", "origin_signal": "investigate:x"}
     assert ir.apply(goal, config=ON, source="world", agent_name="") == "pending"
     assert "status" not in goal
+
+
+def test_apply_passes_the_seed_through():
+    goal = {"title": "t", "origin_signal": "spark:x"}
+    assert ir.apply(goal, config=ON, source="world", agent_name=AGENT, seed=True) == "pending"
+    assert "status" not in goal
+    assert ir.apply(goal, config=ON, source="world", agent_name=AGENT) == "candidate"
+
+
+@pytest.mark.parametrize("path", ["CLAUDE.md", "core/config/cognitive-primitives-digest.md"])
+def test_high_is_defined_in_the_same_words_where_goals_are_written(path):
+    """HIGH is the one word that commits a goal, so the texts an agent files from must say it as
+    the door does, whole: the part about the fleet's own tools is the part that gets forgotten.
+    They write `HIGH` in backticks."""
+    root = Path(__file__).resolve().parents[3]
+    text = " ".join((root / path).read_text(encoding="utf-8").replace("`", "").split())
+    assert ir.HIGH_MEANS in text
+
+
+def test_the_notice_says_what_would_have_committed_the_goal():
+    plain = ir.parked_notice({"title": "t", "origin_signal": "spark:x"})
+    assert "parked as a candidate" in plain and "a goal you hold, do it there" in plain
+    for stamp in (_stamp("interactive", quotes_owner=False), _stamp("none")):
+        owner = ir.parked_notice(dict({"origin_signal": "user_directive:x"}, **stamp))
+        assert "quotes nothing the owner typed" in owner and "their own words" in owner, stamp
+        # guard-5593: neither names the one word that walks past the door
+        assert "HIGH" not in plain + owner
+
+
+def test_the_notice_names_a_way_back_that_the_tool_takes_and_that_needs_proof():
+    """What a parked goal holds up is known to its filer only (2026-12-27: a goal the owner had
+    asked for waited eight hours for a parked one). The command must be one groom.py takes, in the
+    queue the goal is in, and it works for a goal under way that records the wait."""
+    import groom
+    for source in ("world", "agent"):
+        notice = ir.parked_notice({"title": "t", "origin_signal": "spark:x"}, source)
+        for said in ("in this queue", "add it to the blocked_by of the goal that waits", "replaces the list"):
+            assert said in notice, said
+        command = re.search(r": bash core/scripts/groom-verdict\.sh (.+)\.$", notice).group(1)
+        args = groom.build_parser().parse_args(
+            ["verdict", *shlex.split(re.sub(r"<[^>]+>", "g-1-2", command))])
+        assert (args.source, args.goal, args.verdict, args.cites, args.evidence) == (
+            source, "g-1-2", "promote", "g-1-2", "g-1-2")
+
+    def check(waiter_status, blocked_by):
+        asps = [{"id": "asp-1", "status": "active", "goals": [
+            {"id": "g-1-2", "priority": "MEDIUM", "status": waiter_status, "blocked_by": blocked_by}]}]
+        return groom.check_necessity({"id": "g-1-1", "priority": "MEDIUM"}, args.necessity,
+                                     args.cites, asps)
+    assert check("in-progress", ["g-1-1"]) == "NECESSITY blocker cites g-1-2"
+    for waiter in (("pending", ["g-1-1"]), ("in-progress", [])):    # can wait itself; waits for nothing
+        with pytest.raises(groom.GroomError):
+            check(*waiter)
 
 
 # ---------------------------------------------------------------------------
@@ -461,6 +622,11 @@ def _make_world(tmp: Path) -> Path:
 
 
 def _add_goal(port: int, title: str, origin_signal: str, **extra) -> int:
+    return _post_goal(port, title, origin_signal, **extra)[0]
+
+
+def _post_goal(port: int, title: str, origin_signal: str, source: str = "world", **extra):
+    """(HTTP code, response body) of one add-goal."""
     body = {"title": title,
             "description": "seeded by test_intake_route_gate (g-353-64)",
             "priority": "MEDIUM", "participants": ["agent"],
@@ -468,16 +634,16 @@ def _add_goal(port: int, title: str, origin_signal: str, **extra) -> int:
             "verification": {"outcomes": ["x"], "checks": [], "preconditions": []},
             **extra}
     req = urllib.request.Request(
-        f"http://127.0.0.1:{port}/v1/aspirations/add-goal?asp_id=asp-994&source=world",
+        f"http://127.0.0.1:{port}/v1/aspirations/add-goal?asp_id=asp-994&source={source}",
         data=json.dumps(body).encode("utf-8"), method="POST")
     req.add_header("Content-Type", "application/json")
     req.add_header("X-Mind-Agent", AGENT)
     req.add_header("X-Mind-Override-All", "test-fixture")
     try:
         with urllib.request.urlopen(req, timeout=30) as resp:
-            return resp.status
+            return resp.status, json.loads(resp.read().decode("utf-8"))
     except urllib.error.HTTPError as e:
-        return e.code
+        return e.code, {}
 
 
 def _status_of(world: Path, title: str):
@@ -489,21 +655,22 @@ def _status_of(world: Path, title: str):
     return None
 
 
-def _add_aspiration(port: int, goals: list) -> int:
+def _add_aspiration(port: int, goals: list, source: str = "world"):
+    """(HTTP code, response body) of one whole aspiration."""
     body = {"title": "intake routing batch fixture",
             "motivation": "g-353-64 B2 regression", "scope": "project",
             "priority": "MEDIUM", "status": "active", "goals": goals}
     req = urllib.request.Request(
-        f"http://127.0.0.1:{port}/v1/aspirations/add?source=world",
+        f"http://127.0.0.1:{port}/v1/aspirations/add?source={source}",
         data=json.dumps(body).encode("utf-8"), method="POST")
     req.add_header("Content-Type", "application/json")
     req.add_header("X-Mind-Agent", AGENT)
     req.add_header("X-Mind-Override-All", "test-fixture")
     try:
         with urllib.request.urlopen(req, timeout=30) as resp:
-            return resp.status
+            return resp.status, json.loads(resp.read().decode("utf-8"))
     except urllib.error.HTTPError as e:
-        return e.code
+        return e.code, {}
 
 
 def _embedded(title: str, origin_signal: str, **extra) -> dict:
@@ -523,9 +690,6 @@ def _write_config(df, flag_on: bool) -> None:
     # a one-way false->true replace goes red once B6 flips it ().
     text, n = re.subn(r"(candidate_tier:\n  enabled: )(?:true|false)", r"\g<1>" + want,
                       text, count=1)
-    assert n == 1
-    # Pressure (§3a) is forced on the same way, so no test here pins its shipped value.
-    text, n = re.subn(r"(\n  pressure:\n    enabled: )(?:true|false)", r"\g<1>true", text, count=1)
     assert n == 1
     cfg = df.project_root / "core" / "config"
     cfg.mkdir(parents=True, exist_ok=True)
@@ -552,6 +716,21 @@ def test_fixture_daemon_routes_by_origin(local_backend, flag_on):
                              skill=RESOLVE_SKILL) == 200
             assert _add_goal(df.port, "intake fixture high", "investigate:fixture-high",
                              priority="HIGH") == 200
+            code, unlisted = _post_goal(df.port, "intake fixture unlisted", "successor:g-1-1")
+            assert code == 200
+            _code, high = _post_goal(df.port, "intake fixture unlisted high", "successor:g-1-1",
+                                     priority="HIGH")
+            shutil.copy(world / "aspirations.jsonl", df.project_root / "agents" / AGENT)
+            code, own = _post_goal(df.port, "intake fixture own queue", "successor:g-1-2", source="agent")
+            assert code == 200
+        # the filer is told, and only when the goal was parked, with the command for its own queue
+        told = lambda r: "".join(w for w in r.get("warnings") or [] if "parked as a candidate" in w)  # noqa: E731
+        assert bool(told(unlisted)) is bool(told(own)) is flag_on and not told(high)
+        assert "groom-verdict.sh --goal" in told(unlisted) or not flag_on
+        assert "groom-verdict.sh --source agent --goal" in told(own) or not flag_on
+        assert _status_of(world, "intake fixture unlisted") == (
+            "candidate" if flag_on else "pending")
+        assert _status_of(world, "intake fixture unlisted high") == "pending"
         assert _status_of(world, "intake fixture investigate") == (
             "candidate" if flag_on else "pending")
         assert _status_of(world, "intake fixture alert") == "pending"
@@ -602,14 +781,27 @@ def test_fixture_daemon_routes_a_whole_aspiration_by_origin(local_backend, flag_
         world = _make_world(Path(tmp))
         with DaemonFixture(world, agent=AGENT) as df:
             _write_config(df, flag_on)
-            assert _add_aspiration(df.port, [
+            code, answer = _add_aspiration(df.port, [
                 _embedded("intake batch investigate", "investigate:fixture"),
+                _embedded("intake batch seed", "parent_aspiration:fixture"),
                 _embedded("intake batch alert", "alert-email:fixture"),
                 _embedded("intake batch resolve", "idea:sq-009-fixture",
                           hypothesis_id="2026-10-02_fixture",
-                          skill=RESOLVE_SKILL)]) == 200
+                          skill=RESOLVE_SKILL)])
+            assert code == 200, answer
+            shutil.copy(world / "aspirations.jsonl", df.project_root / "agents" / AGENT)
+            code, own = _add_aspiration(
+                df.port, [_embedded("intake batch own queue", "investigate:own")], source="agent")
+            assert code == 200, own
+        # the filer is told which seed was parked, by its title, and of no other
+        for response, title, queue in ((answer, "intake batch investigate", ""),
+                                       (own, "intake batch own queue", " --source agent")):
+            told = [w for w in response.get("warnings") or [] if "parked as a candidate" in w]
+            assert [w.split(":")[0] for w in told] == ([title] if flag_on else [])
+            assert all(f"groom-verdict.sh{queue} --goal" in w for w in told)
         assert _status_of(world, "intake batch investigate") == (
             "candidate" if flag_on else "pending")
+        assert _status_of(world, "intake batch seed") == "pending"      # its aspiration's plan
         assert _status_of(world, "intake batch alert") == "pending"
         assert _status_of(world, "intake batch resolve") == "pending"
 
@@ -658,177 +850,19 @@ def test_fixture_daemon_routes_a_goal_added_by_a_rewrite(local_backend, flag_on)
 
 
 # ---------------------------------------------------------------------------
-# 8. Intake pressure (§3a)
+# 8. The queue's load is not read at the door
 # ---------------------------------------------------------------------------
 
-PARK = frozenset({"successor", "investigation", "program-change-proposal"})
-PRESSED = dict(ON, park_origins=PARK, pressured=True)
-
-
-@pytest.mark.parametrize("head", sorted(PARK))
-@pytest.mark.parametrize("status", [None, "", "pending"])
-def test_pressure_parks_a_park_origin_filed_pending(head, status):
-    assert _route(f"{head}:x", status, config=PRESSED) == "candidate"
-
-
-@pytest.mark.parametrize("fields", [
-    {"priority": "HIGH"}, {"priority": "high"},
-    {"participants": ["agent", "user"]}, {"participants": [" User "]},
-    {"participants": "user"},
-    {"hypothesis_id": "2026-10-02_x"}, {"skill": RESOLVE_SKILL},
-])
-def test_pressure_never_parks_high_work_the_users_or_a_resolve_goal(fields):
-    assert _route("successor:x", config=PRESSED, **fields) == "pending"
-
-
-@pytest.mark.parametrize("fields", [
-    {"priority": "MEDIUM"}, {"priority": None}, {"participants": ["agent"]},
-    {"participants": []}, {"participants": "agent"}, {"participants": ["users"]},
-])
-def test_the_pressure_exemptions_are_exact(fields):
-    """Positive control for the row above: what is not HIGH and not the user's parks."""
-    assert _route("successor:x", config=PRESSED, **fields) == "candidate"
-
-
-@pytest.mark.parametrize("status", ["completed", "in-progress", "blocked", "candidate"])
-def test_pressure_parks_only_goals_filed_pending(status):
-    goal = {"title": "t", "origin_signal": "successor:x", "status": status}
-    before = copy.deepcopy(goal)
-    assert ir.apply(goal, config=PRESSED, source="world", agent_name=AGENT) != "candidate"
-    assert goal == before
-
-
-def test_without_pressure_a_park_origin_files_pending():
-    assert _route("successor:x", config=dict(PRESSED, pressured=False)) == "pending"
-    assert _route("successor:x", config=ON) == "pending"    # a config without the keys
-
-
-@pytest.mark.parametrize("head", sorted(SPEC_EXEMPT))
-def test_an_exempt_row_outranks_pressure(head):
-    """I3: even a park list that named a detection lane could not park it."""
-    assert _route(f"{head}:x", config=dict(PRESSED, park_origins=PARK | {head})) == "pending"
-
-
-def test_pressure_leaves_the_candidate_rows_as_they_were():
-    assert _route("idea:x", config=PRESSED) == "candidate"
-    assert _route("maintain:z", "completed", config=PRESSED) == "completed"
-    assert _route("idea:sq-009-x", config=PRESSED, hypothesis_id="2026-10-02_x") == "pending"
-
-
-@pytest.mark.parametrize("signal", ["spark:x", "residual:g-1-1", "parent_aspiration:asp-1",
-                                    "Successor:x", "", None])
-def test_heads_outside_the_park_list_still_fail_open_under_pressure(signal):
-    assert _route(signal, config=PRESSED) == "pending"
-
-
-def test_the_owner_files_pending_under_pressure():
-    assert _route("successor:x", config=PRESSED, user_context=True) == "pending"
-
-
-def test_flag_off_ignores_pressure():
-    off = dict(ir.OFF, park_origins=PARK, pressured=True)
-    for status in (None, "pending", "completed"):
-        assert _route("successor:x", status, config=off) == (status or "pending")
-
-
-PRESSURE = ("  pressure:\n    enabled: true\n    enter_depth_days: 21\n"
-            "    exit_depth_days: 14\n    recompute_hours: 6\n    stale_after_hours: 24\n"
-            "    park_origins: [successor, investigation]\n"
-            "    promote_cap_under_pressure: 0\n")
-EVICTION = "aspirations_eviction:\n  age_days: 3\n"
-
-
-def _pressure_root(tmp_path: Path, pressure: str = PRESSURE) -> Path:
-    return _root_with_config(tmp_path, "candidate_tier:\n  enabled: true\n" + LISTS
-                             + pressure + EVICTION)
-
-
-def _put_reading(world: Path, block: dict, eviction: dict, **over) -> None:
+def test_a_full_queue_changes_nothing_at_the_door(tmp_path):
+    """Parking is the default, so a full queue has nothing left to park here: the reading that
+    says `pressured` is groom.py's to obey, before a promote."""
     import intake_pressure as ip
-    cfg = ip.parse_config({"pressure": dict(block, enabled=True)}, eviction)
-    doc = {"schema": ip.SCHEMA, "computed_at": dt.datetime.now().strftime("%Y-%m-%dT%H:%M:%S"),
-           "computed_by": "fixture", "controls_pass": True, "config": ip.meaning(cfg),
-           "state": "pressured", "depth_days": 60.0}
-    doc.update(over)
+    root = _root_with_config(tmp_path, "candidate_tier:\n  enabled: true\n" + LISTS
+                             + "  pressure:\n    enabled: true\n    target_depth_days: 2\n")
+    world = tmp_path / "world"
+    empty = ir.load_config(root, world)
     path = ip.reading_path(world)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(doc), encoding="utf-8")
-
-
-def _test_block():
-    import yaml
-    doc = yaml.safe_load("candidate_tier:\n" + PRESSURE + EVICTION)
-    return doc["candidate_tier"]["pressure"], doc["aspirations_eviction"]
-
-
-def test_config_reads_the_park_list_and_no_pressure_without_a_world(tmp_path):
-    cfg = ir.load_config(_pressure_root(tmp_path))
-    assert cfg["park_origins"] == {"successor", "investigation"} and cfg["pressured"] is False
-
-
-@pytest.mark.parametrize("over,pressured", [
-    ({}, True),
-    ({"state": "normal"}, False),
-    ({"computed_at": "2026-01-01T00:00:00"}, False),          # stale
-    ({"controls_pass": False}, False),
-    ({"config": {"enter_depth_days": 99.0}}, False),          # other thresholds
-])
-def test_config_obeys_only_a_fresh_valid_reading(tmp_path, over, pressured):
-    root, world = _pressure_root(tmp_path), tmp_path / "world"
-    _put_reading(world, *_test_block(), **over)
-    assert ir.load_config(root, world)["pressured"] is pressured
-
-
-def test_config_with_no_reading_is_not_pressured(tmp_path):
-    assert ir.load_config(_pressure_root(tmp_path), tmp_path / "world")["pressured"] is False
-
-
-def test_a_bad_pressure_block_switches_off_pressure_alone_and_says_so(tmp_path, capsys):
-    root = _pressure_root(tmp_path, PRESSURE.replace("exit_depth_days: 14", "exit_depth_days: 30"))
-    _put_reading(tmp_path / "world", *_test_block())
-    cfg = ir.load_config(root, tmp_path / "world")
-    # the fixture's own LISTS, not the repo spec: the two parted on 2026-11-13
-    assert cfg["enabled"] is True and cfg["candidate_origins"] == {"investigate", "idea", "maintain"}
-    assert cfg["park_origins"] == frozenset() and cfg["pressured"] is False
-    assert "[intake-pressure] WARN" in capsys.readouterr().err
-
-
-def test_repo_config_park_origins_are_the_spec_set():
-    """§3a. parent_aspiration is not one: create-aspiration stamps it on the seeds of
-    user-directed aspirations too. Changing this set is a reviewed step: update the
-    config comment and the spec with it."""
-    import yaml
-    pressure = yaml.safe_load(CONFIG_PATH.read_text(encoding="utf-8"))["candidate_tier"]["pressure"]
-    assert set(pressure["park_origins"]) == PARK
-    assert not PARK & (SPEC_CANDIDATE | SPEC_EXEMPT)
-
-
-def _publish_repo_reading(world: Path, state: str) -> None:
-    """A fresh shared reading in the fixture world, valid under the repo config."""
-    import yaml
-    doc = yaml.safe_load(CONFIG_PATH.read_text(encoding="utf-8"))
-    _put_reading(world, doc["candidate_tier"]["pressure"], doc["aspirations_eviction"],
-                 state=state, depth_days=60.0 if state == "pressured" else 5.0)
-
-
-@pytest.mark.parametrize("flag_on,reading,parked", [
-    (True, "pressured", True), (True, "normal", False), (True, None, False),
-    (False, "pressured", False),
-])
-def test_fixture_daemon_parks_optional_work_only_under_pressure(local_backend, flag_on,
-                                                                 reading, parked):
-    with tempfile.TemporaryDirectory() as tmp:
-        world = _make_world(Path(tmp))
-        if reading:
-            _publish_repo_reading(world, reading)
-        with DaemonFixture(world, agent=AGENT) as df:
-            _write_config(df, flag_on)
-            assert _add_goal(df.port, "pressure successor", "successor:asp-994") == 200
-            assert _add_goal(df.port, "pressure successor high", "successor:asp-994-high",
-                             priority="HIGH") == 200
-            assert _add_goal(df.port, "pressure successor user", "successor:asp-994-user",
-                             participants=["agent", "user"]) == 200
-            assert _add_goal(df.port, "pressure alert", "alert-email:fixture") == 200
-        assert _status_of(world, "pressure successor") == ("candidate" if parked else "pending")
-        for title in ("pressure successor high", "pressure successor user", "pressure alert"):
-            assert _status_of(world, title) == "pending", title
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps({"schema": ip.SCHEMA, "state": "pressured"}), encoding="utf-8")
+    assert ir.load_config(root, world) == empty
+    assert set(empty) == {"enabled", "candidate_origins", "exempt_origins", "world_dir"}

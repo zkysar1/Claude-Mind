@@ -16,19 +16,23 @@ For the whole world queue and for the strategic-focus lanes, over each window (d
   completed  non-recurring goals completed in the window; recurring runs are counted apart
   inflow     committed inflow = added committed + promoted, split by origin bucket:
                exempt     a lane the routing gate never parks (exempt_origins: owner,
-                          detection, decomposition)
-               tier       an origin the routing gate parks (candidate_origins, park_origins)
-               other      any other head; the routing gate fails these open to pending, so
-                          they reach the committed queue with no vetting at all
+                          blocker, alert, review, decomposition)
+               tier       an origin the routing gate parks by name (candidate_origins)
+               other      any other head. Until 2026-12-26 the routing gate committed these
+                          unread; it parks them now, so one that commits is HIGH or a new
+                          aspiration's seed
              and by DOOR, the path a goal took into the committed queue. Filed: user and
              detection (_goal_source.infer; user is read before exempt, which holds every owner
-             head; user_unproven when the add path's owner_ask_provenance reads none, an owner
-             label no interactive session, cite or question backed), exempt, resolve, receipt
+             head; user_unproven when the add path's owner_ask_provenance shows nothing behind
+             the owner label, _goal_source.owner_label_unproven), exempt, resolve, receipt
              (an inline-fix Maintain), continuation or carrier
              (residual:<goal>, or decomposition:<goal> whose parent does not read decomposed:
              continuation when the parent entered through a vetted door, carrier when its door
              was unvetted or the parent cannot be read),
-             high (a tier head filed HIGH), tier_other, fail_open. Promoted: groomer,
+             high (any other head filed HIGH, the filer's own word), tier_other, fail_open (not
+             HIGH either: a new aspiration's seed, a successor: of the owner's ask, or a box still
+             on the gate before 2026-12-26).
+             Promoted: groomer,
              starvation (the §4 fail-safe with the reason its note names: a NECESSITY line or
              PRIORITY HIGH), starvation_unreasoned (the same stamp with no reason), intake (the
              candidate-intake lane, oldest first), drain, priority-raise, claimed (a free-form
@@ -36,7 +40,9 @@ For the whole world queue and for the strategic-focus lanes, over each window (d
              UNVETTED_DOORS, the doors no second reader stands behind, and `unvetted_by_door`
              names them: the scope-creep indicator this report exists for. The bucket reads the
              filer's label and the door reads what happened, so a carrier filed under
-             decomposition: is exempt by bucket and unvetted by door (UNVETTED_DEF 5 reads a
+             decomposition: is exempt by bucket and unvetted by door (UNVETTED_DEF 6 reads an
+             interactive session's owner label that quotes nothing the owner typed as
+             user_unproven, 2026-12-26; 5 reads a
              starvation stamp as vetted only beside its reason, g-353-13767; 4 reads a carrier
              whose parent entered through a vetted door as continuation, g-115-16777; 3 added
              user_unproven, P7 2026-11-30; 2 named the doors and booked every carrier unvetted;
@@ -135,10 +141,13 @@ UNVETTED_DOORS = frozenset({"carrier", "high", "tier_other", "fail_open",   # fi
 CARRIER_HEADS = frozenset({"residual", "decomposition"})
 # 3 is P7's user_unproven door (2026-11-30). 4 is 's continuation reading (a carrier
 # whose parent entered through a vetted door), which reached main after P7. 5 is 's
-# starvation reading (the stamp vetted only beside its reason; intake its own unvetted door).
-UNVETTED_DEF = 5      # bump when the unvetted reading changes; every recorded row carries it
+# starvation reading (the stamp vetted only beside its reason; intake its own unvetted door). 6 is
+# the owner label an interactive session wrote over a goal that quotes nothing the owner typed.
+UNVETTED_DEF = 6      # bump when the unvetted reading changes; every recorded row carries it
 DEFAULT_WINDOWS = ("1h", "24h", "7d")
 TOP = 8
+# Judged on the committed goals alone since 2026-12-26: a parked idea is no commitment (owner: "the
+# ideas should still go to parked and not committed"), so the parked pile grows and has no target.
 LEDGER_TARGET = 20   # the weekly net committed growth the owner wants ( dialectic addendum)
 LEDGER_ALARM = 100   # past this, sustained, intake outruns throughput
 
@@ -170,11 +179,10 @@ def load_tier_config(project_root):
     with open(Path(project_root) / "core" / "config" / "aspirations.yaml", encoding="utf-8") as f:
         doc = yaml.safe_load(f) or {}
     block = doc.get("candidate_tier") or {}
-    pressure = block.get("pressure") or {}
     age = (doc.get("aspirations_eviction") or {}).get("age_days")
     return {"enabled": block.get("enabled") is True,
             "exempt": set(block.get("exempt_origins") or ()),
-            "tier": set(block.get("candidate_origins") or ()) | set(pressure.get("park_origins") or ()),
+            "tier": set(block.get("candidate_origins") or ()),
             "eviction_age": dt.timedelta(days=age) if isinstance(age, (int, float)) and age > 0
             else None}
 
@@ -279,9 +287,8 @@ def parent_door(goal, goals, cfg, ledger, seen):
 
 def filing_door(goal, h, cfg, goals, ledger=None, seen=frozenset()):
     """The door a goal filed straight into the committed tier came through. A decomposition:
-    filing is an HTN child only when its parent reads decomposed: the closure gate's remedy files
-    a close carrier under that label because the label lands pending (gates/closure_evidence.py
-    remedy_lines). A carrier (residual:<goal>, or decomposition: whose parent does not read
+    filing is an HTN child only when its parent reads decomposed: closers filed carriers under that
+    label too, while it landed pending. A carrier (residual:<goal>, or decomposition: whose parent does not read
     decomposed) carries the rest of its parent's own scope, so it reads continuation, a vetted
     door, when its parent entered through a vetted door, and carrier, an unvetted one, when the
     parent's door was unvetted or the parent cannot be read (of the 55 readable parents of the
@@ -299,13 +306,14 @@ def filing_door(goal, h, cfg, goals, ledger=None, seen=frozenset()):
         return "high" if _is_high(goal) else "tier_other"
     source = _goal_source.infer(goal.get("origin_signal"))
     if source == "user":       # read before exempt: every owner head is exempt (P4, 2026-11-29)
-        prov = goal.get("owner_ask_provenance")
-        if isinstance(prov, dict) and prov.get("kind") == "none":
-            return "user_unproven"   # an owner label nothing at filing backed (P7, 2026-11-30)
-        return "user"
+        # an owner label nothing at filing backed (P7, 2026-11-30)
+        return ("user_unproven" if _goal_source.owner_label_unproven(goal.get("owner_ask_provenance"))
+                else "user")
     if h in cfg["exempt"]:
         return "exempt"
-    return "detection" if source == "cycle-detector" else "fail_open"
+    if source == "cycle-detector":
+        return "detection"
+    return "high" if _is_high(goal) else "fail_open"
 
 
 def window_flow(goals, ledger, lanes, cfg, start, end, terminal_dt, scope):
@@ -676,10 +684,11 @@ def net_verdict(net):
 
 def ledger_line(report, weekly, selector_scan=None):
     """The fixed first line of a sprint plan's decisions post (). Created and completed are the week's
-    sums (weekly_from_series). Net flow is the change in the open stock, committed plus candidates, since the
-    recorded row a week ago: created minus closed over the week, read off the stock because the stock is never
-    censored. The backlog is the live snapshot; the recurring figure is the live 7d window's, which eviction
-    never touches (it takes only aged non-recurring goals)."""
+    sums (weekly_from_series). Net flow is the change in the committed goals since the recorded row a week
+    ago, read off the stock because the stock is never censored; the change in the parked ideas stands beside
+    it, so goals moved from one to the other cannot read as progress. The backlog is the live snapshot; the
+    recurring figure is the live 7d window's, which eviction never touches (it takes only aged non-recurring
+    goals)."""
     now = report["now"]["world"]
     recurring = report["windows"]["7d"]["current"]["world"]["recurring_runs"]
     cover = f"{weekly['days_found']} of {weekly['days']} daily rows" + (
@@ -697,9 +706,9 @@ def ledger_line(report, weekly, selector_scan=None):
     else:
         queued = now["committed_open"] - ago["committed_open"]
         parked = now["candidates"] - ago["candidates"]
-        net = (f"net flow {queued + parked:+d} against a target of about +{LEDGER_TARGET} a week, "
-               f"alarm over +{LEDGER_ALARM} sustained: {net_verdict(queued + parked)} "
-               f"(queued {queued:+d}, parked {parked:+d})")
+        net = (f"net flow of committed goals {queued:+d} against a target of about +{LEDGER_TARGET} a week, "
+               f"alarm over +{LEDGER_ALARM} sustained: {net_verdict(queued)} "
+               f"(parked ideas {parked:+d}, no target)")
     scan = "selector scan not read" if selector_scan is None else f"selector scan {selector_scan}"
     return (f"FLOW LEDGER 7d ({cover}): {flows}, {net}; open backlog {now['committed_open']} committed + "
             f"{now['candidates']} candidates; {scan}")

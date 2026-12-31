@@ -1,20 +1,18 @@
 """Terminal goal-state allowlist parity (, zeta allowlist audit D1).
 
 The SSOT for "which goal statuses are terminal" is
-``aspirations.py:TERMINAL_GOAL_STATUSES``. Three sweep/gate scripts each
+``aspirations.py:TERMINAL_GOAL_STATUSES``. Sweep and gate scripts each
 hand-copy a "no further action needed" terminal set and historically drifted
 from it (audit D1, CONFIRMED active drift):
 
-  - insight-trigger-sweep.py:TERMINAL_GOAL_STATES
-  - insight-trigger-gate.py:TERMINAL_GOAL_STATES
-  - unblock-parent-status-sweep.py:TERMINAL_STATES  (the mirror-source the two
-    insight-trigger scripts reference; it carried the identical drift)
+  - unblock-parent-status-sweep.py:TERMINAL_STATES
 
-All three were ``{completed, skipped, superseded, archived}`` -- MISSING
+It was ``{completed, skipped, superseded, archived}`` -- MISSING
 ``expired`` + ``decomposed`` and carrying a bogus ``archived`` (not a valid
 goal status per aspirations.VALID_GOAL_STATUSES). Effect: expired/decomposed
 targets were mis-classified as non-terminal and still spawned stale
-Apply/Investigate/Unblock work.
+Unblock work. (Two scripts that turned board findings into goals carried the
+same drift; they were removed on 2026-12-26.)
 
 This module is the PROACTIVE structural catch the audit recommends (its
 reference is test_daemon_cli_mirror_parity.py, audit site 5c): it diffs each
@@ -36,20 +34,18 @@ import pytest
 
 
 def _find_repo_root() -> Path:
-    """Walk upward for the dir holding the SSOT + all three mirror sources, so
+    """Walk upward for the dir holding the SSOT + the mirror sources, so
     this test is independent of which suite directory it runs from."""
     here = Path(__file__).resolve()
     needed = (
         ("core", "scripts", "aspirations.py"),
-        ("core", "scripts", "insight-trigger-sweep.py"),
-        ("core", "scripts", "insight-trigger-gate.py"),
         ("core", "scripts", "unblock-parent-status-sweep.py"),
     )
     for anc in [here] + list(here.parents):
         if all((anc.joinpath(*parts)).exists() for parts in needed):
             return anc
     raise RuntimeError(
-        "repo root not found (need core/scripts/aspirations.py + the three "
+        "repo root not found (need core/scripts/aspirations.py + the "
         "terminal-state mirror sources)"
     )
 
@@ -60,8 +56,6 @@ SSOT_FILE = SCRIPTS / "aspirations.py"
 
 # (filename, module-level constant name) for each hand-copied terminal set.
 COPIES = [
-    ("insight-trigger-sweep.py", "TERMINAL_GOAL_STATES"),
-    ("insight-trigger-gate.py", "TERMINAL_GOAL_STATES"),
     ("unblock-parent-status-sweep.py", "TERMINAL_STATES"),
     # coordination_merge._TERMINAL_STATUSES drives the terminal-dominates rule
     # in _merge_goal: a copy missing a terminal status lets a stale open copy

@@ -198,6 +198,40 @@ def test_libyaml_builds_the_objects_the_pure_scanner_builds(name):
 
 # --- where the scanners disagree --------------------------------------------------
 
+# Each document also holds a half pair libyaml refuses, so the second try reads all of it.
+HALF_PAIRS = {
+    "keys and values": '"k \\uD83D": "v \\ude42"\n',
+    "two halves side by side": 'a: "\\ud83d\\ude42"\n',
+    "after escaped backslashes": 'a: "\\\\ud83d \\\\\\ud83d \\\\\\\\ud83d"\n',
+    "letters where a backslash is no escape": "a: \\ud83d x\nb: '\\ud83d \\\\uD83D'\nc: |\n  \\uDe42\nd: >-\n  \\\\\\ud83d\n\\ud83d: e\n",
+    "comments": "# \\ud83d\na: 1 # \\ud83d\n",
+    "folded": 'a: "one \\ud83d\n  two \\\n  \\ud83d"\n',
+    "anchors, merges and tags": 'b: &x {"\\ud83d": 1}\nc: {<<: *x, d: !!str "\\ud83d"}\ne: &y "\\ud83d"\nf: *y\n',
+    "other scalars": "t: 2026-10-28T15:35:20Z\nn: [1, 1.5, yes, ~]\n",
+    "an unpaired u": 'a: "\\u00e9 \\ud7ff \\ue000"\n',
+    "a stand-in in the text": "a: \U0010d83d\nb: '\\U0010D83D'\nc: \"\\U0010D83D\"\n",
+    "a key too long with the stand-in": '"' + "k" * 1012 + '\\ud83d": 1\n',
+}
+
+
+@pytest.mark.parametrize("kind", [str, bytes], ids=["text", "bytes"])
+@pytest.mark.parametrize("name", sorted(HALF_PAIRS))
+def test_a_document_with_half_pairs_reads_as_the_pure_scanner_reads_it(name, kind):
+    text = 'half: "\\uD800"\n' + HALF_PAIRS[name]
+    pure = yaml.load(text, Loader=yaml.SafeLoader)
+    assert _diff(_yaml_load.safe_load(text if kind is str else text.encode("utf-8")), pure) is None
+
+
+@pytest.mark.parametrize("rest", ['b: "open\n', "b: !unknown x\n", "b: 2026-02-30\n", "b: x\ud800y\n", 'b: !!int "\\ud83d"\n'])
+def test_a_broken_document_with_a_half_pair_raises_what_safe_load_raised(rest):
+    text = 'half: "\\uD800"\n' + rest
+    with pytest.raises((yaml.YAMLError, ValueError)) as old:
+        yaml.safe_load(text)
+    with pytest.raises((yaml.YAMLError, ValueError)) as new:
+        _yaml_load.safe_load(text)
+    assert (type(new.value), str(new.value)) == (type(old.value), str(old.value))
+
+
 def test_a_lone_surrogate_escape_reads_through_the_retry():
     if LIBYAML:
         with pytest.raises(yaml.YAMLError):
@@ -317,6 +351,9 @@ def test_the_helper_parses_once_with_libyaml_and_retries_only_on_refusal(monkeyp
     assert seen == [yaml.CSafeLoader]
     seen.clear()
     assert _yaml_load.safe_load(LONE_SURROGATE_ESCAPE) == {"a": "\ud800"}
+    assert seen == [yaml.CSafeLoader, _yaml_load._HalfPairLoader]  # libyaml both times
+    seen.clear()
+    assert _yaml_load.safe_load('a: "\\ud800"\nb: \U0010d800\n') == {"a": "\ud800", "b": "\U0010d800"}
     assert seen == [yaml.CSafeLoader, yaml.SafeLoader]
 
 
@@ -525,7 +562,7 @@ READERS = {
 @needs_libyaml
 @pytest.mark.parametrize("value, expected", [
     pytest.param("plain value", ["CSafeLoader"], id="clean"),
-    pytest.param(SURROGATE_VALUE, ["CSafeLoader", "SafeLoader"], id="lone-surrogate"),
+    pytest.param(SURROGATE_VALUE, ["CSafeLoader", "_HalfPairLoader"], id="lone-surrogate"),
 ])
 @pytest.mark.parametrize("reader", sorted(READERS))
 def test_each_reader_parses_with_libyaml_and_retries_only_on_refusal(

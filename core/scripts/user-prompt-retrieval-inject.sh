@@ -157,21 +157,23 @@ try:
                     'agent-mode').read_text(encoding='utf-8').strip().lower()
         except Exception:
             mode = ''
+    # P7 (2026-12-01; every mode since 2026-12-26): a message the owner types is recorded
+    # in the session's own log, where the add path looks for the words a goal quotes
+    # (_owner_prompt): through the owner_cites "prompt:<id>" of a session that runs the
+    # loop, by itself in a session the owner is talking to. Only a real binding of this
+    # agent qualifies, since the add path finds the log through it. The payload does not say
+    # who sent the message; the transcript it names does, and the add path reads it there.
+    owner_pid = None
+    if b is not None and b.agent == agent:
+        try:
+            import _owner_prompt
+            from _paths import SESSIONS_DIRNAME
+            owner_pid = _owner_prompt.record(
+                _agent_dir(root, agent) / SESSIONS_DIRNAME / sid,
+                raw_prompt, transcript=d.get('transcript_path'))
+        except Exception:
+            owner_pid = None
     if mode == 'autonomous':
-        # P7 (2026-12-01): a message the owner types into a session that runs the
-        # loop is recorded in that session's own log, so a goal filed for it can cite
-        # it as owner_cites "prompt:<id>" (_owner_prompt). Only a real binding of
-        # this agent qualifies, since the add path looks the cite up through it.
-        owner_pid = None
-        if b is not None and b.agent == agent:
-            try:
-                import _owner_prompt
-                from _paths import SESSIONS_DIRNAME
-                owner_pid = _owner_prompt.record(
-                    _agent_dir(root, agent) / SESSIONS_DIRNAME / sid,
-                    raw_prompt)
-            except Exception:
-                owner_pid = None
         # : record the skip with BOTH mode readings, so the
         # stale-binding miss above (binding still autonomous while the
         # agent-wide file already reads assistant after a /stop) is countable.
@@ -192,10 +194,11 @@ try:
                 'additionalContext': (
                     f"[owner-prompt] This message is recorded as prompt:{owner_pid} (P7). "
                     f"This session runs the loop, so a goal you file for it with an owner "
-                    f"head (user_directive) is the owner's ask only when its owner_cites "
-                    f"names \"prompt:{owner_pid}\" and its description quotes the owner's "
-                    f"words: {_owner_prompt.QUOTE_CHARS} characters in a row, or the whole "
-                    f"message if shorter. Without that it parks as a candidate.")}}))
+                    f"head (user_directive) is the owner's ask only when a person sent it "
+                    f"(not when this session scheduled it), its owner_cites names "
+                    f"\"prompt:{owner_pid}\" and its description quotes the owner's words: "
+                    f"{_owner_prompt.QUOTE_CHARS} characters in a row. Without that it parks "
+                    f"as a candidate.")}}))
         sys.exit(0)
     # Test seam (freshness-tick EMBED_FRESHNESS_DRYRUN pattern): prove the
     # gates passed without a daemon-dependent retrieval. Vacuous-pin defense —

@@ -3,40 +3,46 @@
 
 The sq-013 handler (core/config/spark-handlers/sq-013.md) had the model, on every fire, type
 the goal's fixed fields by hand (status pending, discovered_by, discovery_type), look its
-priority and origin_signal kind up in two tables, pipe the JSON to aspirations-add-goal.sh,
-read the new id back, and type the evolution-log spark row. The hand-built bodies drifted
-(goals with no discovery_type, follow-ups filed HIGH). This script fills those fields from
-the same tables, files through the same gated writer, and writes the row only once the
-filing's reply names the new goal.
+origin_signal kind up in a table, pipe the JSON to aspirations-add-goal.sh, read the new id
+back, and type the evolution-log spark row. The hand-built bodies drifted (goals with no
+discovery_type). This script fills those fields, files through the same gated writer, and
+writes the row only once the filing's reply names the new goal.
 
-What stays with the model: whether there is a discovery, its type, the target aspiration, the
-title, description, skill and verification, the origin tag, the table's second-choice origin
-kind, the step 5.5 quality gate and step 2c's /create-aspiration path.
+What stays with the model: whether there is a discovery, whether it is needed now, its type,
+the target aspiration, the title, description, skill and verification, the origin tag, the
+table's second-choice origin kind and the step 5.5 quality gate.
 
 When a judged goal carries premise_carry (an origin goal id), this script wires the edge:
 after filing, it adds the new goal to the origin's blocked_by and appends a progress note
-naming the filed goal. The origin's chain can then see and boost the dependent.
+naming the filed goal. The origin's chain can then see and boost the dependent. An open goal
+waits for this one, so its kind is "unblock", the head that intake commits at any priority.
 
 Usage
   work-discovery-file.sh --asp <asp-id> --source world|agent --from-goal <goal-id>
       --type requirement|dependency|follow-up|fix|capability_gap|opportunity --tag <tag>
-      [--origin-kind unblock|maintain|investigate|idea] [--override-<gate> <reason> ...]
-      [--dry-run] < goal.json
+      [--origin-kind investigate|idea] [--priority HIGH|MEDIUM|LOW]
+      [--override-<gate> <reason> ...] [--dry-run] < goal.json
 
 goal.json -- the judged fields: title, description, skill (a string or null) and
 verification (an object), plus any other goal field, passed through as given. The script
 owns id (aspirations-add-goal.sh allocates it), status, priority, discovered_by,
 discovery_type and origin_signal: a goal.json carrying one is refused.
 
-The tables (sq-013 step 5, unchanged):
-  type            priority  origin_signal kind (first = default, second = --origin-kind)
-  dependency      HIGH      unblock
-  requirement     HIGH      maintain, unblock
-  fix             HIGH      maintain, unblock
-  follow-up       MEDIUM    investigate, idea
-  capability_gap  MEDIUM    investigate, idea
-  opportunity     LOW       idea
+The origin table:
+  type            origin_signal kind (first = default, second = --origin-kind)
+  dependency      maintain
+  requirement     maintain
+  fix             maintain
+  follow-up       investigate, idea
+  capability_gap  investigate, idea
+  opportunity     idea
 origin_signal is "<kind>:<tag>". discovered_by is --from-goal; discovery_type is --type.
+No type is an "unblock" by itself: only premise_carry makes one, because only it wires an edge.
+
+Priority is MEDIUM for every type, and the intake check (gates/intake_route.py) parks it as an
+idea until it is needed. --priority HIGH puts the goal straight into the queue: use it when the
+work is needed now, in the words of HIGH_MEANS there. Until 2026-12-26 the type decided it, and
+every fix, requirement and dependency went in HIGH: 64 of the 139 fixes noticed in 72 hours.
 
 Steps, in order:
   goal-add   aspirations-add-goal.sh --source <s> [--override-* as given] <asp>. Its stderr
@@ -68,16 +74,19 @@ HERE = Path(__file__).resolve().parent
 PROJECT_ROOT = HERE.parent.parent
 sys.path.insert(0, str(HERE))
 
-# type -> (priority, allowed origin_signal kinds; the first is the default)
+from gates.intake_route import HIGH_MEANS  # noqa: E402
+
+# type -> allowed origin_signal kinds; the first is the default
 TABLE = {
-    "dependency": ("HIGH", ("unblock",)),
-    "requirement": ("HIGH", ("maintain", "unblock")),
-    "fix": ("HIGH", ("maintain", "unblock")),
-    "follow-up": ("MEDIUM", ("investigate", "idea")),
-    "capability_gap": ("MEDIUM", ("investigate", "idea")),
-    "opportunity": ("LOW", ("idea",)),
+    "dependency": ("maintain",),
+    "requirement": ("maintain",),
+    "fix": ("maintain",),
+    "follow-up": ("investigate", "idea"),
+    "capability_gap": ("investigate", "idea"),
+    "opportunity": ("idea",),
 }
-KINDS = ("unblock", "maintain", "investigate", "idea")
+KINDS = ("maintain", "investigate", "idea")
+PRIORITIES = ("HIGH", "MEDIUM", "LOW")
 SCRIPT_OWNED = ("id", "status", "priority", "discovered_by", "discovery_type", "origin_signal")
 # aspirations-add-goal.sh's own gate flags, passed through unchanged and in this order.
 OVERRIDES = ("--override-signal", "--override-duplication", "--override-no-investigate",
@@ -123,7 +132,7 @@ def build(judged, args, today):
     if args.type not in TABLE:
         errors.append(f"--type: {args.type!r} is not one of {', '.join(TABLE)}")
     else:
-        allowed = TABLE[args.type][1]
+        allowed = TABLE[args.type]
         if args.origin_kind is not None and args.origin_kind not in allowed:
             errors.append(f"--origin-kind: {args.origin_kind!r} is not allowed for {args.type} "
                           f"(the table allows {' or '.join(allowed)})")
@@ -133,8 +142,7 @@ def build(judged, args, today):
     if errors:
         return None, errors
 
-    priority, allowed = TABLE[args.type]
-    kind = args.origin_kind or allowed[0]
+    kind = args.origin_kind or TABLE[args.type][0]
     goal = dict(judged)
     # premise_carry: an origin goal id that this discovery carries a defer premise of.
     # Extracted here so it is NOT sent to aspirations-add-goal.sh (which would refuse
@@ -144,7 +152,9 @@ def build(judged, args, today):
                                        or not premise_carry.strip()):
         errors.append("premise_carry: must be a goal-id string (g-NNN-NNNNN) or null")
         return None, errors
-    goal.update({"status": "pending", "priority": priority, "discovered_by": args.from_goal,
+    if premise_carry:
+        kind = "unblock"
+    goal.update({"status": "pending", "priority": args.priority, "discovered_by": args.from_goal,
                  "discovery_type": args.type, "origin_signal": f"{kind}:{args.tag}"})
     argv = ["--source", args.source]
     for flag in OVERRIDES:
@@ -267,7 +277,7 @@ def execute(plan, args, runner=run_wrapper, err=sys.stderr):
 
 def parse_args(argv):
     p = argparse.ArgumentParser(prog="work-discovery-file.sh", description=(
-        "File one sq-013 discovery: add the fixed fields and the table lookups to the judged "
+        "File one sq-013 discovery: add the fixed fields and the origin lookup to the judged "
         "goal on stdin, file it through aspirations-add-goal.sh and write the spark row. Exit 0 "
         "filed, 2 refused (nothing written), 4 filing unconfirmed (no row), else "
         "aspirations-add-goal.sh's own exit code."))
@@ -279,6 +289,8 @@ def parse_args(argv):
                    help="origin_signal tag, typically g-NNN-NN-<short-tag> or the work's identifier")
     p.add_argument("--origin-kind", choices=KINDS,
                    help="the table's second choice for this type (default: its first)")
+    p.add_argument("--priority", choices=PRIORITIES, default="MEDIUM",
+                   help="default MEDIUM, which parks the goal until it is needed. " + HIGH_MEANS)
     for flag in OVERRIDES:
         p.add_argument(flag, metavar="REASON", help="passed to aspirations-add-goal.sh unchanged")
     p.add_argument("--dry-run", action="store_true",

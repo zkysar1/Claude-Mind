@@ -194,6 +194,39 @@ def test_staged_deletion_only_still_commits():
             f"deletion-only commit did not include the deletion. name-status={names!r}"
 
 
+def test_a_tracked_file_under_an_ignored_directory_is_committed():
+    """A directory ignore rule added after a file was committed makes `git add -A -- <that path>`
+    stage it and still exit 1: the commit was refused and the files stayed staged."""
+    PROJECT_TMP.mkdir(exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=PROJECT_TMP) as td:
+        tmp = Path(td)
+        repo = _setup_repo(tmp)
+        shim = _shim_iteration_commit(tmp)
+
+        covered = repo / "core" / "scripts" / "ledger" / "day.jsonl"
+        covered.parent.mkdir()
+        covered.write_text("a\n")
+        _git(repo, "add", "-A")
+        _git(repo, "commit", "-qm", "add ledger")
+        (repo / ".gitignore").write_text("__pycache__/\ncore/scripts/ledger/\n")
+        _git(repo, "add", ".gitignore")
+        _git(repo, "commit", "-qm", "ignore the ledger folder")
+        covered.write_text("a\nb\n")
+        keep = repo / "core" / "scripts" / "keep.py"
+        keep.write_text("# legitimate deep-close work\n")
+
+        result = _run_bash(
+            [str(shim), "--goal-id", "g-test-ignored-tracked", "--title", "Apply: alpha goal",
+             "--outcome", "deep", "--repo", str(repo)],
+            env={"MIND_AGENT": "alpha"},
+        )
+
+        assert result.returncode == 0, \
+            f"commit refused on a tracked file under an ignored folder. stderr={result.stderr!r}"
+        names = _committed_name_status(repo)
+        assert "ledger/day.jsonl" in names and "keep.py" in names, f"name-status={names!r}"
+
+
 def test_dry_run_lists_staged_deletion():
     """--dry-run surfaces staged deletions in their dedicated section without
     attempting the failing add."""

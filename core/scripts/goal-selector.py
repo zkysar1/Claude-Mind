@@ -100,8 +100,8 @@ from wm import read_wm  # noqa: E402
 # drift apart about which signals are live.
 from pull_signal_producer import live_age_hours as _pull_live_age_hours  # noqa: E402
 # : the board-routing-tag rule lives in peer_surface (the same module
-# that owns split_author) so directive-honor here, insight-trigger-gate, and the
-# sweep cannot drift apart about what `agent@env-id` means.
+# that owns split_author) so directive-honor here and insight-trigger-scan
+# cannot drift apart about what `agent@env-id` means.
 from peer_surface import (parse_routing_tag,  # noqa: E402
                           routing_tag_targets_agent)
 from cadence_signals import evaluate_cadence_signal  # noqa: E402  ( signal-gated cadence)
@@ -121,6 +121,7 @@ from gates.lane_pin import (  # noqa: E402  ( ranking-time lane pin; the claim g
     evaluate as _lane_pin_eval, parse_pins as _lane_pin_parse,
     REGISTRY_RELPATH as _LANE_PIN_REGISTRY)
 from gates.independent_read import evaluate as _independent_read_eval  # noqa: E402  (; the claim gate's SSOT)
+from gates.net_backoff import words_wait_ends_at as _words_wait_ends_at  # noqa: E402  ( SSOT)
 from _goal_census import effective_counts  # noqa: E402  (B9-deep census-augmented counts)
 from _iaus_scorer import iaus_score  # noqa: E402  ( flagged utility scorer)
 from _runner_capabilities import (  # noqa: E402  ( per-runner capability filter)
@@ -571,6 +572,18 @@ def _awaiting_review(goal_id, goal):
         return False
 
 
+def _words_wait_over(goal):
+    """True once a hold written in words alone has lasted its time ().
+
+    Nothing re-reads such a hold, so it ends on the ladder that bounds a stored wait's own clock, or at
+    the later moment its words name (gates/net_backoff.py words_wait_ends_at). Before, it hid its goal
+    for the flat defer_reason_timeout_hours, which stays the cap for every deferral.
+    SYMMETRY: collect_candidates and collect_blocked ask the same question here."""
+    ends = _words_wait_ends_at(goal.get("defer_reason"), goal.get("defer_reason_set_at"),
+                               goal.get("release_negatives"))
+    return ends is not None and datetime.now() >= ends
+
+
 def _is_handoff_gated_defer(goal):
     """A STRUCTURED defer on a goal that is ROUTED ELSEWHERE ().
 
@@ -996,11 +1009,31 @@ def _suppress_cross_agent_write(what):
     Loud on purpose (guard-1977): a check that declines to act and says nothing
     reports success by default, and its only observable state is silence — so a
     reader cannot tell "suppressed correctly" from "never ran".
+
+    Under --probe, _agent_is_resident() says False before it looks for the
+    conf, so the line names the probe, not a conf that may be there (alpha,
+    PR 834 note 2). Wording only: the caller has already refused the write.
     """
+    if os.environ.get("MIND_GOAL_SELECTOR_PROBE") == "1":
+        print(f"[goal-selector] {what} write SUPPRESSED under --probe (g-115-15747)", file=sys.stderr)
+        return
     print(f"[goal-selector] {what} write SUPPRESSED — MIND_AGENT={AGENT_NAME!r} "
           f"is not resident on this box (no agents/{AGENT_NAME}/local-paths.conf); "
           f"cross-agent probe must not fabricate a partner's selector state "
           f"(g-115-5850)", file=sys.stderr)
+
+
+def _probe_refuses(what):
+    """True, with one stderr line, under an explicit --probe (MIND_GOAL_SELECTOR_PROBE=1).
+
+    For the writes that do not go through _agent_is_resident(): a probe is a
+    read-only measurement (g-115-15747), and a world log, a Body WM or a diary
+    row it wrote would be read as a real cycle's. Loud for guard-1977's reason.
+    """
+    if os.environ.get("MIND_GOAL_SELECTOR_PROBE") != "1":
+        return False
+    print(f"[goal-selector] {what} write SUPPRESSED under --probe (g-115-15747)", file=sys.stderr)
+    return True
 
 
 def _record_strategy_application(strategy_path, summary):
@@ -1260,10 +1293,7 @@ def load_recurring_config():
         #  cadence-stranded reallocation. Listed here for the SAME
         # allowlist reason as the keys above. UNIT IS overdue_ratio, NOT an
         # elapsed multiple: overdue_ratio = elapsed/interval - 1, so 2.0 means
-        # elapsed >= 3x the interval. That is the SAME point the starvation
-        # detector fires at (recurring-starvation-check.DEFAULT_MULTIPLIER = 3.0
-        # compares age > 3.0 * interval) -- the two say it in different units,
-        # which is exactly why the unit is spelled out here.
+        # elapsed >= 3x the interval.
         "realloc_overdue_ratio": 2.0,
     }
     try:
@@ -3060,6 +3090,8 @@ def _log_transient_allblocked_recovery(first_world, retry_world, retry_count,
                 "first_world_goals": fg, "retry_world_goals": rg,
                 "world_content_changed_between_reads": content_changed,
             }
+            if _probe_refuses("anomaly telemetry"):
+                return
             if _anomalies_write_refused():
                 sys.stderr.write(
                     "[goal-selector] anomaly telemetry SUPPRESSED under pytest — "
@@ -3134,6 +3166,8 @@ def _write_allblocked_marker():
             "refusing to stamp a fixture marker into a real deployment's "
             "loop_state, which the next real cycle would read as a live route. "
             "Set GOAL_SELECTOR_ALLBLOCKED_MARKER=1 (with an isolated WM) to capture it. (g-357-88)\n")
+        return
+    if _probe_refuses("all_blocked marker"):
         return
     try:
         import subprocess as _sp
@@ -4246,7 +4280,8 @@ def collect_candidates(aspirations, known_blockers=None, source="world",
                     # No structural gate — apply expiry logic
                     if defer_reason_timeout_hours is not None:
                         defer_age = hours_since(goal.get("defer_reason_set_at"))
-                        if defer_age is not None and defer_age <= defer_reason_timeout_hours:
+                        if (defer_age is not None and defer_age <= defer_reason_timeout_hours
+                                and not _words_wait_over(goal)):
                             continue  # Valid deferral — skip
                         # else: expired or no timestamp — fall through (fail-open)
                     else:
@@ -5045,7 +5080,8 @@ def collect_blocked(aspirations, known_blockers=None, global_done_ids=None,
                     # No structural gate — apply expiry logic
                     if defer_reason_timeout_hours is not None:
                         defer_age = hours_since(goal.get("defer_reason_set_at"))
-                        if defer_age is None or defer_age > defer_reason_timeout_hours:
+                        if (defer_age is None or defer_age > defer_reason_timeout_hours
+                                or _words_wait_over(goal)):
                             pass  # Expired — fall through to candidate pool
                         else:
                             entry["block_reason"] = "deferred"
@@ -5630,8 +5666,7 @@ def _coord_rows(base=None):
     # Warn ONLY on "unreadable" (a real I/O fault someone should chase), never on
     # "evicted" (routine archival under segmentation). Conflating the two is itself
     # a false all-clear -- the distinction `read_paths` exists to preserve, and the
-    # only thing its mutation control can measure. Pattern copied verbatim from
-    # insight-trigger-gate.py:261-268 so all consumers of the seam agree ().
+    # only thing its mutation control can measure ().
     faults = [m for m in (missing or []) if m.get("reason") == "unreadable"]
     if faults:
         print("warning: coordination channel window shortened by %d unreadable "
@@ -6283,10 +6318,10 @@ def emit_directive_honor_banner(scored, agent_name, board_path=None):
         known_agents = set()
     # _paths.ENVIRONMENT_ID is the canonical world identity (env var, then
     # .env.local) -- do NOT re-derive it here.  first shipped a local
-    # _self_env_id() copying insight-trigger-sweep._self_env; both duplicate a
-    # constant this module already imports, and the local copy referenced an
-    # unimported PROJECT_ROOT that py_compile cannot catch (a NameError, not a
-    # syntax error) inside a function whose only guard was `except OSError`.
+    # _self_env_id(), a duplicate of a constant this module already imports, and
+    # it referenced an unimported PROJECT_ROOT that py_compile cannot catch (a
+    # NameError, not a syntax error) inside a function whose only guard was
+    # `except OSError`.
     # None is a legitimate value and fails OPEN toward visibility -- see
     # peer_surface.routing_tag_targets_agent for why this consumer diverges.
     self_env = ENVIRONMENT_ID
@@ -9447,6 +9482,8 @@ def _append_policy_diary(entry, agent_dir):
     it cannot answer "did the policy fire on the last three iterations", which is
     exactly what this goal asks to be auditable.
     """
+    if _probe_refuses("reducer-policy diary"):
+        return
     try:
         import subprocess as _sp
         from _runtime_bash import bash_cmd

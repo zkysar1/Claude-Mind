@@ -313,14 +313,17 @@ def fold(agent_name: str, world_dir=None, agent_dir=None,
             return summary
     ledger = Path(agent_dir) / "skill-invocations.jsonl"
 
-    # Read the current ledger (store-first), then dedup-append.
+    # Read the current ledger (store-first) AND the local file, then
+    # dedup-append. The hooks on this box bare-append to the local file, so it
+    # can hold rows the sweep has not pushed yet; a write built from the store
+    # copy alone would drop them.
     ledger_raw = _read_authoritative_first(backend, ledger) if backend else None
+    try:
+        local_raw = ledger.read_bytes() if ledger.is_file() else None
+    except OSError:
+        local_raw = None
     if ledger_raw is None:
-        try:
-            if ledger.is_file():
-                ledger_raw = ledger.read_bytes()
-        except OSError:
-            ledger_raw = None
+        ledger_raw = local_raw
     existing = _valid_lines(ledger_raw) if ledger_raw else []
 
     try:
@@ -331,6 +334,11 @@ def fold(agent_name: str, world_dir=None, agent_dir=None,
         seen = {bm._content_hash(json.loads(ln)) for ln in existing}
     else:
         seen = {ln.strip() for ln in existing}
+    for ln in _valid_lines(local_raw) if local_raw else []:  # local-only rows
+        h = bm._content_hash(json.loads(ln)) if bm is not None else ln
+        if h not in seen:
+            seen.add(h)
+            existing.append(ln)
 
     new_rows: list[str] = []
     for ln in shard_rows:

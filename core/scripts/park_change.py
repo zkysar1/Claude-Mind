@@ -64,7 +64,7 @@ def main(argv) -> int:
     half_done = unfinished()
     if half_done:
         print("park-change: a %s is not finished in this checkout. A file put back to HEAD would lose what it brings, and "
-              "its push would undo that on main (g-378-20032). Finish it first (a rebase: git rebase --quit). Nothing was "
+              "its push would undo that on main (g-378-20032). Finish it first (a rebase: worker-own-merge.sh start). Nothing was "
               "put back." % half_done, file=sys.stderr)
         return 1
     goal, files = argv[0], [_named(name) for name in argv[1:]]

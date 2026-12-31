@@ -7,7 +7,7 @@ checked the value against the live vocabulary since g-282-02, but the daemon
 IS the live write path — the fourth instance of the guard-547 orphaning
 (prose-verification g-115-1440, check-schema g-115-5170, depends_on
 g-115-6979). Measured 2026-08-21: 5 live goals carried "agent" / "reducer" /
-"any", all filed by insight-trigger-sweep.py copying the board tag
+"any", all filed by a script that copied the board tag
 `requires_action_by:<x>` verbatim.
 
 Off-vocab is not merely cosmetic: the read side treats it as "either" on a
@@ -22,8 +22,8 @@ CLI and the daemon, per guard-547.
 Contracts pinned here:
   1. add_goal REJECTS an off-vocabulary intended_agent; the goal does not land
      on disk. (X-Mind-Override-All is set by the helper — the _assert_*
-     validation block is NOT bypassable by it, which is what makes the sweep's
-     writer-side normalization mandatory.)
+     validation block is NOT bypassable by it, which is what makes writer-side
+     normalization mandatory.)
   2. add_goal ACCEPTS "either", an active roster name, absent, and null.
   3. update_goal does NOT retroactively wedge a status change on a goal that
      already carries an off-vocab value (ADD-sites-only guarantee — legacy

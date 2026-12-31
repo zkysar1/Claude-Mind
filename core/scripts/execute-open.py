@@ -47,6 +47,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -61,8 +62,11 @@ def _run(script: str, *args: str) -> subprocess.CompletedProcess:
     from _runtime_bash import bash_cmd  # guard-580/581: never a bare "bash"
     cmd = [sys.executable, str(SCRIPT_DIR / script), *args] if script.endswith(".py") \
         else bash_cmd(SCRIPT_DIR / script, *args)
+    # _platform.sh exports MSYS_NO_PATHCONV=1. A child wrapper that inherits it hands
+    # its /c/... script path to Windows python unconverted (rb-103455).
+    env = {k: v for k, v in os.environ.items() if k != "MSYS_NO_PATHCONV"}
     return subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8",
-                          errors="replace", timeout=300)
+                          errors="replace", timeout=300, env=env)
 
 
 def _call(run, script, *args):

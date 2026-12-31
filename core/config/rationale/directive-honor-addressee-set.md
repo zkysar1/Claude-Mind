@@ -89,9 +89,8 @@ agent's name, whereas an author stamp is a tag that was never an address at
 all.)
 
 The qualified form is what `cross-deployment-channel.md` RECOMMENDS for an agent
-name more than one deployment declares, and `insight-trigger-sweep.py` actively
-tells posters to write it — so an exact-string test would make the very form the
-convention recommends invisible here.
+name more than one deployment declares, so an exact-string test would make the
+very form the convention recommends invisible here.
 
 ## Cross-references
 

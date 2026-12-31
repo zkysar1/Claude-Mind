@@ -117,7 +117,7 @@ MONOTONIC_WHITELIST = {
         {"init", "increment", "reset"},
         "dict-of-counters — lifecycle is per-key (routine_streaks[goal.id]), "
         "not per-slot. Init is implicit empty dict; per-key add/reset pattern "
-        "is already visible in digest 4.1 Block A.",
+        "is already visible in Block A (rationale/signal-mutation.md § Reference).",
     ),
     "goals_since_last_tree_update": (
         {"increment"},

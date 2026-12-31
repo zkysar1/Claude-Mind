@@ -123,7 +123,7 @@ def test_a_goal_only_the_world_queue_holds_is_filed_there(monkeypatch, tmp_path,
 
 
 @pytest.mark.parametrize("text", ["core/config/create-blocker-protocol-digest.md",
-                                  ".claude/skills/aspirations-execute/SKILL.md"])
+                                  "core/config/execute-branches/skip-fastpath.md"])
 def test_the_printed_call_names_the_queue(text):
     """An id can sit in both queues, so the call names its queue as its neighbours in the loop's text do."""
     calls = re.findall(r"create-blocker\.sh \\\n(?:.*\\\n)*.*", (REPO / text).read_text(encoding="utf-8"))

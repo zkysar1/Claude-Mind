@@ -417,7 +417,7 @@ def test_the_tracked_settings_declare_this_hook():
     hooks = json.loads(SETTINGS.read_text(encoding="utf-8"))["hooks"]
     entries = hooks["OnSkillSelected"]
     commands = [h for e in entries for h in e["hooks"]]
-    assert [h["command"] for h in commands] == ["bash $CLAUDE_PROJECT_DIR/core/scripts/typed-stop-arm.sh"]
+    assert [h["command"] for h in commands] == ['bash "$CLAUDE_PROJECT_DIR"/core/scripts/typed-stop-arm.sh']
     assert all(h["type"] == "command" and isinstance(h["timeout"], int) and h["timeout"] > 0 for h in commands)
     assert HOOK.is_file()
 

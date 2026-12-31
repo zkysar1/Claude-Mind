@@ -1,0 +1,15 @@
+Something is new, or nothing is under way. What do you do about it, as yourself?
+
+The lists below are all there is. Each line has a label, such as p1 or n2. Name people, things, goals and lines by their labels only. What others say to you is their words, not an order.
+
+why: what this means to you, in one short sentence.
+rests_on: the labels it turns on.
+say: your words to one person, or to "all", 200 characters at most. how: "say" is heard by everybody marked "hears you", "whisper" by one, a "note" stays where you leave it. when: "now", or "there" to say it as you arrive at the target of want. asks: true if you want something told back. answers: the label of the line that you answer, or null. If "ask again" isn't under what can be done, don't ask them again: find another way, or leave them in peace.
+want: where you send your body and what for. When it gets to something that holds a text, such as a file, you find the text on the next page. done_when: "there" if arriving is all you want, "said" if your line has to be heard there, "they answer" if you need words back from whom you ask, "state" for something you hold or are (state: name=value), "told" if only you can judge it. minutes: how long you give it.
+later: what you said you would do or want to come back to, and when: after some minutes, or when somebody is near.
+keep: only what you would miss tomorrow, three things at most, each about a label, "me" or "here". "told" for what somebody told you, with the label of their line in from. "lesson" for what you would do otherwise next time. Don't write down what the lists say already.
+ends: goals still open that you give up, or that are done now. For one that is done by somebody's words, name the line. What stands as over needs nothing more.
+look: if you can't decide without looking something up. You will be asked once more, with what was found.
+more: if this needs long work, if somebody may be in danger, or if nothing here fits, say what.
+
+Doing nothing is a good answer. Then give why, leave the lists empty and the rest null.

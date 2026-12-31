@@ -123,8 +123,9 @@ if str(SCRIPT_DIR) not in sys.path:
 
 from _fileops import locked_modify_json  # noqa: E402
 from _runtime_bash import bash_cmd  # noqa: E402
-from gates.closure_evidence import CARRIER_ID_RE, DEFERRED_RE, parse_rows  # noqa: E402
-from gates.residual_work import ACTIVE_STATUSES  # noqa: E402
+from gates.closure_evidence import (  # noqa: E402
+    CARRIER_ID_RE, CARRIER_STATUSES, DEFERRED_RE, parse_rows)
+from gates.residual_work import holding_statuses  # noqa: E402
 from goal_close_risk_tier import named_entities  # noqa: E402
 from q4_provenance_sample import (  # noqa: E402
     direction_fidelity, direction_findings)
@@ -677,15 +678,15 @@ def route_only(goal_id: str, reviewer: str, source: str) -> int:
     return 0 if ok else 4
 
 
-def deferral_advisories(artifact_text: str) -> list:
+def deferral_advisories(artifact_text: str, live=CARRIER_STATUSES) -> list:
     """guard-7517 advisories for a review that is not approving (): one per
     sanctioned deferral row, ``OUTCOME n: NOT MET — <gap>; deferred to <goal-id>``,
     whose carrier is live.
 
-    The rows and the "deferred to" pattern are the closure-evidence gate's own, and
-    "live" is the residual-work gate's own status set. A carrier the store cannot
-    resolve, or one already terminal, gets no advisory: no live goal stands behind
-    that deferral any more.
+    The rows and the "deferred to" pattern are the closure-evidence gate's own, and `live`
+    is the residual-work gate's holding_statuses for the goal under review. A carrier the
+    store cannot resolve, or one already terminal, gets no advisory: no live goal stands
+    behind that deferral any more.
     """
     out = []
     for row in parse_rows(artifact_text)["rows"]:
@@ -697,7 +698,7 @@ def deferral_advisories(artifact_text: str) -> list:
         # stops at the digits; CARRIER_ID_RE keeps a lettered child (guard-2414).
         carrier = CARRIER_ID_RE.search(text, m.start()).group(0)
         status = _gate().load_goal(carrier, "world").get("status")
-        if status in ACTIVE_STATUSES:
+        if status in live:
             out.append(
                 f"close-review-verdict: ADVISORY (guard-7517) — OUTCOME {row['n']} is NOT "
                 f"MET and deferred to {carrier}, which is live ({status}). A completed close "
@@ -933,7 +934,7 @@ def main(argv=None) -> int:
     # : on the read-only probe, where the reviewer decides, and on a REJECT
     # before it is written. Advice, never a refusal; an approval needs none.
     if not approving:
-        for line in deferral_advisories(artifact):
+        for line in deferral_advisories(artifact, holding_statuses(_rec)):
             print(line, file=sys.stderr)
 
     # A verdict is never invented. Refusing here rather than defaulting is what

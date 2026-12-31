@@ -338,15 +338,8 @@ def _assert_watchdog_prev_state() -> tuple[bool | None, str]:
 #         stderr WARN. Disposition WIRE-IT-or-REDUCE (add the analysis reader + a must-trip
 #         positive control on the write path, or retire the durable store and keep the WARN
 #         + the  dry-spin guard). Relayed for the reducer to file.
-#       world/defer-drift-metrics.jsonl. FLEET-SYNCED, writer-without-reader would-be TREND
-#         DETECTOR. Writer defer-drift-check.py _append_metric, run as a precheck sweep;
-#         1752 records, LAST 2026-09-24T20:20:38 — live and accelerating. The DRIFT signal
-#         itself is NOT silent: defer-drift-check's runtime output (drift_count) is consumed
-#         by the precheck sweep family. The STORE is an unconsumed trend log — exactly the
-#         audit-baselines ratchet shape (a tracked number over time) the goal names as the
-#         cheap wire-in. Disposition WIRE-IT: feed drift_count to audit-baselines rather than
-#         build new machinery. Lower urgency (drift signal live; only the trend is unwatched).
-#         Relayed.
+#       world/defer-drift-metrics.jsonl. FLEET-SYNCED, never read. Its writer, the defer-drift
+#         audit, was retired on 2026-12-27, so the file is a closed record.
 #       world/precheck-eval-log.jsonl. MACHINE-LOCAL by construction (world/*-log.jsonl is
 #         per-machine, coordination_merge:5135), writer-without-reader. Writer precheck-eval.py
 #         via _fileops.log_script_decision("precheck-eval", {subcommand,summary,flags}) — the

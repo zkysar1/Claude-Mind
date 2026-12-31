@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """The five fixed reads of /fresh-eyes-review Phase 2.4-2.6b, in one call
-(eleven, from Phase 2.2, with --from 2.2).
+(eleven, from Phase 2.2, with --from 2.2; /fresh-eyes-program's three with
+--program).
 
 Phase 2.4-2.6b had the model make five reads, one per turn, in a fixed order
 with no branch between them, resolving <META_DIR> by hand for the second. This
@@ -54,10 +55,32 @@ Each read has its own READ_TIMEOUT (just under the tool's 120 s default that
 each read had as its own call); on timeout the read's whole process group is
 killed, so a grandchild holding the pipe cannot hang the call.
 
-Usage: fresh-eyes-briefing-reads.py [--from 2.2]
+--conventions (only beside --from 2.2) also does the skill's Step 0 check in
+process: loop-entry-gates.py's conventions_lines on this skill's `conventions:`
+front matter, through context_reads.run_check with peek=True, so it writes
+nothing. Right after line 1 it prints "conventions: Read <path>" per path not
+in context, "conventions: all in context", or "conventions: not checked
+(<why>)" when the check raised or failed; then Step 0 runs load-conventions.sh
+by hand. It is not a read: the count, the blocks and the exit code are the same.
+
+--program makes, instead, the three fixed reads of /fresh-eyes-program
+Phase 2.3, 2.4 and 2.6b, in order, with the same budget and `not read` lines:
+
+  2.3   team-state-read.sh --json | bash core/scripts/partner-snapshot.sh
+          --detail --completions 20
+  2.4   program-portfolio.sh --json
+  2.6b  bash core/scripts/fresh-eyes-program-prepass.sh --drift-posts
+
+The drift read, last, is not held to READ_TIMEOUT: it gets what is left of the
+budget, since its two board reads can take minutes on a box with many unread posts.
+--drift-posts exits 0 on its own "drift-posts: not read", which then reaches
+the model in its block as `board_signals: unknown`, never a number.
+
+Usage: fresh-eyes-briefing-reads.py [--from 2.2 [--conventions] | --program]
 Exit 0 when every read succeeded, 1 when any failed (all still ran), 2 on usage.
 """
 import datetime as dt
+import importlib.util
 import os
 import signal
 import subprocess
@@ -68,6 +91,7 @@ from pathlib import Path
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPT_DIR))
+SKILL_MD = SCRIPT_DIR.parents[1] / ".claude" / "skills" / "fresh-eyes-review" / "SKILL.md"
 
 READ_TIMEOUT = 115
 LOG_LINES = 5
@@ -143,18 +167,30 @@ def budgeted(runner, clock=time.monotonic, budget=CALL_BUDGET):
     """runner, with every read's timeout cut to what is left of budget."""
     end = clock() + budget
 
-    def call(script, *args, input=None):
+    def call(script, *args, input=None, timeout=READ_TIMEOUT):
         left = int(end - clock())
         if left < 1:
             return f"not run: the call's {budget}s budget is spent", "", ""
-        return runner(script, *args, input=input, timeout=min(READ_TIMEOUT, left))
+        return runner(script, *args, input=input, timeout=min(timeout, left))
     return call
 
 
-def reads(runner=run, meta=None, early=False):
-    """The five reads in order (eleven with early). Each is {step, name, cmd, rc,
-    ok, out, err}; rc is the text the header shows ("rc 0", "rc timeout after
-    115s", ...)."""
+def conventions():
+    """Step 0's check for this skill, read-only: loop-entry-gates.py's conventions_lines."""
+    try:
+        spec = importlib.util.spec_from_file_location("loop_entry_gates", SCRIPT_DIR / "loop-entry-gates.py")
+        leg = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(leg)
+        return list(leg.conventions_lines(skill_md=SKILL_MD,
+                                          session_id=os.environ.get("MIND_SID") or None))
+    except Exception as exc:  # noqa: BLE001 - Step 0 falls back to load-conventions.sh
+        return [f"conventions: not checked ({type(exc).__name__}: {str(exc)[:120]})"]
+
+
+def reads(runner=run, meta=None, early=False, program=False):
+    """The five reads in order (eleven with early, three with program). Each is
+    {step, name, cmd, rc, ok, out, err}; rc is the text the header shows ("rc 0",
+    "rc timeout after 115s", ...)."""
     blocks = []
 
     def add(step, name, cmd, rc, out, err, ok=None):
@@ -168,6 +204,19 @@ def reads(runner=run, meta=None, early=False):
         err = (f"[{first[0]} stderr]\n{a_err}" if a_err else "") + b_err
         add(step, name, cmd, f"{first[0]} rc {a_rc}, {second[0]} rc {b_rc}", b_out, err,
             ok=a_rc == 0 and b_rc == 0)
+
+    if program:
+        pipe("2.3", "partner-snapshot.sh",
+             "team-state-read.sh --json | bash core/scripts/partner-snapshot.sh --detail --completions 20",
+             ("team-state-read.sh", "--json"), ("partner-snapshot.sh", "--detail", "--completions", "20"))
+        add("2.4", "program-portfolio.sh", "program-portfolio.sh --json",
+            *runner("program-portfolio.sh", "--json"))
+        # The drift read is last and gets what is left of the budget: it sends two board reads, and on a
+        # box with many unread posts it has measured 224 s, past READ_TIMEOUT (PR 819 review).
+        add("2.6b", "fresh-eyes-program-prepass.sh",
+            "bash core/scripts/fresh-eyes-program-prepass.sh --drift-posts",
+            *runner("fresh-eyes-program-prepass.sh", "--drift-posts", timeout=CALL_BUDGET))
+        return blocks
 
     if early:
         agent = os.environ.get("MIND_AGENT", "")
@@ -223,10 +272,10 @@ def _scratch():
         return None, f"{type(exc).__name__}: {exc}"
 
 
-def render(blocks, scratch=_scratch, notread=False):
+def render(blocks, scratch=_scratch, notread=False, pre=()):
     failed = [f"{b['step']} {b['name']} ({b['rc']})" for b in blocks if not b["ok"]]
     lines = [f"fresh-eyes-briefing-reads: {len(blocks)} reads, {len(failed)} failed"
-             + (": " + "; ".join(failed) if failed else "")]
+             + (": " + "; ".join(failed) if failed else "")] + list(pre)
     folder, why, shown = None, "", 0
     for i, b in enumerate(blocks, 1):
         head = f"=== {b['step']} {b['cmd']} ({b['rc']}{'' if b['ok'] else ' FAILED'}"
@@ -259,15 +308,21 @@ def render(blocks, scratch=_scratch, notread=False):
     return "\n".join(lines) + "\n"
 
 
-def main(argv=None, runner=run, meta=None, scratch=_scratch, clock=time.monotonic):
+def main(argv=None, runner=run, meta=None, scratch=_scratch, clock=time.monotonic,
+         check=conventions):
     argv = sys.argv[1:] if argv is None else argv
-    early = argv == ["--from", "2.2"]
-    if argv and not early:
-        print(f"usage: fresh-eyes-briefing-reads.sh [--from 2.2] (got {' '.join(argv)})",
-              file=sys.stderr)
+    early = argv in (["--from", "2.2"], ["--from", "2.2", "--conventions"],
+                     ["--conventions", "--from", "2.2"])
+    conv = early and "--conventions" in argv
+    program = argv == ["--program"]
+    if argv and not early and not program:
+        print("usage: fresh-eyes-briefing-reads.sh [--from 2.2] [--conventions, only with --from 2.2]"
+              f" | --program (got {' '.join(argv)})", file=sys.stderr)
         return 2
-    blocks = reads(budgeted(runner, clock) if early else runner, meta, early)
-    sys.stdout.write(render(blocks, scratch, notread=early))
+    pre = check() if conv else []
+    budget = early or program
+    blocks = reads(budgeted(runner, clock) if budget else runner, meta, early, program)
+    sys.stdout.write(render(blocks, scratch, notread=budget, pre=pre))
     return 0 if all(b["ok"] for b in blocks) else 1
 
 

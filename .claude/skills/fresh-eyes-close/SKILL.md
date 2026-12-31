@@ -442,16 +442,6 @@ Deliberate, per user directive: a tier-2 close spawns a full fresh-context
 reviewer every time. **Tiering is the cost control** — tier 0 and tier 1 goals
 skip this skill entirely and pay nothing.
 
-## Verification
-
-```bash
-STORAGE_BACKEND=local py -3 -m pytest core/scripts/tests/test_close_review_verdict_producer.py
-# The delivery probe block in check 1, run line by line on a fixture origin:
-py -3 -m pytest core/scripts/tests/test_fresh_eyes_close_delivery.py
-# close-review-inputs.py, which builds the check 1 and check 2 inputs:
-py -3 -m pytest core/scripts/tests/test_close_review_inputs.py
-```
-
 ## Chaining
 
 - **Called by**: the user (`/fresh-eyes-close`); a peer's review request for a
@@ -460,6 +450,8 @@ py -3 -m pytest core/scripts/tests/test_close_review_inputs.py
   `core/scripts/liveness-check.sh` (peer availability)
 - **Consumed by**: `core/scripts/close-review-gate.py` at the `do_verify`
   chokepoint in `core/scripts/iteration-close.sh`
+- **Tests** (for whoever changes these scripts, not for a review):
+  `core/config/rationale/fresh-eyes-close-tests.md`
 
 ## Return Protocol
 

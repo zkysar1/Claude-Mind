@@ -138,7 +138,7 @@ def test_settings_referenced_scripts_answers_the_same_on_an_installed_pair(tmp_p
     # the settings now name only the two dispatcher slots and the Stop hook; the rest is in the registry
     installed = json.loads(GATE.SETTINGS_JSON.read_text(encoding="utf-8"))
     assert [c for _, _, c, _ in hook_registry.flat_hooks(installed, ("PreToolUse",))] == [
-        "bash $CLAUDE_PROJECT_DIR/core/scripts/hook-dispatcher.sh pre"]
+        'bash "$CLAUDE_PROJECT_DIR"/core/scripts/hook-dispatcher.sh pre']
     assert GATE._settings_referenced_scripts() == before
 
 

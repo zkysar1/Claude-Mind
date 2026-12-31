@@ -256,7 +256,7 @@ def archive_sources(dest, harness: str, since_epoch: float,
     for m in (machines or _machines(dest, ta)):
         idx = ta.load_index(dest, m)
         for key, entry in sorted(idx.get("entries", {}).items()):
-            if not key.startswith(harness + "/"):
+            if ta.harness_name(key) != harness:
                 continue
             mt = entry.get("mtime")
             if isinstance(mt, (int, float)) and mt < since_epoch:

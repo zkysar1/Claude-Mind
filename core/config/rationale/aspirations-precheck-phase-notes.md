@@ -311,7 +311,7 @@ Note added at move time: this block was moved whole; nothing of it stays in the 
 Skill: ## Phase 0.5c.1: Recurring-Goal Starvation Detector (g-115-3921), lines 1682-1702 at dcfa8896f6.
 
 ```text
-Reports EVERY starved recurring goal (age > 3 x basis) but files at most ONE
+Reports EVERY starved recurring goal (age > 7 x interval and > 3 x basis) but files at most ONE
 Unblock per run, worst overdue-ratio first, deduped on the exact
 origin_signal `unblock:recurring-starved-<goal-id>`.
 

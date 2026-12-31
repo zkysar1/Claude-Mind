@@ -5,7 +5,7 @@ most byte-compat-sensitive subsystem because read and set use DIFFERENT YAML
 dumpers and there are three side-effect write targets on `set`.
 
   GET  /v1/meta/yaml/read    ?file=..&field=..&json=1
-  POST /v1/meta/yaml/set     {file,dotpath,value,string?,reason?}
+  POST /v1/meta/yaml/set     {file,dotpath | key_path,value,string?,reason?}
   POST /v1/meta/yaml/append  {file,dotpath,item}
   POST /v1/meta/yaml/log     (raw JSON body == the record; appended verbatim)
 
@@ -186,6 +186,35 @@ def _navigate(data, dotpath):
                                  "list index '{}' is not an integer (target list at '{}')".format(
                                      final_key, ".".join(parts[:-1]) or "<root>"))
     return current, final_key
+
+
+def _walk_key_path(data, key_path):
+    """(parent, key) for a list of LITERAL keys, never split at a dot. Missing maps are made.
+
+    config-overrides.yaml is keyed by flat dotted names (`tree.config.K_max`), and a
+    dotpath cannot spell a key that holds a dot (config-set.sh is the caller).
+    """
+    current = data
+    for part in key_path[:-1]:
+        if isinstance(current, dict) and current.get(part) is None:
+            current[part] = {}
+        current = current[part] if isinstance(current, dict) else None
+    if not isinstance(current, dict):
+        raise _MetaYamlError(400, "navigate_error",
+                             "key_path {} does not lead to a map; nothing was "
+                             "written".format(key_path))
+    return current, key_path[-1]
+
+
+def _refuse_dotted_override(ctx, path, dotpath):
+    """An override set by dotpath becomes nested maps that no reader looks at, and the
+    caller was told "set". Setting the whole `overrides` map stays allowed."""
+    if (path == (ctx.paths.meta / "config-overrides.yaml").resolve()
+            and str(dotpath).lstrip(".").startswith(("overrides.", "overrides["))):
+        raise _MetaYamlError(400, "dotted_override",
+                             "'{}' would be split at its dots, and readers look for one flat "
+                             "key, so the setting would not change. Nothing was written. Use "
+                             "config-set.sh <config-file> <setting> <value>.".format(dotpath))
 
 
 def _parse_value(raw):
@@ -611,6 +640,14 @@ def set_field(ctx) -> "Response":  # type: ignore[name-defined]
         return Response.error(400, "invalid_body", "request body must be a JSON object")
     file_rel = body.get("file")
     dotpath = body.get("dotpath")
+    # key_path: the same place named by literal keys, for a key that itself holds a dot.
+    key_path = body.get("key_path")
+    if key_path is not None:
+        if dotpath is not None or not (isinstance(key_path, list) and key_path and all(
+                isinstance(k, str) and k for k in key_path)):
+            return Response.error(400, "bad_key_path", "key_path is a non-empty list of "
+                                  "non-empty strings, sent instead of dotpath")
+        dotpath = ".".join(key_path)  # the name in the log
     if not file_rel or dotpath is None:
         return Response.error(400, "missing_param", "file and dotpath are required")
     # remove: undo an APPEND (). It carries no value, and it must name the
@@ -633,6 +670,8 @@ def set_field(ctx) -> "Response":  # type: ignore[name-defined]
 
     try:
         path = _resolve_path(ctx, file_rel)
+        if key_path is None:
+            _refuse_dotted_override(ctx, path, dotpath)
         if remove:
             value = None
         else:
@@ -651,7 +690,8 @@ def set_field(ctx) -> "Response":  # type: ignore[name-defined]
         # It also closes the unlocked-RMW lost-update window (guard-480).
         def _cycle():
             data = _read_yaml(path, force_fresh=True)
-            parent, key = _navigate(data, dotpath)
+            parent, key = (_walk_key_path(data, key_path) if key_path is not None
+                           else _navigate(data, dotpath))
             if remove:
                 prev = _pop_list_tail(parent, key, dotpath, body["expect"])
                 _persist_unlocked(ctx, path, data)

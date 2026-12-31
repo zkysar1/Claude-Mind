@@ -28,3 +28,14 @@ means anything is the SCOREABLE one -- `outcome in {CONFIRMED,CORRECTED,REFUTED}
 AND not reflected` -- which was 2 of 443 on that pass. (Stale mechanism, not wrong
 conclusion: the conclusion "EXPIRED records are not reflected on" still holds, so
 this was RE-DATED, not re-derived.)
+
+## Why measurement-pending has a hard expiry (moved from resolve.md Step 2.6)
+
+Without it the measurement-pending stage was a one-way shelf with no auto-expiry:
+it grew unbounded (g-001-02 had to hand-archive 35 past-deadline records). The
+data model already documents this transition as intended (`pipeline.py`
+VALID_STAGES note: "measurement-pending→archived (at resolves_by absolute
+deadline)"); Step 2.6a wires the trigger. Expiry is symmetric to Step 4.0's
+active-record expiry: compute_meta counts only CONFIRMED/CORRECTED, and an
+EXPIRED record aged out unmeasured, so there is no prediction-that-met-reality
+to chain.

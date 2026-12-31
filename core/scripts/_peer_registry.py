@@ -1,12 +1,10 @@
 """_peer_registry — SSOT for the cross-deployment peer name set.
 
-Extracted from insight-trigger-sweep.py under g-115-5890, whose filing text is
-explicit about why: "do not re-derive the name set, because a second copy would
-drift and getting it wrong pushes local work at a peer." A second consumer
-(peer-thread-relay-sweep.py) needed the same names, and the loader lived in a
-HYPHENATED module that cannot be imported — which is the mechanical reason a
-copy would otherwise have been forced rather than chosen. Extracting removes the
-temptation instead of documenting it.
+Extracted under g-115-5890, whose filing text is explicit about why: "do not
+re-derive the name set, because a second copy would drift and getting it wrong
+pushes local work at a peer." The loader lived in a HYPHENATED module that
+cannot be imported, which is the mechanical reason a copy would otherwise have
+been forced rather than chosen.
 
 Scope is deliberately ONE thing: which agent names belong to a PEER deployment.
 Two neighbouring facts are owned elsewhere and are NOT re-implemented here —
@@ -15,35 +13,19 @@ re-deriving either is the same defect this module exists to prevent:
   self env id  -> _paths.ENVIRONMENT_ID  (goal-selector.py records a prior
                   local copy of this that referenced an unimported PROJECT_ROOT
                   and raised NameError inside an `except OSError` guard)
-  local roster -> _agents.get_active_agents(), or insight-trigger-sweep's
-                  _local_roster() shard-basename form
+  local roster -> _agents.get_active_agents()
 
 Fail-open throughout: an unreadable registry yields NO peer names, which makes
 every bare name resolve LOCAL. That is the safe direction — the dangerous error
 is claiming a local agent's name for a peer, never the reverse.
 
-DELIBERATE NON-SHARING — read before "finishing" the extraction. Only the
-LOADER is shared with insight-trigger-sweep.py. Its resolve_addressing keeps its
-own peer-env policy, and the two are OPPOSITE on purpose when self_env is
-unresolvable:
-
-    insight-trigger-sweep : `{e for e in registry if e != self_env}` — with
-                            self_env None, EVERY env reads as a peer, so the
-                            collision set grows and more targets are REFUSED.
-                            Its action is refusing a board post: refusing is
-                            recoverable and names the post, so failing large is
-                            its safe direction.
-    peer_envs() here      : returns EMPTY, so nothing is a peer and bare names
-                            stay local. Its consumer decides whether to surface
-                            work as belonging to ANOTHER DEPLOYMENT; a false
-                            peer pushes local work at a peer, so failing small
-                            is ITS safe direction.
-
-Unifying these would silently flip one consumer's fail-safe direction under an
-unresolvable ENVIRONMENT_ID — the same trap peer_surface.routing_tag_targets_agent
-already documents ("Different action, different fail-safe direction. Do NOT
-'align' the two by copying the sweep's posture."). Share I/O; never share policy
-between consumers whose wrong answers cost different things.
+WHEN self_env IS UNRESOLVABLE, peer_envs() returns EMPTY, so nothing is a peer
+and bare names stay local. Its consumer decides whether to surface work as
+belonging to ANOTHER DEPLOYMENT; a false peer pushes local work at a peer, so
+failing small is its safe direction. A consumer whose action is to REFUSE an
+ambiguous name wants the opposite (every env a peer, so more is refused): let it
+share the loader and keep its own policy. Share I/O; never share policy between
+consumers whose wrong answers cost different things.
 
 SECOND EXPORT, same store: is_deployment_registry_entry() says which registry
 FILES name a specific deployment. The seed engine uses it twice (g-373-124) —
@@ -123,10 +105,10 @@ def peer_envs(registry, self_env):
 def peer_agent_names(registry, self_env):
     """Agent names declared by peer deployments' `known_agents`.
 
-    This is the REGISTRY-derived half of the collision set only. Callers that
-    also learn names from observed `<agent>@<env-id>` traffic (see
-    insight-trigger-sweep.resolve_addressing) union that in themselves — it is
-    trigger-local evidence, not registry fact, and does not belong here.
+    This is the REGISTRY-derived half of the collision set only. A caller that
+    also learns names from observed `<agent>@<env-id>` traffic unions that in
+    itself — it is evidence from the traffic, not registry fact, and does not
+    belong here.
     """
     names = set()
     for env in peer_envs(registry, self_env):

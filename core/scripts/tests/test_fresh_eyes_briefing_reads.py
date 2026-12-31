@@ -11,6 +11,10 @@ With --from 2.2 (Phase 2.2-2.3b's six reads first): eleven blocks in order, the
 2.3b pipe's two exit codes, an unset MIND_AGENT shown as two not-run blocks,
 a `not read` line naming the fallback on every failed block, and a shared
 budget that cuts later reads' timeouts and never runs a read past it.
+With --program (/fresh-eyes-program 2.3, 2.4 and 2.6b): three blocks in order,
+the 2.3 pipe's two exit codes, a fallback line on every failed block, the same
+shared budget, the prepass's own "not read" reaching the model as `unknown`,
+and that the program skill makes one call and keeps the 2.6b fallback.
 No daemon: every read goes through an injected runner.
 """
 
@@ -27,6 +31,7 @@ febr = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(febr)
 
 SKILL = REPO / ".claude/skills/fresh-eyes-review/SKILL.md"
+PROGRAM = REPO / ".claude/skills/fresh-eyes-program/SKILL.md"
 
 
 class Runner:
@@ -374,3 +379,194 @@ def test_the_real_runner_runs_a_py_script_with_python(tmp_path):
     py = tmp_path / "echo.py"
     py.write_text("import sys\nsys.stdout.write(sys.stdin.read())\nsys.exit(3)\n", encoding="utf-8")
     assert febr.run(str(py), input="piped\n") == (3, "piped\n", "")
+
+
+# --- --conventions (LLM-reduction item 543): Step 0's check rides the 2.2 call -----------------
+
+def test_from_2_2_conventions_prints_the_lines_after_line_1_and_changes_nothing_else(
+        tmp_path, capsys, monkeypatch):
+    monkeypatch.setenv("MIND_AGENT", "alpha")
+    febr.main(["--from", "2.2"], runner=KeyedRunner(), meta=_meta(tmp_path, "x\n"),
+              scratch=_no_scratch, check=lambda: 1 / 0)   # without the flag the check never runs
+    plain = capsys.readouterr().out
+    lines = ["conventions: Read /c/aspirations.md", "conventions: Read /c/working-memory.md"]
+    for argv in (["--from", "2.2", "--conventions"], ["--conventions", "--from", "2.2"]):
+        checks, r = [], KeyedRunner({("wm-read.sh", ("portfolio_health_signal",)): (1, "", "x\n")})
+        rc = febr.main(argv, runner=r, meta=_meta(tmp_path, "x\n"), scratch=_no_scratch,
+                       check=lambda: checks.append(1) or lines)
+        assert rc == 1 and checks == [1]   # a failed read still exits 1; the check is no read
+        assert [(c[0], c[1]) for c in r.calls] == EARLY_CALLS + LATE_CALLS
+        out = capsys.readouterr().out.splitlines()
+        assert out[0].startswith("fresh-eyes-briefing-reads: 11 reads, 1 failed")
+        assert out[1:3] == lines and out[3].startswith("=== 2.2 program-portfolio.sh --json")
+    assert "conventions:" not in plain and plain.splitlines()[1].startswith("=== 2.2 ")
+
+
+def test_conventions_uses_the_gates_check_on_this_skill_with_the_session(tmp_path, monkeypatch):
+    (tmp_path / "loop-entry-gates.py").write_text(
+        "def conventions_lines(skill_md=None, scope=None, session_id=None):\n"
+        "    return [f'conventions: Read {skill_md}|{session_id}']\n", encoding="utf-8")
+    monkeypatch.setattr(febr, "SCRIPT_DIR", tmp_path)
+    monkeypatch.setenv("MIND_SID", "sid-3")
+    assert febr.conventions() == [f"conventions: Read {SKILL}|sid-3"]
+    monkeypatch.delenv("MIND_SID")
+    assert febr.conventions() == [f"conventions: Read {SKILL}|None"]
+
+
+def test_conventions_reads_this_skills_names_with_peek(monkeypatch):
+    import context_reads as engine
+    seen = []
+
+    def fake(scope, names, session_id=None, peek=False):
+        seen.append((list(names), session_id, peek))
+        return 0, "/c/session-state.md\n", ""
+    monkeypatch.setattr(engine, "run_check", fake)
+    monkeypatch.setenv("MIND_SID", "sid-4")
+    assert febr.conventions() == ["conventions: Read /c/session-state.md"]
+    front = SKILL.read_text(encoding="utf-8").split("conventions: [", 1)[1].split("]", 1)[0]
+    assert seen == [([n.strip() for n in front.split(",")], "sid-4", True)]
+    monkeypatch.setattr(engine, "run_check", lambda *a, **k: (1, "", "tracker locked\n"))
+    assert febr.conventions() == ["conventions: not checked (rc 1: tracker locked)"]
+
+
+def test_a_check_that_raises_or_cannot_load_is_not_checked(tmp_path, monkeypatch):
+    monkeypatch.setattr(febr, "SCRIPT_DIR", tmp_path)
+    [line] = febr.conventions()   # no loop-entry-gates.py to load
+    assert line.startswith("conventions: not checked (FileNotFoundError: ")
+    (tmp_path / "loop-entry-gates.py").write_text(
+        "def conventions_lines(**kw):\n    raise RuntimeError('boom')\n", encoding="utf-8")
+    assert febr.conventions() == ["conventions: not checked (RuntimeError: boom)"]
+
+
+def test_conventions_needs_from_2_2(capsys):
+    for argv in (["--conventions"], ["--from", "2.2", "--conventions", "--conventions"],
+                 ["--from", "--conventions", "2.2"], ["--conventions", "--from", "2.4"]):
+        assert febr.main(argv, runner=Runner(), check=lambda: 1 / 0) == 2, argv
+        assert "usage: fresh-eyes-briefing-reads.sh [--from 2.2]" in capsys.readouterr().err
+
+
+def test_skill_step0_reads_the_2_2_lines_and_keeps_the_by_hand_call():
+    skill = SKILL.read_text(encoding="utf-8")
+    step0 = skill[skill.index("## Step 0: Load Conventions"):skill.index("## Phase 1:")]
+    assert "Phase 2.2's `conventions:` lines" in step0
+    assert "`not checked` or no such" in step0 and "`Bash: load-conventions.sh` with each front-matter name" in step0
+    p2 = skill[skill.index("# 2.2 Aspiration portfolio"):skill.index("## Phase 3")]
+    assert "Bash: bash core/scripts/fresh-eyes-briefing-reads.sh --from 2.2 --conventions" in p2
+
+
+# --- --program (LLM-reduction item 563): /fresh-eyes-program 2.3, 2.4 and 2.6b ----------------
+
+PROGRAM_CALLS = [
+    ("team-state-read.sh", ("--json",)),
+    ("partner-snapshot.sh", ("--detail", "--completions", "20")),
+    ("program-portfolio.sh", ("--json",)),
+    ("fresh-eyes-program-prepass.sh", ("--drift-posts",)),
+]
+
+
+def test_program_makes_three_reads_in_order_and_no_review_read(capsys):
+    r = KeyedRunner({("team-state-read.sh", ("--json",)): (0, '{"agent_status": {}}\n', "")})
+    rc = febr.main(["--program"], runner=r, meta=(None, "never read in this mode"),
+                   scratch=_no_scratch)
+    assert rc == 0
+    assert [(c[0], c[1]) for c in r.calls] == PROGRAM_CALLS
+    assert r.calls[1][2] == '{"agent_status": {}}\n'   # the 2.3 pipe: team-state's stdout is the input
+    out = capsys.readouterr().out
+    assert out.splitlines()[0] == "fresh-eyes-briefing-reads: 3 reads, 0 failed"
+    assert [ln for ln in out.splitlines() if ln.startswith("=== ")] == [
+        "=== 2.3 team-state-read.sh --json | bash core/scripts/partner-snapshot.sh --detail"
+        " --completions 20 (team-state-read.sh rc 0, partner-snapshot.sh rc 0) ===",
+        "=== 2.4 program-portfolio.sh --json (rc 0) ===",
+        "=== 2.6b bash core/scripts/fresh-eyes-program-prepass.sh --drift-posts (rc 0) ===",
+    ]
+    assert "evolution-log" not in out and "not read" not in out
+    assert "out of fresh-eyes-program-prepass.sh\n" in out   # verbatim
+
+
+def test_program_a_failed_read_names_its_fallback_and_the_rest_still_run(capsys):
+    r = KeyedRunner({("partner-snapshot.sh", PROGRAM_CALLS[1][1]): (3, "", "team-state UNREADABLE\n"),
+                     ("program-portfolio.sh", ("--json",)):
+                     (2, "", "program-portfolio: boom (portfolio UNMEASURED)\n")})
+    rc = febr.main(["--program"], runner=r, scratch=_no_scratch)
+    assert rc == 1
+    assert [(c[0], c[1]) for c in r.calls] == PROGRAM_CALLS   # every read still ran
+    out = capsys.readouterr().out
+    assert out.splitlines()[0] == (
+        "fresh-eyes-briefing-reads: 3 reads, 2 failed: 2.3 partner-snapshot.sh"
+        " (team-state-read.sh rc 0, partner-snapshot.sh rc 3); 2.4 program-portfolio.sh (rc 2)")
+    assert ("2.3 partner-snapshot.sh: not read (team-state-read.sh rc 0, partner-snapshot.sh rc 3);"
+            " fallback: `team-state-read.sh --json | bash core/scripts/partner-snapshot.sh --detail"
+            " --completions 20`") in out
+    assert ("=== 2.4 program-portfolio.sh --json (rc 2 FAILED) ===\n2.4 program-portfolio.sh: not read"
+            " (rc 2); fallback: `program-portfolio.sh --json`\n--- stderr ---\n"
+            "program-portfolio: boom (portfolio UNMEASURED)") in out
+    assert "=== 2.6b bash core/scripts/fresh-eyes-program-prepass.sh --drift-posts (rc 0) ===" in out
+
+
+def test_program_prepass_not_read_reaches_the_model_as_unknown(capsys):
+    said = ("drift-posts: not read (findings: rc 1)\n"
+            "board_signals: unknown (a channel was not read)\n")
+    r = KeyedRunner({("fresh-eyes-program-prepass.sh", ("--drift-posts",)): (0, said, "")})
+    assert febr.main(["--program"], runner=r, scratch=_no_scratch) == 0
+    out = capsys.readouterr().out
+    assert said in out and "board_signals: 0" not in out
+
+
+def test_program_reads_share_the_budget(capsys):
+    now = [0.0]
+
+    class SlowRunner(KeyedRunner):
+        def __call__(self, script, *args, input=None, timeout=febr.READ_TIMEOUT):
+            super().__call__(script, *args, input=input, timeout=timeout)
+            now[0] += 300
+            return f"timeout after {timeout}s", "", ""
+
+    r = SlowRunner()
+    rc = febr.main(["--program"], runner=r, scratch=_no_scratch, clock=lambda: now[0])
+    assert rc == 1
+    assert [c[3] for c in r.calls] == [115, 115]   # the pipe's two reads; then 570 s is spent
+    text = capsys.readouterr().out
+    assert text.splitlines()[0].startswith("fresh-eyes-briefing-reads: 3 reads, 3 failed")
+    assert ("2.6b fresh-eyes-program-prepass.sh: not read (rc not run: the call's 570s budget"
+            " is spent); fallback: `bash core/scripts/fresh-eyes-program-prepass.sh --drift-posts`") in text
+
+
+
+def test_program_drift_read_gets_what_is_left_of_the_budget(capsys):
+    now = [0.0]
+
+    class TimedRunner(KeyedRunner):
+        def __call__(self, script, *args, input=None, timeout=febr.READ_TIMEOUT):
+            now[0] += 10
+            return super().__call__(script, *args, input=input, timeout=timeout)
+
+    r = TimedRunner()
+    febr.main(["--program"], runner=r, scratch=_no_scratch, clock=lambda: now[0])
+    timeouts = {c[0]: c[3] for c in r.calls}
+    assert timeouts["team-state-read.sh"] == timeouts["program-portfolio.sh"] == febr.READ_TIMEOUT
+    assert timeouts["fresh-eyes-program-prepass.sh"] == febr.CALL_BUDGET - 30   # three reads of 10 s before it
+
+def test_program_is_its_own_mode(capsys):
+    for argv in (["--program", "--from", "2.2"], ["--from", "2.2", "--program"],
+                 ["--program", "--conventions"], ["--program", "--program"], ["--program", "x"]):
+        r = Runner()
+        assert febr.main(argv, runner=r, check=lambda: 1 / 0) == 2, argv
+        assert r.calls == []
+        assert "usage: fresh-eyes-briefing-reads.sh [--from 2.2]" in capsys.readouterr().err
+
+
+def test_program_skill_makes_one_reads_call_and_keeps_each_fallback():
+    skill = PROGRAM.read_text(encoding="utf-8")
+    p2 = skill[skill.index("# 2.3 Self of partner"):skill.index("## Phase 3")]
+    assert p2.count("Bash: bash core/scripts/fresh-eyes-briefing-reads.sh") == 1
+    p23 = p2[:p2.index("# 2.4 ")]
+    assert ("Bash: bash core/scripts/fresh-eyes-briefing-reads.sh --program   # Bash timeout 600000"
+            in p23)
+    assert "`not read` fallback alone" in p23 and "(rc 3: UNMEASURED, say so)" in p23
+    assert "Bash: team-state-read.sh" not in p2 and "Bash: program-portfolio.sh" not in p2
+    p26b = p2[p2.index("# 2.6b "):p2.index("# 2.7 ")]
+    assert p26b.index("FAILED:\nBash: bash core/scripts/fresh-eyes-program-prepass.sh --drift-posts\n") \
+        < p26b.index("Bash: board-read.sh --channel coordination")
+    assert p2[p2.index("# 2.6 Drift"):p2.index("# 2.6b ")].count(
+        "Bash: pending-questions-read.sh --all-agents") == 1   # 2.6 keeps its own call
+    assert "`fresh-eyes-briefing-reads.sh --program`" in skill[skill.index("## Chaining"):]

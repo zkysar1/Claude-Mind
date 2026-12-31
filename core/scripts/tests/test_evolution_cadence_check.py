@@ -7,7 +7,7 @@ recurring-heavy sessions (observed 2026-07-15: ~99h stale vs the 12h cadence).
 These tests pin the pure decision: fire/noop, the per-session cap (checked
 BEFORE cadence), unset vs unparseable stamp, and the cadence boundary.
 
-Pattern: same importlib + sys.path shape as test_defer_drift_check.py (the
+Pattern: same importlib + sys.path shape as test_reason_less_blocked_check.py (the
 script name has hyphens, so it cannot be a plain `import`).
 """
 

@@ -22,10 +22,45 @@ moved onto it keeps every document it used to read, and a document neither
 scanner accepts raises SafeLoader's own error, exactly as ``yaml.safe_load`` did.
 A retried document costs libyaml's partial scan on top of the pure parse it
 always paid, so no read is slower than about the old one.
+
+One half of a character pair would send a whole working memory down that road,
+13 times slower (5.42 s for 5.8 MB, 2026-12-26), so it gets a second try with
+libyaml first: ``_HalfPairLoader``.
 """
 from __future__ import annotations
 
+import re
+
 import yaml
+
+# An escape for half a character pair: its backslash is not itself escaped.
+_HALF = re.compile(r"(?<!\\)((?:\\\\)*)\\u([dD][89a-fA-F][0-9a-fA-F]{2})")
+# What stands in for \uDxxx while libyaml reads: \U0010Dxxx, a private-use character that
+# nothing here uses. A text that does hold one is left to the pure loader.
+_STAND_IN = re.compile("[\U0010d800-\U0010dfff]")
+_STAND_IN_ESCAPE = re.compile(r"\\U0010([dD][89a-fA-F][0-9a-fA-F]{2})")
+
+
+class _HalfPairLoader(getattr(yaml, "CSafeLoader", yaml.SafeLoader)):
+    """libyaml's loader for a text whose half-pair escapes were swapped for stand-ins."""
+
+    def construct_scalar(self, node):
+        value = super().construct_scalar(node)
+        if getattr(node, "style", None) == '"':
+            return _STAND_IN.sub(lambda m: chr(ord(m[0]) - 0x100000), value)
+        return _STAND_IN_ESCAPE.sub(r"\\u\1", value)  # no escape here, only the same letters
+
+
+def _load_half_pairs(stream):
+    """The document libyaml refused, read by libyaml after all, or YAMLError when half a pair
+    is not what it refused (or the text cannot be swapped safely)."""
+    text = stream.decode("utf-8") if isinstance(stream, bytes) else stream
+    if _STAND_IN.search(text) or _STAND_IN_ESCAPE.search(text):
+        raise yaml.YAMLError("the text already holds a stand-in")
+    text, found = _HALF.subn(r"\1\\U0010\2", text)
+    if not found:
+        raise yaml.YAMLError("no half pair")
+    return yaml.load(text, Loader=_HalfPairLoader)
 
 
 def safe_load(stream, loader=None):
@@ -46,6 +81,10 @@ def safe_load(stream, loader=None):
         except (yaml.YAMLError, UnicodeEncodeError):
             if loader is yaml.SafeLoader:
                 raise
+            try:
+                return _load_half_pairs(stream)
+            except (yaml.YAMLError, UnicodeError):
+                pass
             return yaml.load(stream, Loader=yaml.SafeLoader)
     except yaml.YAMLError as err:
         # The parser saw text, not the file, so put the file's name back where it stood.

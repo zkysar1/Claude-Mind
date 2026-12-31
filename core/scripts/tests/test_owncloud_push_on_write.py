@@ -504,16 +504,29 @@ def test_peer_agent_untracked_file_reaches_the_model(tmp_path):
 
 
 def test_peer_agent_untracked_unignored_file_is_carried_by_its_commit(tmp_path):
-    # : a new experience .md is untracked but not ignored, so its first
-    # commit carries it to the claim holder, which registers it itself. The old text
-    # said nothing delivers it, and writers filed relay goals that sat pending.
+    # : an untracked file git does not ignore is carried by its first
+    # commit. Saying nothing delivers it made writers file relay goals.
     from _paths import agent_dir
     agent = "_fec-probe-untracked"
-    target = agent_dir(agent) / "experience" / "x.md"   # never created; not ignored
+    target = agent_dir(agent) / "notes.md"   # never created; not ignored
     r = _fake_daemon_run(tmp_path, PEER_BODY, target=target)
     ctx = _model_context(r)
     assert ctx and "commit and push it" in ctx, (r.stdout, r.stderr)
     assert "Nothing delivers it" not in ctx
+    assert f"runner-claim.sh status --agent {agent}" in ctx
+
+
+def test_peer_agent_new_experience_md_travels_with_its_record(tmp_path):
+    # : agent files left git, so a new experience .md has no commit to
+    # travel in. Its record's refused add relays both to the claim holder.
+    from _paths import agent_dir
+    agent = "_fec-probe-untracked"
+    target = agent_dir(agent) / "experience" / "x.md"   # never created; ignored
+    r = _fake_daemon_run(tmp_path, PEER_BODY, target=target)
+    ctx = _model_context(r)
+    assert ctx and "experience-add.sh" in ctx, (r.stdout, r.stderr)
+    assert "relays the record and this .md" in ctx
+    assert "commit and push" not in ctx and "Nothing delivers it" not in ctx
     assert f"runner-claim.sh status --agent {agent}" in ctx
 
 

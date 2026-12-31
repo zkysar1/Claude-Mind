@@ -437,12 +437,6 @@ For each stale finding:
    (or stay above 0 only with documented justifications, e.g.
    intentionally-future-tense checks awaiting upcoming work).
 
-Note: meta/ and world/ paths are excluded from L1 by design — they
-live at user-supplied external paths per `agents/<agent>/local-paths.conf`
-and would always fail a local-repo existence check. Negative-
-assertion checks ("MUST NOT exist", "test ! -f", "Phase X absent")
-are also exempt — those verify correct removal of artifacts.
-
 ## Phase 6: Meta Tuning
 
 Did the window reveal drift in a strategy or config parameter?
@@ -506,22 +500,9 @@ Classify your answer:
 
 - **Material** (new primary drive, role change, added/removed operating
   principle or agent-provisionable action, multi-paragraph rewrite):
-  Read `agents/<agent>/self.md` — current Self content
-  Edit `agents/<agent>/self.md` — update body AND front matter in the same Edit:
-    last_updated: <today (YYYY-MM-DD)>
-    last_update_trigger: felt-sense-material
-  # Phase 2 hooks (evolution-prepare -> evolution-record) captured the Edit
-  # as a self-evolution.jsonl stub with status=awaiting_completion. Finalize
-  # via the canonical primitive — Phase 5 auto-posts decisions board AND
-  # auto-emails user for material self edits (replaces the manual
-  # forged-skill invocation that prior versions of this lane used; see bible
-  # §2.4.3 — 4 mirror sites collapsed in Phase 7b).
-  Bash: bash core/scripts/evolution-complete.sh \
-      --latest-stub agent_self \
-      --reasoning "<>=80-char rationale citing the felt-sense Material finding and the Self drift it addresses>" \
-      --signal-source felt-sense-material \
-      --signal-evidence '[{"type":"felt_sense_finding","id":"<finding-summary-or-id>","outcome":"applied"}]'
-  Log: "SELF EVOLUTION (material via felt-sense, audited): {summary}"
+  Read `core/config/felt-sense-material-lane.md` and follow it: the Self change
+  with both front-matter fields in one edit, then
+  `evolution-complete.sh --latest-stub agent_self` to finalize the stub.
 
 - **Cosmetic** (typo, wording, formatting): journal only via
   `journal-add.sh`. No user ping.
@@ -555,21 +536,6 @@ write the report and the journal entry. Exit 3: `drained/` could not be created,
 so the Write fails too. `journal-add.sh` takes the record as JSON on stdin, with
 no flags and no positional. History: `core/config/rationale/felt-sense-record-tick.md`.
 
-## Relationship to Existing Mechanisms
-
-| Mechanism | Scope | Trigger | User-facing? | Writes directly? |
-|-----------|-------|---------|--------------|------------------|
-| `sq-012` | Single-outcome self-purpose | Post-goal | Only on material change | Yes (Self) |
-| `strategic-scan` S3b | Category coverage | Autonomous (5 goals / 4h) | No | Yes (aspirations) |
-| `/fresh-eyes-review` | Self + portfolio | Cadence (25 goals) | No — local audit | No — autonomous |
-| `/priority-review` | Portfolio ranking | User pull | Yes, pull-only | Yes (priorities) |
-| `/felt-sense-checkin` | **7-lane self-audit** | **Cadence (75 goals)** | **Notify only on material Self change** | **Yes — 6 stores + Self** |
-
-Felt-sense is the structured sweep that writes. The others either ask,
-observe narrowly, or cover a single slice. None of them run the full
-"hygiene + completions + unblocks + backlog + verify + meta + felt"
-check as one atomic pass.
-
 ## Chaining
 
 - **Called by**: User (`/felt-sense-checkin`), `/aspirations-precheck`
@@ -599,6 +565,9 @@ check as one atomic pass.
   (new checks, via `verify-check-registry.sh add`), email outbound (only on
   material Self change)
 - **Does NOT modify**: aspiration priorities (that's /priority-review)
+- **Relationship to sq-012, strategic-scan S3b, `/fresh-eyes-review` and `/priority-review`**
+  (none runs all seven lanes as one pass): `core/config/rationale/felt-sense-phase2-readings.md`
+  § Relationship to Existing Mechanisms (felt-sense).
 
 ## Return Protocol
 

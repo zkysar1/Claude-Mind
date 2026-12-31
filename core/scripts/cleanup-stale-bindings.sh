@@ -740,6 +740,15 @@ else
     rm -f "$_INERT_FLAG" 2>/dev/null || true
 fi
 
+# ─── What a person typed, after 24 h () ───────────────────────────
+# A session's log of typed messages drops its old rows when the next message comes.
+# Where nobody writes again they go here, in open and in moved-aside session dirs.
+# Relative paths: a Windows Python cannot open this shell's own spelling of an absolute one.
+if [ -f "$SCRIPT_DIR/_owner_prompt.py" ] && cd "$PROJECT_ROOT"; then
+    _TYPED="$(find "${_APD:-.}"/*/"$_SDN" core/logs/stale-sessions -mindepth 2 -maxdepth 2 -name owner-prompts.jsonl -type f 2>/dev/null)"
+    [ -z "$_TYPED" ] || printf '%s\n' "$_TYPED" | $PYLAUNCH "$SCRIPT_DIR/_owner_prompt.py" 2>/dev/null || true
+fi
+
 # ─── bash-inject sentinel sweep (plan v1 step 0.3, 2026-05-19) ───────────────
 # Companion sweep for the bash-agent-inject.py one-shot sentinels at
 # core/logs/bash-inject-sentinels/<sid>. These zero-byte files track SIDs

@@ -606,17 +606,15 @@ def audit(goal: dict, *, project_root: Path,
             investigate_spec=None,
         )
 
-    #  / rb-1488: ALSO skip insight-trigger-derived goals. The
-    # insight-trigger sweep () files Apply/Investigate goals from
-    # findings-channel posts and stamps intended_agent from the finding
-    # author's requires_action_by tag — that routing is AUTHOR-CURATED, not
-    # classifier-inferred. The routing audit exists to catch CLASSIFIER
-    # mis-stamps, so it only produces FPs on author-curated routing. Worse,
-    # when such a goal's TEXT is about routing itself (agent names / Jaccard /
-    # "routing"), it Jaccard-matches the agent it MENTIONS rather than the one
-    # that should OWN it, spawning a routing-mismatch FP that the sweep
-    # re-files next cadence — a self-perpetuation chain (g-1346 -> g-1329 ->
-    # g-1351/1353 -> g-1348/1352/1354). Bail before scoring.
+    #  / rb-1488: ALSO skip insight-trigger-derived goals. Their
+    # intended_agent comes from the finding author's requires_action_by tag —
+    # that routing is AUTHOR-CURATED, not classifier-inferred. The routing audit
+    # exists to catch CLASSIFIER mis-stamps, so it only produces FPs on
+    # author-curated routing. Worse, when such a goal's TEXT is about routing
+    # itself (agent names / Jaccard / "routing"), it Jaccard-matches the agent it
+    # MENTIONS rather than the one that should OWN it, which once spawned a chain
+    # of routing-mismatch FPs (g-1346 -> g-1329 -> g-1351/1353 ->
+    # g-1348/1352/1354). Bail before scoring.
     if isinstance(origin, str) and origin.startswith("insight_trigger:"):
         return _make_decision(
             decision="no_file",

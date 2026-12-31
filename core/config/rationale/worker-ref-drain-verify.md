@@ -28,7 +28,7 @@ its own session, so a kill of the verifier alone would not reach it) and remove 
 remover refuses a path whose name or parent is not its own `mkdtemp` result (guard-4770). The paths are the plan's own
 `CODE_PATHS`, imported rather than copied, so the plan, the landing check and this step cannot disagree
 about what counts as code. Two controls from the procedure that preceded this (rb-11605) are pinned as
-tests: the snapshot carries no `.git`, and the process under test imports the snapshot and not the live tree.
+tests: the snapshot's `.git` is its own, and the process under test imports the snapshot and not the live tree.
 
 The archive stream is read to its end after `tarfile` stops. `tarfile` ends at the end-of-archive block and,
 when that block straddles a 10240-byte record boundary, leaves the padding record unread; closing the pipe on
@@ -36,6 +36,21 @@ a `git archive` that has not written it yet kills git with SIGPIPE (exit -13), w
 `snapshot-failed`. That was a race, not a rule: 6 of 200 loaded runs of one fixture failed this way, and the
 same test was red in two mutation matrices before the cause was found. A git shim that keeps writing after
 the real archive makes it certain, and is pinned as a test.
+
+## Why the snapshot is a repository of its own
+
+Some of the code under test asks git about itself. `_composite_layout_guard.py` proves a composite layout
+with the committed blobs of its own files, so in a bare extract every composite write fell back to whole
+files: 175 composite tests were red on both arms of one drain on 2026-12-26, two new ones read as new reds
+and one looped until the run was killed (g-306-913, g-306-284 occ562). So each extract is made a one-commit
+repository: `git init` with an empty template and an empty global config, `add --all --force`, one commit,
+no background repack. It has no remote, no alternates and no worktree link, so it shares nothing with the
+repository being verified (a local clone or a pinned worktree would have), and its HEAD holds what the arm
+runs. The add and the commit name `--git-dir`, so a failed `init` cannot fall through to a repository
+above the snapshot (guard-1276). An extract that cannot become one is `snapshot-failed`, never a run. It
+has no `origin/main`: code that prefers that ref reads HEAD. Measured on the change itself: the composite
+test files read 79 red and the looping test did not end in 120 s without the repository, and with it they
+read 963 passed, 435 skipped, the same as in a checkout (g-306-913).
 
 ## Why one pytest process per tree, over a list built from the snapshot's own selection
 
@@ -96,7 +111,10 @@ custom endpoint, so a shell that carries them sends fake-credential calls to the
 rb-12820), `PYTHONPATH` (it would let the snapshot import the LIVE tree, rb-11605) and `PYTEST_ADDOPTS`
 (it would change the selection and the summary format this parses). It pins `STORAGE_BACKEND=local`
 (guard-955), `PYTHONUNBUFFERED`, and `PROJECT_ROOT` to the snapshot, because an exported root makes a
-script that defaults it re-load the live `_paths.sh` (guard-2334, second-order variant). It selects
+script that defaults it re-load the live `_paths.sh` (guard-2334, second-order variant). It drops every
+`GIT_*` variable of the caller and sets `GIT_CEILING_DIRECTORIES` to the temp dir: an inherited `GIT_DIR`
+would send an arm's git to another repository, and a `TMPDIR` inside a repository would let a test's git
+walk up into it from its own temp directory (rb-12602). It selects
 `-m "not daemon_integration"` once, because a second `-m` silently replaces the first.
 
 `agents/<agent>/local-paths.conf` is gitignored and without it every path-touching test dies at

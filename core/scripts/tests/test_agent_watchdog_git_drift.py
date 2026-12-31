@@ -190,6 +190,8 @@ def test_config_defaults_come_from_aspirations_yaml(monkeypatch):
     got = WD._git_drift_config()
     for key, value in declared.items():
         assert got[key] == value, f"{key}: probe read {got[key]}, config declares {value}"
+    monkeypatch.setattr(WD, "_safe_load", lambda _f: {})
+    assert WD._git_drift_config() == got, "the code's last-resort values are not the config's"
 
 
 def test_env_override_wins(monkeypatch):
@@ -821,7 +823,7 @@ def _graded_probe(monkeypatch, tmp_path, *, ahead=0, behind=0, carrier_max=None)
     (49, 0, "MEDIUM"),
     (50, 0, "HIGH"),     # ahead_high_multiple x ahead_threshold, inclusive
     (60, 0, "HIGH"),
-    (0, 60, "HIGH"),     # any behind breach
+    (0, 501, "HIGH"),    # any behind breach
 ])
 def test_the_filing_is_graded(monkeypatch, tmp_path, ahead, behind, want):
     p, filed = _graded_probe(monkeypatch, tmp_path, ahead=ahead, behind=behind)
@@ -829,6 +831,12 @@ def test_the_filing_is_graded(monkeypatch, tmp_path, ahead, behind, want):
     assert len(events) == 1 and len(filed) == 1
     assert filed[0]["priority"] == want, filed[0]["breaches"]
     assert p.filed_priority == want
+
+
+def test_a_box_that_merged_this_morning_files_nothing(monkeypatch, tmp_path):
+    """2026-12-27: main takes 26 to 68 commits an hour, so the old limit of 50 was normal running."""
+    p, filed = _graded_probe(monkeypatch, tmp_path, behind=500)
+    assert p.check() == [] and filed == []
 
 
 def test_a_disk_breach_files_high(monkeypatch, tmp_path):
@@ -1564,7 +1572,7 @@ def test_a_held_fleet_lease_keeps_the_latch_quiet_on_the_next_tick(monkeypatch, 
 
 @pytest.mark.parametrize("ahead,behind", [
     (22, 0),     # ahead under its threshold 25 but over its clear mark 20
-    (0, 45),     # behind under 50 but over its clear mark 40
+    (0, 450),    # behind under 500 but over its clear mark 400
     (None, 0),   # unreadable: cannot say the box is clean
 ])
 def test_a_box_goal_stays_while_this_boxs_own_axes_are_not_clear(monkeypatch, tmp_path,

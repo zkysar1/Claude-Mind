@@ -45,6 +45,11 @@ from tree import resolve_node_path  # noqa: E402
 
 SECTION_HEADING = "## Verified Values"
 
+#: The kind tags of claim-kinds.md — how a value is known. The writer only
+#: ever prints a tag the convention already names, and never invents one.
+KIND_TAGS = frozenset({"definition", "convention", "decision", "measured",
+                       "derived", "generalisation", "reported"})
+
 _spec = importlib.util.spec_from_file_location(
     "decision_rules_append", Path(__file__).parent / "decision-rules-append.py")
 _dra = importlib.util.module_from_spec(_spec)
@@ -71,6 +76,18 @@ def format_value(item):
     context = str(item.get("context") or "").strip()
     if context:
         line += " — " + context
+    # How the value is KNOWN (claim-kinds.md): the optional `kind` names it and
+    # the `source` locates it, so a value from a page of the past is written as
+    # [reported] with its locator, never as [measured] (). A tag is
+    # never invented: no kind, no tag.
+    kind = str(item.get("kind") or "").strip()
+    if kind:
+        if kind not in KIND_TAGS:
+            out_kind = " ".join(sorted(KIND_TAGS))
+            raise ValueError("unknown kind %r: one of %s" % (kind, out_kind))
+        src = str(item.get("source") or "").strip()
+        tag = "[%s]" % kind if not src else "[%s] — %s" % (kind, src)
+        line += " " + tag
     return line
 
 
@@ -123,7 +140,11 @@ def append(node_path, items, dry_run=False, sid=None, out=print):
     existing = section_lines(body)
     appended, present, keys = [], [], []
     for item in items:
-        line = format_value(item) if isinstance(item, dict) else None
+        try:
+            line = format_value(item) if isinstance(item, dict) else None
+        except ValueError as e:
+            out("▸ VERIFIED VALUE: bad kind: %s" % e)
+            return 1, {"count": len(existing), "appended": 0, "present": 0, "missing": 0}
         key = value_key(item) if line else None
         if line is None:
             out("▸ VERIFIED VALUE: skipped (missing label or value): %s" % json.dumps(item))

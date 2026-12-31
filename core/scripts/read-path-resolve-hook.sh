@@ -5,7 +5,7 @@
 # = last fire of this hook.
 { _HF_DIR="${BASH_SOURCE[0]%/*}/../.." ; [[ -n ${PYTEST_CURRENT_TEST-} ]] || { mkdir -p "$_HF_DIR/core/logs/hook-fires" 2>/dev/null && : > "$_HF_DIR/core/logs/hook-fires/read-path-resolve-hook" 2>/dev/null ; } ; unset _HF_DIR ; } 2>/dev/null || true
 
-# PreToolUse[Read] hook — resolve the `world/` and `meta/` virtual prefixes ().
+# PreToolUse[Read|Grep|Glob|LS] hook — resolve the `world/` and `meta/` virtual prefixes ().
 #
 # Thin bash wrapper. The Python body lives in read-path-resolve-hook.py because
 # a heredoc on `python -` would consume stdin before the body reads it.

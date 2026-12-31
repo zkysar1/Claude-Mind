@@ -185,7 +185,7 @@ def test_a_test_run_is_not_a_firing(tmp_path):
 
 @pytest.mark.parametrize("event,script,arg", HOOKS, ids=IDS)
 def test_each_session_level_hook_script_counts_its_firing_and_the_reader_reads_the_name_back(tmp_path, event, script, arg):
-    root = _sandbox(tmp_path, script)
+    root = _sandbox(tmp_path, script, name=script[:-3])  # its own folder: a detached tail can still write in the last one's
     for _ in range(2):
         _run(root, script, *([arg] if arg else []))
     stem = script[:-3]

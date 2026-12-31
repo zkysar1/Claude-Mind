@@ -12,7 +12,7 @@ spec.loader.exec_module(gfr)
 
 NOW = dt.datetime(2026, 11, 13, 14, 0, 0)
 CFG = {"enabled": True, "exempt": {"user_directive", "unblock"},
-       "tier": {"idea", "investigate", "successor"}, "eviction_age": dt.timedelta(days=3)}
+       "tier": {"idea", "investigate"}, "eviction_age": dt.timedelta(days=3)}
 
 
 def ts(hours_ago):
@@ -155,8 +155,8 @@ def test_the_ledger_line_carries_every_headline_number_and_the_band():
     wk = gfr.weekly_from_series(rows, NOW)
     text = gfr.ledger_line(rep, wk, 532)
     for part in ("FLOW LEDGER 7d (7 of 7 daily rows)", "created 140 (84 parked, 56 committed)",
-                 "completed 70", "net flow +35 against a target of about +20 a week",
-                 "ABOVE TARGET (queued +20, parked +15)",
+                 "completed 70", "net flow of committed goals +20 against a target of about +20 a week",
+                 "AT OR UNDER TARGET (parked ideas +15, no target)",
                  "open backlog 60 committed + 40 candidates", "selector scan 532"):
         assert part in text, part
     assert "selector scan not read" in gfr.ledger_line(rep, wk)
@@ -168,7 +168,20 @@ def test_the_ledger_line_carries_every_headline_number_and_the_band():
     assert "(4 of 7 daily rows, PARTIAL)" in gtext and "net flow NOT READ" in gtext
     none = gfr.ledger_line(rep, gfr.weekly_from_series([], NOW), 532)
     assert "created and completed NOT READ" in none and "net flow NOT READ" in none
-    assert "created 0" not in none and "net flow +" not in none
+    assert "created 0" not in none and "committed goals +" not in none
+
+
+def test_parked_ideas_do_not_count_as_growth_and_a_move_between_the_piles_shows_both():
+    """Owner, 2026-12-26: "only commit to it if we actually need it right, but the ideas should still go
+    to parked and not committed". 500 new ideas are no commitment; 21 more committed goals are."""
+    def line(committed, ideas):
+        goals = [g(f"p{i}") for i in range(committed)] + [g(f"c{i}", status="candidate") for i in range(ideas)]
+        rep = build(goals, [], windows=(("7d", dt.timedelta(days=7)),))
+        rows = [_daily_row(k, offset_min=10 * k, queued=100, candidates=0) for k in range(8)]
+        return gfr.ledger_line(rep, gfr.weekly_from_series(rows, NOW), 5)
+    assert "committed goals +0 " in line(100, 500) and "AT OR UNDER TARGET (parked ideas +500" in line(100, 500)
+    assert "ABOVE TARGET (parked ideas +0" in line(121, 0)
+    assert "committed goals -60 " in line(40, 60) and "(parked ideas +60, no target)" in line(40, 60)
 
 
 def test_the_net_flow_is_the_stock_change_so_an_exit_with_no_completion_row_still_shows():
@@ -177,7 +190,7 @@ def test_the_net_flow_is_the_stock_change_so_an_exit_with_no_completion_row_stil
                        queued=100 if k == 7 else 0) for k in range(8)]
     text = gfr.ledger_line(rep, gfr.weekly_from_series(rows, NOW), 5)
     assert "created 0 (0 parked, 0 committed), completed 0" in text      # the flows saw none of it
-    assert "net flow -50" in text and "AT OR UNDER TARGET (queued -50, parked +0)" in text
+    assert "committed goals -50 " in text and "AT OR UNDER TARGET (parked ideas +0, no target)" in text
 
 
 def test_a_goal_with_only_a_created_date_is_counted_by_it_and_created_at_wins_when_both_exist():
@@ -378,8 +391,9 @@ def test_every_unit_of_committed_inflow_has_one_door_and_the_unreviewed_doors_ar
     assert dict(ci["top_unvetted_origins"]) == {"decomposition": 2, "residual": 1, "board_post": 1, "idea": 2}
     assert "unvetted 11 (57.9%, carrier 3, " in gfr.line(rep)
     rec = gfr.record_row(rep)
-    # 3 was P7's user_unproven; 4 's continuation; 5 's starvation reason
-    assert rec["unvetted_def"] == gfr.UNVETTED_DEF == 5
+    # 3 was P7's user_unproven; 4 's continuation; 5 's starvation reason;
+    # 6 the interactive owner label over a goal that quotes nothing the owner typed
+    assert rec["unvetted_def"] == gfr.UNVETTED_DEF == 6
     assert rec["windows"]["24h"]["world"]["unvetted_by_door"]["carrier"] == 3
 
 
@@ -454,10 +468,23 @@ def test_an_owner_label_nothing_backed_reads_the_unvetted_user_unproven_door():
              g("g-2", origin="user_directed:x",
                owner_ask_provenance={"kind": "interactive", "session_mode": "assistant"}),
              g("g-3", origin="user_directed:y", owner_ask_provenance={"kind": "cited", "session_mode": None}),
-             g("g-4", origin="user_directive")]
+             g("g-4", origin="user_directive"),
+             g("g-5", origin="user_directive", owner_ask_provenance={
+                 "kind": "interactive", "session_mode": "assistant", "quotes_owner": True}),
+             g("g-6", origin="user_directive", priority="HIGH", owner_ask_provenance={
+                 "kind": "interactive", "session_mode": "assistant", "quotes_owner": False})]
     _, ci = _inflow(goals, [], cfg)
-    assert ci["by_door"] == {"user_unproven": 1, "user": 3}
-    assert ci["unvetted_by_door"] == {"user_unproven": 1} and ci["unvetted"] == 1
+    assert ci["by_door"] == {"user_unproven": 2, "user": 4}
+    assert ci["unvetted_by_door"] == {"user_unproven": 2} and ci["unvetted"] == 2
+
+
+def test_an_unlisted_head_filed_high_reads_the_high_door():
+    """The routing gate parks every head it does not name since 2026-12-26, so what is left of
+    fail_open is a new aspiration's seed. HIGH is the filer's own word whatever the head."""
+    goals = [g("g-1", origin="successor:g-9", priority="HIGH"), g("g-2", origin="successor:g-9"),
+             g("g-3", origin="idea:x", priority="HIGH")]
+    _, ci = _inflow(goals, [])
+    assert ci["by_door"] == {"high": 2, "fail_open": 1} and ci["unvetted"] == 3
 
 
 def test_a_window_of_relabelled_carriers_is_exempt_by_label_and_unvetted_by_door():

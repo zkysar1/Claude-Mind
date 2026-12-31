@@ -260,42 +260,6 @@ def suspected_routing_tags(tags):
             if who and who.lower() not in routed_ci]
 
 
-# . The tags that give an addressed post a path through insight-trigger-sweep.py
-# (its _parse_trigger_msg drops `requires_action_by:` without `action_type:` unless a correction
-# intent tag is present). `insight_trigger` is the fresh-eyes-code route to insight-trigger-gate.py,
-# which the sweep also drops BY DESIGN, so the author advisory stays silent for it.
-_ASK_ACTION_TYPE_PREFIX = "action_type:"
-_ASK_REQUIRES_PREFIX = "requires_action_by:"
-_ASK_EXEMPT_TAGS = frozenset({"insight_trigger", "correction", "addendum"})
-
-
-def untyped_ask_target(tags):
-    """Who an addressed post names when the sweep will NOT turn it into a goal, else None.
-
-    True exactly when the tags carry `requires_action_by:<x>` and none of `action_type:<y>`,
-    `insight_trigger`, `correction`, `addendum`. Pinned against insight-trigger-sweep.py's own
-    `_parse_trigger_msg` by test_board_untyped_ask_advisory.py, so the two cannot drift apart."""
-    tag_list = [str(t) for t in (tags or [])]   # raw, as the sweep reads them: no strip
-    target = None
-    for tag in tag_list:
-        if tag.startswith(_ASK_ACTION_TYPE_PREFIX) and tag[len(_ASK_ACTION_TYPE_PREFIX):].strip():
-            return None
-        if tag.startswith(_ASK_REQUIRES_PREFIX) and target is None:
-            value = tag[len(_ASK_REQUIRES_PREFIX):].strip()
-            target = value or None
-    if target is None or set(tag_list) & _ASK_EXEMPT_TAGS:
-        return None
-    return target
-
-
-def untyped_ask_message(target):
-    """The one advisory line both post paths print (board.py and the daemon's board_write.py)."""
-    return (f"post addresses '{target}' with requires_action_by but no action_type: "
-            f"insight-trigger-sweep will NOT turn it into a goal for them. Add "
-            f"'action_type:<what-you-need>' to the tags if you expect it to be acted on. "
-            f"Posting anyway; not blocking.")
-
-
 # . Board triage reads a post as a review ask only when its type is
 # `review-request`: scan() then reaches every other agent when no tag names one, and
 # goal_origin() labels a goal filed from it `review_request:`, the one origin that keeps
@@ -346,248 +310,6 @@ def mistyped_review_ask(msg_type, text):
             f"not blocking.")
 
 
-# . A board POST alone reaches no queue. An ask whose author never files a
-# carrier goal (one whose origin_signal names this post) is work nobody is accountable
-# for: it ages on the board until a sweep notices it, if ever. This is the POST-TIME half
-# of the carrier-goal advisory. The DETECTIVE half (board_carrier_scan) was retired
-# 2026-12-18 (): it was never wired to any caller or cadence, and the
-# post-time gate plus board-triage's dispose already cover the live surfaces — a
-# read-only report with no consumer is dead weight (implementation-discipline).
-# _carrier_advisory_predicate below is the single source of truth for the ask shape.
-#
-# MEASURED posture ( outcome 1, coordination board 96h, corpus 5561):
-#   asks (board_triage.is_ask) 750; no-carrier 641 = 11.5% of corpus. Of the 260
-#   still-no-carrier (no pending goal named in text), 246 (94.6%) are MECHANICAL false
-#   positives — the fleet's own post families (status 113, directive 52, ready 38,
-#   request 14, reply 10, complete 8, escalation 3, review-request 2, finding 2,
-#   heads-up/handoff/update/turn-started 1 each) and posts whose requires_action_by names
-#   a goal-holder / role-seat / cross-world peer (a merge/turn/seat op, NOT "file a goal").
-#   GENUINE ask-to-file true positives: 14 (0.25%). The advisory therefore fires on the
-#   NARROW predicate below (~0.25% fire rate), NOT the broad is_ask set (11.5% — it would
-#   bury its own true positives in mechanical noise, the rb-8030 class).
-#
-# CARRIER, POST TIME: a carrier goal is filed AFTER the post, and its origin_signal names
-# THIS POST's msg-id — which does not exist yet at post time. So at post time the only
-# carrier evidence available is a routing tag that POINTS AT a goal: `target:<goal>` or
-# `requires_action_by:<goal>-holder`. A goal id merely MENTIONED in the text is NOT carrier
-# evidence — a genuine ask routinely names the goal it concerns (" outcome 1 still
-# needs a decision") without carrying it. The text goal-id is therefore NOT suppressed at
-# post time; it is left to the store-level carrier check (board_triage._real_find_goal via
-# goal_origin), which is where a later-filed carrier goal becomes visible.
-#  (close-review F2): ONE source for the ask-type set — the seven
-# actionable types imported from generation_phase_gate.DEFAULT_ACTIONABLE_TYPES, so
-# this module can no longer drift from the second copy (F8), PLUS the two shapes
-# the founding asks carry ( close review, REJECT):
-#   close-review-request — the Review Gate's ask, which  owns and
-#     extends (its step 3 names alpha-073, msg-20261217-015342-alpha-073, as the
-#     case that must stop printing nothing);
-#   status-with-ruling-ask — a `status` post that carries the `ruling-ask` tag or a
-#     `requires_action_by:<agent>` tag IS the ask (echo-962, echo-143); a bare
-#     status stays mechanical (see _carrier_advisory_predicate).
-from generation_phase_gate import DEFAULT_ACTIONABLE_TYPES  # noqa: E402
-
-_CARRIER_ASK_TYPES = frozenset(DEFAULT_ACTIONABLE_TYPES) | {"close-review-request"}
-# Types that look like asks to is_ask but are mechanical board artifacts.
-_CARRIER_MECHANICAL_TYPES = frozenset({
-    "ready", "status", "complete", "finding", "heads-up", "update",
-    "turn-started", "handoff", "reply",
-})
-# A mechanical type becomes an ask when it carries one of these tags ():
-# `ruling-ask` is the fleet's own ruling-ask shape; a `requires_action_by:<agent>`
-# tag makes the post an addressed demand. A bare mechanical post stays silent.
-# (The check itself is _carrier_ask_tag, which also rejects goal-holder / role-seat /
-# cross-world targets.)
-# Text families the fleet posts mechanically; an ask wrapped in one is not a
-# "file a goal" ask. Matched as substrings of the post text.
-#  (F4): compared CASE-INSENSITIVELY — the real merge-wedge posts open
-# "MERGE-WEDGE ESCALATION" while the exclusion held the lowercase shape, and 2 of
-# the 45 shipped-predicate fires were such posts.
-_CARRIER_MECHANICAL_TEXT = (
-    "MERGE WINDOW CLOSED", "TURN:", "TURN STARTED", "BUILD RESULT",
-    "BATCH MERGED RECORD", "KIT BUILT", "KIT WITHDRAWN", "VERDICT:",
-    "insight-trigger", "author-notice", "merge-wedge", "merge-integration",
-    "HAND-OFF",
-)
-_TARGET_TAG_PREFIX = "target:"
-
-
-def _carrier_target_shape(tag):
-    """Classify a requires_action_by:<x> target: 'agent' | 'goal-holder' | 'role-seat' | 'cross-world' | 'other'."""
-    v = tag.split(":", 1)[1] if ":" in tag else ""
-    if v.endswith("-holder"):
-        return "goal-holder"
-    if "@" in v:
-        return "cross-world"
-    if v == "dev-sequencer-seat":
-        return "role-seat"
-    if re.fullmatch(r"[a-z][a-z0-9_-]*", v):
-        return "agent"
-    return "other"
-
-
-def _carrier_ask_tag(tag):
-    """The ask tag on a post (, close-review F2): exact 'ruling-ask', or a
-    'requires_action_by:' tag whose target shape is 'agent'. Anything else (a
-    goal-holder / role-seat / cross-world target, a non-ask tag) is NOT an ask marker,
-    so a mechanical-type post carrying only those stays mechanical.
-
-    DELIBERATELY STRICT about padding (g-378-19181 F5): ' ruling-ask ' is NOT the ask
-    tag — the CALL SITES strip each tag before calling (board.py cmd_post, the daemon
-    handler), and that strip is what keeps the two lanes identical. Stripping here too
-    would hide a removed call-site strip and let the lanes drift again."""
-    low = str(tag or "").lower()
-    if low == "ruling-ask":
-        return True
-    if low.startswith("requires_action_by:"):
-        return _carrier_target_shape(tag) == "agent"
-    return False
-
-
-def _carrier_advisory_predicate(msg_type, text, tags, target_goal=None):
-    """True when this post is a genuine ask-to-file with no carrier — the narrow predicate.
-
-    Pure function of the post's own fields plus ONE store answer: `target_goal` says
-    whether the `target:<goal>` tag's goal EXISTS (g-378-19181, close-review F1 —
-    silence must test a GOAL, not a tag shape). A target tag naming a goal that does
-    not exist is NOT carrier evidence, so the post still fires; the caller supplies the
-    store answer via `_carrier_target_exists` and may pass None (no lookup done) to keep
-    the predicate pure — None means "unverified", and an unverified target tag stays a
-    carrier signal so the post stays silent. Everything else is post-field-only, so the
-    predicate is safe at POST time and identical on both post paths.
-
-    Returns True only for an ask type (the seven actionable types + close-review-request,
-    or a mechanical type carrying an ask tag — `ruling-ask` or an agent-addressed
-    `requires_action_by:`, g-378-19181 F2), no mechanical text, and no carrier evidence:
-    a goal-holder / role-seat / cross-world target, or a `target:<goal>` tag whose goal
-    exists. A goal id MENTIONED in the text is NOT suppressed here: a genuine ask
-    routinely names the goal it concerns without carrying it, and at post time the
-    carrier's origin_signal names this post's not-yet-existing msg-id, so the text id
-    cannot prove carrier. That case is the store-level carrier check's (board_triage's
-    goal_origin / _real_find_goal). See the MEASURED posture above for why each exclusion
-    is load-bearing."""
-    t = str(msg_type or "").strip().lower()
-    mechanical = t in _CARRIER_MECHANICAL_TYPES
-    tag_list = [str(x) for x in (tags or [])]
-    if mechanical:
-        #  F2: a mechanical type becomes an ask when it carries an ask tag
-        # (ruling-ask / agent-addressed requires_action_by) — the shape of the founding
-        # status posts echo-962 and echo-143. A bare mechanical post stays silent.
-        if not any(_carrier_ask_tag(tag) for tag in tag_list):
-            return False
-    elif t not in _CARRIER_ASK_TYPES:
-        return False
-    #  F4: case-insensitive, because the real merge-wedge posts open
-    # "MERGE-WEDGE ESCALATION" while the exclusion held the lowercase shape.
-    text_low = str(text or "").lower()
-    for marker in _CARRIER_MECHANICAL_TEXT:
-        if marker.lower() in text_low:
-            return False
-    for tag in tag_list:
-        # Strict about padding ( F5): the call sites strip; the predicate
-        # does not, so a removed call-site strip reddens the divergence test.
-        low = str(tag).lower()
-        if low.startswith("requires_action_by:"):
-            if _carrier_target_shape(tag) != "agent":
-                return False
-        elif low.startswith(_TARGET_TAG_PREFIX):
-            #  F1: target:<goal> is carrier evidence ONLY when the goal
-            # exists. Proven absent (target_goal False) is NOT carrier evidence —
-            # fall through so the post fires. Unverified (None, no lookup ran) stays
-            # a carrier signal (silent), so the predicate keeps its pure-function
-            # contract when no store probe ran.
-            if target_goal is not False:
-                return False
-    return True
-
-
-def _carrier_target_exists(goal_id):
-    """Does goal `goal_id` exist in ANY status? Best-effort store probe for the
-    post-time predicate (g-378-19181 F1 — silence must test a GOAL, not a tag shape).
-
-    True when the goal resolves live or archived; False when the resolver PROVES the
-    id absent (disposition 'unknown' — no record and no eviction-census tombstone);
-    None (unresolved: resolver unreachable, bad id, or any error) keeps the target tag
-    a carrier signal so the post stays silent — the fail-open direction: the advisory
-    only fires when the store PROVES the goal is absent.
-
-    Loads goal-resolve.py by path (the close-review-queue.py pattern) and calls its
-    resolve() IN PROCESS with the world path from _paths, so no shell wrapper and no
-    WORLD_PATH env dependency; one archive refresh per call is the cost.
-
-    Id-format guard: goal-resolve.py's resolve() does NOT validate the id format (the
-    CLI main does, returning disposition 'invalid-id'). A non-goal-shaped value (e.g.
-    'not-a-goal-id') would otherwise resolve to disposition 'unknown' and be PROVEN
-    absent, which is wrong — the value was never a goal id. Return None (unverified)
-    so the tag stays a carrier signal and the post stays silent."""
-    # Guard: only probe ids that match the goal-id grammar. A non-goal-shaped value
-    # is not "proven absent" — it is "not a goal id", so return None (unverified).
-    from goal_id_patterns import GOAL_ID_ANCHORED as GOAL_ID_RE
-    if not GOAL_ID_RE.match(str(goal_id or "")):
-        return None
-    import importlib.util
-    from pathlib import Path as _P
-    script = _P(__file__).resolve().parent / "goal-resolve.py"
-    try:
-        spec = importlib.util.spec_from_file_location("goal_resolve", script)
-        mod = importlib.util.module_from_spec(spec)
-        sys.modules["goal_resolve"] = mod
-        spec.loader.exec_module(mod)
-        from _paths import WORLD_DIR
-        r = mod.resolve(goal_id, WORLD_DIR)
-    except Exception:
-        return None
-    disp = str((r or {}).get("disposition") or "")
-    if disp in ("live", "archived"):
-        return True
-    if disp == "unknown":
-        return False
-    return None
-
-
-def carrier_target_carrier_evidence(tags):
-    """Resolve a post's `target:<goal>` tag against the goal store: True when the tag
-    names an EXISTING goal (carrier evidence — silent), False when it names a goal that
-    does not exist (NOT carrier evidence — the advisory fires, g-378-19181 F1), None
-    when there is no target tag or the store could not answer (stay silent, pure
-    predicate keeps its contract). One store probe per post, only when a target tag is
-    present."""
-    for tag in (tags or []):
-        low = str(tag or "").strip().lower()
-        if low.startswith(_TARGET_TAG_PREFIX):
-            gid = str(tag).strip()[len(_TARGET_TAG_PREFIX):]
-            return _carrier_target_exists(gid)
-    return None
-
-
-def carrier_goal_advisory(msg_type, text, tags, intended_agent=None):
-    """The one advisory line both post paths print for an ask with no carrier, else None.
-
-    Fail-open at the CALL SITE (both paths wrap this in try/except); this function
-    raises nothing on well-formed input. Mirrors mistyped_review_ask /
-    untyped_ask_message so the two post lanes cannot drift.
-
-    g-378-19181 (F1): a `target:<goal>` tag is carrier evidence only when the goal
-    EXISTS — `carrier_target_carrier_evidence` resolves the tag against the store
-    (one probe, only when a target tag is present); a tag naming a goal that does not
-    exist is not carrier evidence and the advisory fires. g-378-19181 (F6): the remedy
-    names the filing command and the intended_agent field (the poster's own agent name
-    is the default addressee), and no longer suggests adding requires_action_by when a
-    goal exists — that tag does NOT silence this advisory (only an existing target:
-    goal does)."""
-    target_goal = carrier_target_carrier_evidence(tags)
-    if not _carrier_advisory_predicate(msg_type, text, tags, target_goal=target_goal):
-        return None
-    agent = str(intended_agent or "").strip()
-    tag_hint = (f" --tags 'target:<goal>' where <goal> is an EXISTING goal id"
-                if agent else "")
-    return (f"post is an ask but names NO carrier goal: a board post alone reaches no "
-            f"queue, so this work is unaccounted for until a sweep notices it. File a "
-            f"goal addressed to one agent: bash core/scripts/aspirations-add-goal.sh "
-            f"<asp-id>{' ' + agent if agent else ''} with the post id in its "
-            f"origin_signal, or add the tag 'target:<existing-goal>'"
-            f"{tag_hint}. Posting anyway; not blocking.")
-
-
 def routing_tag_targets_agent(tag, agent_name, self_env):
     """Does one board tag route work to `agent_name` on THIS deployment?
 
@@ -596,13 +318,10 @@ def routing_tag_targets_agent(tag, agent_name, self_env):
       qualified  -- `zeta@ayoai-mind`, `requires_action_by:zeta@ayoai-mind`
 
     The qualified form is what cross-deployment-channel.md RECOMMENDS for a
-    collision-set agent (a name declared by more than one deployment's roster),
-    and insight-trigger-sweep.py's refusal path actively tells posters to write
-    it. The consumers this replaced tested `f"requires_action_by:{agent}" in
+    collision-set agent (a name declared by more than one deployment's roster).
+    The consumers this replaced tested `f"requires_action_by:{agent}" in
     tags` (or `parsed != agent`) -- exact string equality, which the qualified
-    form fails. So bare was LOUDLY REFUSED upstream while qualified was
-    SILENTLY DROPPED downstream: a pincer, in which qualifying posts to satisfy
-    the sweep converts a visible failure into an invisible one.
+    form fails, so a post addressed the recommended way was SILENTLY DROPPED.
 
     NOT A PATTERN MATCH (guard-2860). The comparison is component-wise equality
     on a parsed (agent, env) pair -- never a prefix, glob, or startswith. A
@@ -611,17 +330,11 @@ def routing_tag_targets_agent(tag, agent_name, self_env):
     cardinality of what this newly admits is therefore a property of the CODE
     (exactly the self-env-qualified form) and not of whatever is on disk.
 
-    UNRESOLVABLE self_env FAILS OPEN, AND DELIBERATELY DIVERGES FROM THE SWEEP
-    (guard-1562 -- name what each direction newly admits or refuses).
-    insight-trigger-sweep.py REFUSES an explicit @env target when
-    ENVIRONMENT_ID is unresolvable, which is right for the sweep: its action is
-    FILING A GOAL, so a wrong route is a durable cross-deployment mutation, and
-    its refusal is recoverable because it names the post. The consumers here
-    print an advisory / decide whether to surface work to their own agent. A
-    false positive is one dismissible line; a false negative is a silent
-    lane-skip of a directive aimed at this agent -- the guard-1310 incident
-    class. Different action, different fail-safe direction. Do NOT "align" the
-    two by copying the sweep's posture.
+    UNRESOLVABLE self_env FAILS OPEN (guard-1562 -- name what each direction
+    newly admits or refuses). The consumers here print an advisory / decide
+    whether to surface work to their own agent. A false positive is one
+    dismissible line; a false negative is a silent lane-skip of a directive
+    aimed at this agent -- the guard-1310 incident class.
     """
     agent, env = parse_routing_tag(tag)
     if agent != agent_name:

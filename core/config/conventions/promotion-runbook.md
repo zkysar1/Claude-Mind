@@ -57,9 +57,13 @@ exit 2 as a work list, not a blocker override prompt:
 - When the work list reconciles to NOTHING to carry (all parallel evolution, or
   the frontier's own later refactors of previously-planted lines), the hop still
   needs `PROMOTE_ALLOW_DRIFT=1`: `promote-to-upstream.sh` hard-fails on preflight
-  exit 2 by design, so an EMPTY work list does not clear the gate. Set it only
-  with the reconcile ledger written and cited in the PR body — measured v2.12.5
-  and v2.12.47 (2026-09-02), both with zero unexplained residue.
+  exit 2 by design, so an EMPTY work list does not clear the gate (measured v2.12.5
+  and v2.12.47, 2026-09-02, both with zero unexplained residue). Run the hop
+  WITHOUT it first. After a drift verdict write the reconcile ledger, set
+  `PROMOTE_DRIFT_LEDGER=<file>` beside it, and put the ledger in the PR body. The
+  script refuses a ledger that does not name `vX.Y.Z`, the full source commit and
+  the full target commit. Never keep the switch in a hop script: v2.12.149 ran past
+  a drift verdict unseen that way.
 - **A fresh-worktree source lists `core/scripts/.platform-memo.sh` under ORPHAN RISK; it is not drift.**
   It is the deployment-owned runtime file (untracked and ignored at `.gitignore:110` in the
   frontier and in the dest; present in the live frontier checkout and the persistent dest
@@ -248,7 +252,12 @@ hop's `--dry-run` nor the shaped run plants or scans. Rehearse at the merge tip,
 plain-clone the staging repo to a scratch dir, run `bash core/scripts/seed-transplant.sh <scratch> --force`
 from the candidate checkout (no `--commit`), then the exact call Step 12.4 makes,
 `bash core/scripts/confidentiality-scan.sh --gate <scratch> --source <candidate checkout>` (0 clean, 12
-blocked, 13 no verdict; about a minute). What tripped it: a string literal holding a backslash-n escape
+blocked, 13 no verdict; about a minute). The plant and the scan read their world inputs through
+`MIND_WORLD`: leave it at the real world, or copy `config/fleet-manifest.yaml` and
+`config/seed-local-scrub.yaml` into the rehearsal world beside `forged-skills.yaml`. With `forged-skills.yaml`
+alone the scan reads no fleet manifest (`fleet manifest source tree: no file, world: no file -> 0 address(es)`),
+checks no fleet address or qualified host name and still ends CLEAN rc 0 (measured 2026-12-24, v2.12.145).
+What tripped it: a string literal holding a backslash-n escape
 directly followed by an at-sign and a dotted decorator name, a consumer-mail address, a `.org` shape
 fixture, and a look-alike-domain string. The allowlist is documentation domains and reserved TLDs (`.test`,
 `.example`, `.invalid`, `example.com`, `.org` and `.net` under `example`) with no in-file exemption: split the

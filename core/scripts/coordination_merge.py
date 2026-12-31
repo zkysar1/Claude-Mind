@@ -1273,30 +1273,55 @@ def _carry_claim_executor(out: dict, claim_side: dict, losing_sid=None) -> None:
         out.pop("executed_by_sid", None)
 
 
-def _lists_sid(rec: dict, sid) -> bool:
-    """True iff ``rec``'s displaced_claims names ``sid`` ()."""
+def _lists_claim(rec: dict, other: dict) -> bool:
+    """True iff ``rec``'s displaced_claims says that ``other``'s claim is over.
+
+    An entry without ``ended`` is a take-over inside one agent (g-115-14652) and
+    counts for any claim of the session it names. An entry with ``ended``
+    (g-374-18448: a release, a recurring close, the take-back of another agent's
+    stale claim) names ONE claim: it stops counting once ``other``'s claimed_at is
+    newer than the entry's, so a session that claimed again, or renewed, since then
+    is judged by the ordering like any other holder."""
     displaced = rec.get("displaced_claims")
     if not isinstance(displaced, list):
         return False
-    return any(isinstance(e, dict) and e.get("sid") == sid for e in displaced)
+    sid, at = other.get("claimed_by_sid"), _ts_key(other.get("claimed_at"))
+    return any(isinstance(e, dict) and e.get("sid") == sid
+               and (not e.get("ended") or at <= _ts_key(e.get("claimed_at")))
+               for e in displaced)
+
+
+def _merge_displaced_claims(a: list, b: list) -> list:
+    """Union of two displaced_claims lists: per session and kind the entry with the
+    newest claimed_at, and the newest 5 of those (the write path's bound). With the
+    base pick alone the other copy's entries are lost, and an old copy of a claim
+    they name could stand again at the next merge (g-374-18448). An entry keeps the
+    bytes its writer gave it: a list that has been through a merge must not differ
+    from a fresh one, or two machines overwrite each other's copy (guard-907)."""
+    best: Dict[tuple, tuple] = {}
+    for entry in a + b:
+        if not isinstance(entry, dict):
+            continue
+        key = (str(entry.get("sid")), bool(entry.get("ended")))
+        rank = (_ts_key(entry.get("claimed_at")), _canon(entry), _deferred_bytes(entry))
+        if key not in best or rank > best[key]:
+            best[key] = rank
+    return [json.loads(raw) for _, _, raw in sorted(best.values())][-5:]
 
 
 def _displaced_pair(a: dict, b: dict, ca_sid, cb_sid):
-    """(listing, listed) for a same-agent take-over, else (None, None) ().
+    """(listing, listed) when ONE side says the other side's claim is over, else
+    (None, None) (g-115-14652, g-374-18448).
 
-    The take-over's goal record LISTING the displaced claim is the one whose
-    ``displaced_claims`` carries an entry naming the OTHER side's
-    ``claimed_by_sid``. The listing side is chosen by field value (which record
-    lists), so the merge stays commutative (guard-907). Both sides listing is
-    impossible from the write path (a take-over replaces the claim, so the
-    displaced session cannot also hold and list the taker), but if a torn or
-    hand-edited record ever produced it, the pair stays (None, None) in BOTH
-    argument orders and the ordering below decides -- never a side picked by
-    argument role."""
+    The listing side is the one whose ``displaced_claims`` names the OTHER side's
+    claim (``_lists_claim``). It is chosen by field value (which record lists), so
+    the merge stays commutative (guard-907). If both sides list each other, the
+    pair stays (None, None) in BOTH argument orders and the ordering below decides
+    -- never a side picked by argument role."""
     if not ca_sid or not cb_sid or ca_sid == cb_sid:
         return None, None
-    a_lists = _lists_sid(a, cb_sid)
-    b_lists = _lists_sid(b, ca_sid)
+    a_lists = _lists_claim(a, b)
+    b_lists = _lists_claim(b, a)
     if a_lists and not b_lists:
         return a, b
     if b_lists and not a_lists:
@@ -1499,6 +1524,10 @@ def _merge_goal(a: dict, b: dict) -> dict:
     da_list, db_list = a.get("deferred_outcomes"), b.get("deferred_outcomes")
     if isinstance(da_list, list) and isinstance(db_list, list):
         out["deferred_outcomes"] = _merge_deferred_outcomes(da_list, db_list)
+    dc_a, dc_b = a.get("displaced_claims"), b.get("displaced_claims")
+    if (isinstance(dc_a, list) and isinstance(dc_b, list)
+            and _deferred_bytes(dc_a) != _deferred_bytes(dc_b)):
+        out["displaced_claims"] = _merge_displaced_claims(dc_a, dc_b)
     # Claim pair: first-claim-wins for LIVE claims that CONFLICT
     # ( / rb-3043 second-claimer steal). Symmetric in (a, b):
     # comparisons are on field VALUES, never argument order.
@@ -5588,6 +5617,21 @@ _HANDLERS: Dict[str, Callable[[bytes, bytes], bytes]] = {
     # _judgment_log.append (_fileops.locked_append_jsonl_many). No writer rewrites, prunes
     # or rotates it, so the line-union applies (decision: governed-store-write-classes.md).
     "program-alignment-features.jsonl": merge_append_only_jsonl,
+    # agents/<name>/decision-rule-features.jsonl (item 542): training data, one row per
+    # decision-rules-append.py call that reached a verdict, written only by that script
+    # through _judgment_log.append (_fileops.locked_append_jsonl_many). No writer rewrites,
+    # prunes or rotates it, so the line-union applies (decision: governed-store-write-classes.md).
+    "decision-rule-features.jsonl": merge_append_only_jsonl,
+    # agents/<name>/fresh-eyes-signal-features.jsonl (item 556): training data, one row per
+    # self-assess-and-decide.sh call with --target, written only by _fresh_eyes_features.py
+    # through _judgment_log.append (_fileops.locked_append_jsonl_many). No writer rewrites,
+    # prunes or rotates it, so the line-union applies (decision: governed-store-write-classes.md).
+    "fresh-eyes-signal-features.jsonl": merge_append_only_jsonl,
+    # agents/<name>/fresh-eyes-code-features.jsonl (item 587): training data, one row per
+    # fresh-eyes-code-io.py publish that was not refused, written only by that script
+    # through _judgment_log.append (_fileops.locked_append_jsonl_many). No writer rewrites,
+    # prunes or rotates it, so the line-union applies (decision: governed-store-write-classes.md).
+    "fresh-eyes-code-features.jsonl": merge_append_only_jsonl,
     # agents/<a>/session/desync-warnings.jsonl (, 2026-08-09, alpha
     # worker Body, uname -r 6.8.0-136-generic). Certified
     # append-only by reading ALL THREE writers, not by the name (rb-245):

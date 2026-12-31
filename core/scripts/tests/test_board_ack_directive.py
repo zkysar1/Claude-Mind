@@ -118,7 +118,7 @@ def test_decide(tags, holders, env, expect):
 
 @pytest.mark.parametrize("tag,env,expect", [
     # The desk's three spellings of alpha (Dec 13): each declined and was marked HANDLED, so alpha posted no
-    # receipt while apply_goal_done.addressees_of reads all three as agent alpha.
+    # receipt for a directive that was its own.
     ("requires_action_by:Alpha", None, True),
     ("requires_action_by:ALPHA", None, True),
     ("requires_action_by:alpha-reducer", None, True),
@@ -146,10 +146,9 @@ def test_an_alias_or_case_of_this_agent_is_this_agent(tag, env, expect):
     "requires_action_by:Review-Seat",
 ])
 def test_a_role_no_one_resolves_is_acked_not_marked_handled(board, tag):
-    """A role-shaped addressee (apply_goal_done.ROLE_SHAPE_RE) that is no goal's holder names no agent this
-    script can resolve. Declining it made EVERY agent mark it HANDLED with no receipt, and those rows count as
-    dispositions in apply_goal_done.disposition_verdict, so it read as handled while nobody saw it. It fails
-    OPEN to the ack, like every other addressee this script cannot resolve."""
+    """A role-shaped addressee (ROLE_SHAPE_RE) that is no goal's holder names no agent this script can
+    resolve. Declining it made EVERY agent mark it HANDLED with no receipt, so it read as handled while nobody
+    saw it. It fails OPEN to the ack, like every other addressee this script cannot resolve."""
     d = {"id": "msg-role", "tags": [tag, "bravo"]}
     board["directives"][d["id"]] = d
     code, line = bad.run(d["id"], ME, None)
@@ -164,7 +163,7 @@ def test_a_role_beside_a_named_other_agent_still_declines():
 
 
 def test_another_agent_s_seat_is_that_agent_not_a_role():
-    """bravo-seat is bravo's session when bravo is on the roster (apply_goal_done.addressees_of), so it declines."""
+    """bravo-seat is bravo's session when bravo is on the roster, so it declines."""
     assert bad.decide(["requires_action_by:bravo-seat"], ME, None, _holders({}), roster={"alpha", "bravo"})[0] is False
     assert bad.decide(["requires_action_by:review-seat"], ME, None, _holders({}), roster={"alpha", "bravo"})[0] is True
 
@@ -176,15 +175,14 @@ def test_an_empty_addressee_fails_open_to_the_ack(tag):
     assert ack is True and "could not be resolved" in why
 
 
-def test_the_alias_and_role_reading_is_apply_goal_done_s(monkeypatch):
-    """One reading of an addressee: the ack and the goal-done checker must agree on who a tag names."""
-    import apply_goal_done
-    assert bad.SESSION_ALIAS_RE is apply_goal_done.SESSION_ALIAS_RE
-    seen = []
-    real = apply_goal_done.addressees_of
-    monkeypatch.setattr(apply_goal_done, "addressees_of", lambda post, roster: seen.append(post) or real(post, roster))
-    bad.decide(["requires_action_by:review-seat"], ME, None, _holders({}), roster={"alpha"})
-    assert seen == [{"tags": ["requires_action_by:review-seat"]}]
+def test_the_roster_is_read_only_when_a_tag_needs_it(monkeypatch):
+    """The local roster tells bravo-seat from review-seat; a tag naming this agent asks for no roster."""
+    reads = []
+    monkeypatch.setattr(bad.board_triage, "_get_local_roster", lambda: reads.append(1) or {"alpha", "bravo"})
+    assert bad.decide(["requires_action_by:alpha"], ME, None, _holders({}))[0] is True and reads == []
+    assert bad.decide(["requires_action_by:bravo-seat"], ME, None, _holders({}))[0] is False
+    assert bad.decide(["requires_action_by:review-seat"], ME, None, _holders({}))[0] is True
+    assert reads == [1, 1]
 
 
 def test_decide_asks_the_canonical_predicate(monkeypatch):

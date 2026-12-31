@@ -166,6 +166,12 @@ CONFIG_KEY = "review_closer_roles"
 RELAX_MIN_REVIEWED = 10
 RELAX_MIN_APPROVE_RATE = 0.8
 RELAX_RECENT = 5
+#: A recent-window term (): the all-time approve rate moves a point per ten
+#: reviews, so it read 0.90 over 698 while the last two weeks ran at 24% REJECT. The rule
+#: also needs the REJECT share of the most recent `RELAX_WINDOW` verdicts to stay at or
+#: below `RELAX_MAX_WINDOW_REJECT`.
+RELAX_WINDOW = 50
+RELAX_MAX_WINDOW_REJECT = 0.15
 
 #: The relaxed class: roles whose closures are reviewed by a deterministic sample of
 #: `review_sample_rate` (config keys beside CONFIG_KEY). A rate outside (0, 1] reads as the
@@ -777,16 +783,23 @@ def read_all_verdicts(directory: Path | None) -> dict[str, dict]:
 def relax_rule(n: int, approve_rate: float, recent_verdicts: list[str]) -> dict:
     """The written-down rule for dropping a role from the reviewed class."""
     recent_reject = any(v == "REJECT" for v in recent_verdicts[-RELAX_RECENT:])
-    ok = n >= RELAX_MIN_REVIEWED and approve_rate >= RELAX_MIN_APPROVE_RATE and not recent_reject
+    window = recent_verdicts[-RELAX_WINDOW:]
+    window_reject = (sum(1 for v in window if v == "REJECT") / len(window)) if window else 0.0
+    window_bad = window_reject > RELAX_MAX_WINDOW_REJECT
+    ok = (n >= RELAX_MIN_REVIEWED and approve_rate >= RELAX_MIN_APPROVE_RATE
+          and not recent_reject and not window_bad)
     return {
         "relax_ok": ok,
         "rule": (f">= {RELAX_MIN_REVIEWED} reviewed, approve rate >= {RELAX_MIN_APPROVE_RATE}, "
-                 f"no REJECT in the last {RELAX_RECENT}"),
+                 f"no REJECT in the last {RELAX_RECENT}, REJECT share <= "
+                 f"{RELAX_MAX_WINDOW_REJECT} over the last {RELAX_WINDOW}"),
         "blocking_reasons": [r for r, hit in (
             (f"only {n} reviewed (< {RELAX_MIN_REVIEWED})", n < RELAX_MIN_REVIEWED),
             (f"approve rate {approve_rate:.2f} < {RELAX_MIN_APPROVE_RATE}",
              approve_rate < RELAX_MIN_APPROVE_RATE),
             (f"a REJECT among the last {RELAX_RECENT}", recent_reject),
+            (f"REJECT share {window_reject:.2f} over the last {len(window)} > "
+             f"{RELAX_MAX_WINDOW_REJECT}", window_bad),
         ) if hit],
     }
 

@@ -35,6 +35,9 @@
 # Only the script itself counts, never what it is given: a note that ends in a test path
 # and a test path handed to another tool are arguments of an ordinary call, and refusing
 # those would keep a store write from starting its service.
+# A path that does not begin at the root (`bash test_x.sh` from inside the folder,
+# `./test_x.sh`) need not name its tests folder, so the process is asked where it was
+# started: PWD in its start environment, and its working folder now ().
 # Whole items only, never a substring: a shell whose command line merely mentions
 # pytest is ONE item with spaces and does not match. Pid 1 is examined too, because a
 # container can run pytest as its entrypoint.
@@ -45,6 +48,9 @@
 # cost differently: a wrong "yes" refuses one spawn whose message names its escape
 # hatches (RT_DIR to a tmp dir, MIND_ALLOW_SHARED_DAEMON_FROM_TEST=1, RT_NO_AUTOSPAWN=1);
 # a wrong "no" is the incident above.
+# NOT SEEN: a wrapper that outlives its killed test shell is handed to pid 1, and its chain
+# no longer names the test. A test that is sourced or read from standard input is no
+# argument of its shell, so it is not named either.
 #
 # CONTRACT: under_pytest [START_PID [PROC_ROOT]]
 #   START_PID   where the walk starts (default: this shell); PROC_ROOT defaults to /proc.
@@ -54,6 +60,21 @@
 #   rc 1        not under pytest, or the chain could not be read
 # DOMAIN-FREE: names pytest and /proc only.
 
+# _up_started_in PROC_DIR: sets the caller's _up_pwd (the folder the process was started
+# from, as its starter exported it) and _up_cwd (its working folder now); empty when unread.
+_up_started_in() {
+    local _up_item=""
+    _up_pwd=""
+    if [ -r "$1/environ" ]; then
+        while IFS= read -r -d '' _up_item || [ -n "$_up_item" ]; do
+            case "$_up_item" in
+                PWD=*) _up_pwd="${_up_item#PWD=}"; break ;;
+            esac
+        done 2>/dev/null < "$1/environ" || true
+    fi
+    _up_cwd="$({ cd -P "$1/cwd" && pwd -P; } 2>/dev/null)" || _up_cwd=""
+}
+
 under_pytest() {
     _up_how=""
     if [ -n "${PYTEST_CURRENT_TEST:-}" ]; then
@@ -62,6 +83,7 @@ under_pytest() {
     fi
     local _up_pid="${1:-$$}" _up_root="${2:-/proc}" _up_hops=0
     local _up_arg="" _up_stat="" _up_rest="" _up_ppid="" _up_base="" _up_dir="" _up_look=""
+    local _up_pwd="" _up_cwd=""
     while [ "$_up_hops" -lt 40 ]; do
         case "$_up_pid" in ''|*[!0-9]*) return 1 ;; esac
         [ "$_up_pid" -ge 1 ] || return 1
@@ -104,6 +126,11 @@ under_pytest() {
                 case "$_up_arg" in
                     */*) _up_dir="${_up_arg%/*}" ;;
                     *)   _up_dir="" ;;
+                esac
+                case "$_up_arg" in
+                    /*|[A-Za-z]:[/\\]*) ;;
+                    *)  _up_started_in "$_up_root/$_up_pid"
+                        _up_dir="$_up_pwd/$_up_dir/:/$_up_cwd/$_up_dir" ;;
                 esac
                 case "/$_up_dir/" in
                     */tests/*)

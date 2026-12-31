@@ -19,8 +19,8 @@ Cases (the numbers are the outcomes of g-115-12248-a):
   2. a different id, a decomposition sibling, a bare-tag origin and a non-post
      origin are not refused; the structural check still blocks the same ask
      arriving through a different origin (outcome 2)
-  3. the id notion matches insight-trigger-sweep's _CONVERTED_ID_RE, and the sweep's
-     own override-all still files (outcome 3)
+  3. every post-origin prefix is a sanctioned origin and yields the same id, and an
+     override with a justification still files and is audited (outcome 3)
   4. a copy+tombstone move does not double the match or name the tombstone
 
 Isolation: MIND_AGENTS_ROOT points the agent-queue scan at a tmp dir, the world
@@ -30,7 +30,6 @@ Run: py -3 -m pytest core/scripts/tests/test_goal_duplication_gate_post_id_twin.
 """
 from __future__ import annotations
 
-import importlib.util
 import json
 import subprocess
 import sys
@@ -344,41 +343,25 @@ def test_the_completed_maintain_carve_out_keeps_its_own_exact_matching(env):
 
 
 # ---------------------------------------------------------------------------
-# 3. insight-trigger-sweep keeps filing and skipping as now
+# 3. The id notion, and an override that names no goal
 # ---------------------------------------------------------------------------
 
-def _load_sweep():
-    spec = importlib.util.spec_from_file_location(
-        "its_post_id_twin_under_test", CORE_SCRIPTS / "insight-trigger-sweep.py")
-    mod = importlib.util.module_from_spec(spec)
-    sys.modules["its_post_id_twin_under_test"] = mod
-    spec.loader.exec_module(mod)
-    return mod
-
-
-def test_the_id_notion_matches_the_sweeps_converted_id_regex():
-    sweep = _load_sweep()
+def test_every_post_origin_prefix_is_sanctioned_and_yields_its_message_id():
     for prefix in _POST_ID_ORIGIN_PREFIXES:
         assert prefix in ALLOWED_PREFIXES, f"{prefix} must stay a sanctioned origin prefix"
         for ident in (POST, "msg-1", "msg-2-x_y.z"):
-            m = sweep._CONVERTED_ID_RE.search(f'"origin_signal": "{prefix}{ident}"')
-            assert m and m.group(1) == ident
             assert _post_id_of(prefix + ident) == ident
             assert _post_id_of("  " + prefix + ident + "  ") == ident
     for other in ("investigate:msg-1", "user_directive", "", None, "board_post:"):
         assert _post_id_of(other) == ""
-        assert not sweep._CONVERTED_ID_RE.search(f'"origin_signal": "{other}"') \
-            or other == "board_post:"
 
 
-def test_the_sweeps_override_all_still_clears_the_gate_and_is_audited(env):
-    """The sweep dedups by message id upstream and files with an override-all
-    justification that names no goal id; that justification clears a twin, as it
-    clears any other match, so the sweep's filing path is unchanged."""
+def test_an_override_naming_no_goal_clears_the_twin_and_is_audited(env):
+    """A justification that names no goal id clears a twin, as it clears any other
+    match, and the audit ledger records it."""
     _seed(env, [_goal_row(origin=f"insight_trigger:{POST}")])
     goal = _proposal(origin=f"insight_trigger:{POST}", title="Investigate: " + NEW_TITLE)
-    justification = (f"insight-trigger conversion (sweep): {POST} from peer "
-                     "(msg-id dedup'd; source post is the investigation artifact)")
+    justification = f"{POST} asks for a second, separate measurement"
     result = evaluate(goal, override_duplication=justification, agent_name="zulu",
                       world_dir=env["world"], project_root=env["repo"])
     assert result["would_block"] is False
@@ -386,7 +369,7 @@ def test_the_sweeps_override_all_still_clears_the_gate_and_is_audited(env):
     assert result["override_logged_to"], "the override must land in the audit ledger"
 
 
-def test_a_goal_the_sweep_has_not_converted_files_clean(env):
+def test_a_goal_on_a_post_nobody_has_filed_files_clean(env):
     _seed(env, [_goal_row(origin=f"insight_trigger:{OTHER_POST}")])
     goal = _proposal(origin=f"insight_trigger:{POST}", title="Investigate: " + NEW_TITLE)
     result = evaluate(goal, agent_name="zulu", world_dir=env["world"],

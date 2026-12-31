@@ -117,3 +117,41 @@ def test_fallback_date_only_extension_preserved_without_completed_at(monkeypatch
     })
     assert r.passed is True, r.reason
     assert r.observed_value["completed_at"] == "2026-12-13T23:59:59", r.observed_value
+
+
+# --- the time limit of a wait on another goal () -------------------
+#
+# Past its limit such a wait holds for as long as the other goal is open: that goal has waits of its own, and
+# those end. It opens when nothing will bring the completion any more. Before, it hid its goal for good then.
+
+WAIT = {"id": "p8", "type": "goal_completed_after", "goal_id": "g-x", "after_ref": "iso:2026-12-13T12:00:00"}
+RAN_OUT = dict(WAIT, net_at="2026-01-01T00:00:00")
+
+
+@pytest.mark.parametrize("record", [
+    {"status": "pending"}, {"status": "in-progress"}, {"status": "blocked"},
+    {"status": "pending", "recurring": True, "lastAchievedAt": "2026-12-12T00:00:00"},
+    {"status": "pending", "recurring": True, "lastAchievedAt": "2026-12-14T00:00:00",
+     "last_shelved_at": "2026-12-14T00:00:00"},
+], ids=["pending", "in-progress", "blocked", "recurring-not-run-since", "recurring-shelved"])
+def test_past_its_limit_the_wait_holds_while_the_other_goal_is_open(monkeypatch, record):
+    _goal(monkeypatch, record)
+    held, plain = predicate.evaluate(RAN_OUT), predicate.evaluate(WAIT)
+    assert held.passed is False
+    assert (held.reason, held.observed_value) == (plain.reason, plain.observed_value)
+
+
+@pytest.mark.parametrize("found", [
+    ({"status": "skipped"}, "live", "skipped"), (None, "evicted", "skipped"),
+    ({"status": "candidate"}, "live", "candidate"),
+    ({"status": "completed", "completed_at": "2026-12-13T09:00:00"}, "live", "completed"),
+    ({"status": "completed", "completed_at": "soon"}, "live", "completed"), (None, "unknown", None),
+], ids=["ended-otherwise", "ended-and-evicted", "parked", "completed-before-the-cutoff", "unreadable-instant",
+        "unknown-goal"])
+def test_past_its_limit_the_wait_opens_when_nothing_will_bring_the_completion(monkeypatch, found):
+    monkeypatch.setattr(predicate, "_resolve_goal_referent", lambda gid: found)
+    opened = predicate.evaluate(RAN_OUT)
+    assert opened.passed is True and "TIME LIMIT" in opened.reason
+    assert opened.observed_value["event_seen"] is False
+    assert predicate.evaluate(dict(WAIT, net_at="2999-01-01T00:00:00")).passed is False, "never before its limit"
+    assert predicate.evaluate(WAIT).passed is False, "and a completion check has no limit, so it never passes by waiting"

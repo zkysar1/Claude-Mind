@@ -20,8 +20,8 @@ Invocation:
 
 Atomic read-modify-write on working-memory.yaml under the same advisory
 lock wm.py uses (sibling .lock file, stale_seconds=10). Applies the four
-mutation blocks from core/config/aspirations-loop-digest.md "Phase 4.1
-SIGNAL MUTATION":
+Phase 4.1 signal-mutation blocks from core/config/rationale/signal-mutation.md
+§ Reference (moved there from the loop digest):
 
   Block A — per-goal streak (may flip routine→deep):
     IF outcome == routine:
@@ -59,7 +59,7 @@ SIGNAL MUTATION":
 Stdout: post-mutation outcome (routine|deep). recurring-close.sh captures
 this and uses it for the iteration-close phase calls so verify/state-update/
 learning-gate run with the FINAL (post-flip) outcome class. The Block A flip
-is RETROACTIVE per the digest — current iteration is reclassified as deep.
+is RETROACTIVE per Block A in § Reference — current iteration is reclassified as deep.
 
 Threshold for Block A flip is the routine-streak ceiling configured at
 core/config/aspirations.yaml → recurring.routine_streak_flip_threshold,
@@ -292,7 +292,7 @@ def main():
                 routine_streak_global = 0
                 productive_streak += 1
                 # Deep work breaks the blocked-sleep run. Same reset the LLM
-                # applied previously (Phase 4.1 Block B per the digest).
+                # applied previously (Block B, rationale/signal-mutation.md § Reference).
                 consecutive_blocked_sleeps = 0
 
             # ---- Block C — global + ratio anti-drift ----
@@ -330,7 +330,7 @@ def main():
             if oc == "deep":
                 productive_goals_this_session += 1
                 # productive_streak handling differs by flip path — INTENTIONAL
-                # asymmetry that mirrors the digest spec. Block A flip routes
+                # asymmetry that mirrors signal-mutation.md § Reference. Block A flip routes
                 # Block B through the deep branch (productive_streak += 1).
                 # Block C flip happens AFTER Block B already ran in the routine
                 # branch, so productive_streak stays at 0 even though

@@ -249,46 +249,38 @@ def test_a_marker_is_not_saved_for_a_path_dropped_while_posting(tmp_path, monkey
 
 
 # ── the routing contract (fresh-eyes finding, ) ──────────────────
-# The alert is only worth posting if a consumer ROUTES it. insight-trigger-gate
-# skips self-authored findings, and board-post.sh defaults the author to
-# $MIND_AGENT — so the obvious implementation posts as the very agent it
-# addresses and is dropped in silence, looking delivered the whole time. This
-# pins the author choice with a positive control, so a future edit that drops
-# --author fails here instead of quietly disabling the mechanism.
+# The alert is only worth posting if a reader LISTS it for the agent it names.
+# That reader is insight-trigger-scan, run at the top of every pass; it never
+# asks the goal store about a path it cannot place, so the alert stays listed
+# until the agent replies to it.
 
-def _gate():
+def _listed_for(agent, tags):
     spec = importlib.util.spec_from_file_location(
-        "_itg_uut", SCRIPTS / "insight-trigger-gate.py")
+        "_its_uut", SCRIPTS / "insight-trigger-scan.py")
     mod = importlib.util.module_from_spec(spec)
-    sys.modules["_itg_uut"] = mod
-    try:
-        spec.loader.exec_module(mod)
-    except SystemExit:
-        pass
-    mod._already_processed = lambda _id: False
-    return mod
+    spec.loader.exec_module(mod)
+    rec = {"id": "msg-1", "author": "owncloud-sync", "type": "finding", "tags": tags, "text": "w"}
+    return mod.scan([rec], agent, lambda _gid: "unknown")["actionable"]
 
 
 _ALERT_TAGS = ["insight_trigger", "severity:constrains",
                "affects:%s" % P, "mirror-wedge", "requires_action_by:zeta"]
 
 
-def test_alert_tag_shape_routes_through_the_real_gate():
-    g = _gate()
-    rec = {"id": "msg-1", "author": "owncloud-sync", "tags": _ALERT_TAGS, "text": "w"}
-    assert len(g._collect_triggers([rec], "zeta")) == 1
+def test_alert_tag_shape_reaches_the_agent_it_names():
+    [listed] = _listed_for("zeta", _ALERT_TAGS)
+    assert listed["severity"] == "constrains"
+    assert listed["affected_unknown"] == [P]
 
 
-def test_positive_control_self_authored_alert_is_dropped():
-    """The pre-fix shape. If this ever starts passing, the gate's self-trigger
-    skip changed and the --author workaround may no longer be needed."""
-    g = _gate()
-    rec = {"id": "msg-2", "author": "zeta", "tags": _ALERT_TAGS, "text": "w"}
-    assert g._collect_triggers([rec], "zeta") == []
+def test_positive_control_an_alert_that_names_somebody_else_is_not_listed():
+    assert _listed_for("echo", _ALERT_TAGS) == []
+    assert _listed_for("zeta", _ALERT_TAGS[:-1]) == []
 
 
 def test_the_poster_actually_passes_a_non_agent_author():
-    """Guards the specific line the finding was about."""
+    """The alert comes from the sync, so it says so: a post under the agent's own
+    name reads as a note the agent wrote to itself."""
     src = (SCRIPTS / "owncloud_sync.py").read_text(encoding="utf-8")
     body = src[src.index("def _post_conflict_alert"):]
     body = body[:body.index("\ndef ")] if "\ndef " in body else body

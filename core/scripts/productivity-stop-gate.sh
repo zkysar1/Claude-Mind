@@ -379,8 +379,8 @@ if encoding_degraded:
 
 # --- Routine-streak surface ( / US-08) -------------------------------
 # Make the auto-deep flip counter visible at iteration close so the agent
-# catches the silent flip BEFORE it fires. The flip itself lives in
-# aspirations-loop-digest.md Phase 4.1 Block C (routine_streak_global >=
+# catches the silent flip BEFORE it fires. The flip itself is Block C of
+# rationale/signal-mutation.md § Reference (routine_streak_global >=
 # routine_streak_global_ceiling -> the outcome is reclassified deep). This is
 # the close-side twin of aspirations-precheck Phase 0-pre.0b's boredom surface,
 # which shows the same counter at iteration START. Reuses the loop_state /

@@ -5,7 +5,7 @@
 # ONE dedup'd Investigate per flagged goal into . See
 # completed-not-committed-sweep.py for full semantics and the  /
 # rb-3135 incident (4 instances in ~1 week, each caught by hand, none by a gate).
-# Sibling pattern: defer-drift-check.sh, unblock-parent-status-sweep.sh,
+# Sibling pattern: unblock-parent-status-sweep.sh,
 # parent-supersession-sweep.sh (rb-428 detective-sweep family).
 #
 # Usage: completed-not-committed-sweep.sh [--apply] [--output json|human] \

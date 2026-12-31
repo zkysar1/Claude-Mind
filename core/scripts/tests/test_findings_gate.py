@@ -219,8 +219,8 @@ def test_child_goal_still_carries_its_provenance_fields():
     )
     assert goal["discovered_by"] == "g-src"
     assert goal["discovery_type"] == "root_cause"
-    assert goal["origin_signal"] == "unblock:g-src"
-    assert goal["priority"] == "HIGH"
+    assert goal["origin_signal"] == "investigate:g-src"
+    assert goal["priority"] == "MEDIUM"
     assert "Discovered by: Step 8.5 Actionable Findings Gate" in goal["description"]
     json.dumps(goal)  # must stay serialisable for aspirations-add-goal.sh stdin
 
@@ -339,54 +339,77 @@ def test_scan_outcome_note_only_is_accepted(tmp_path):
 
 
 # --------------------------------------------------------------------------
-# Title minting — fragment titles are refused at mint time ()
+# What a match becomes: one parked question or idea (owner, 2026-12-26)
 # --------------------------------------------------------------------------
-# Measured population (, world queue, provenance-string query):
-# 26 gate-filed goals, 22 HIGH, 10 (38%) terminally `skipped`. The skipped ones
-# carry titles that are raw mid-sentence slices opening on the trigger keyword:
-#
-#   "Unblock: Fix Root cause"
-#   "Unblock: Fix Root cause identified exactly, not inferred"
-#   "Unblock: Fix ROOT CAUSE, from CloudTrail paged EXHAUSTIVELY ov"   <- mid-token
-#
-# Those three titles are VERBATIM from the  measurement. The source
-# sentences that produced them are not recoverable from that record, so the
-# fixtures below are sentences of the same shape; each assertion targets the
-# structural property (mid-token cut / bare trigger / past-tense report), never
-# a reconstructed string.
+# Until then a match on "root cause" or "bug in" minted a HIGH "Unblock: Fix <slice>" goal.
+#  measured 26 gate-filed goals: 22 HIGH, 10 ended `skipped`, under titles such as
+# "Unblock: Fix Root cause identified exactly, not inferred".
 
-ESTABLISHED_DIAGNOSIS_NOTES = [
-    # Past-tense reports that a cause WAS found — closed work, not a blocker.
+OPEN_DEFECT = (
+    "The root cause is that the merge handler drops the fence on a stale "
+    "read, so writes are lost."
+)
+
+
+@pytest.mark.parametrize("note", [
+    OPEN_DEFECT,
+    # Past-tense reports that a cause WAS found: closed work.
     "ROOT CAUSE, measured not assumed: core/config/verification-checklist.md "
     "line 88 names a script renamed in May.",
     "Root cause identified exactly, not inferred: the reducer never read the "
     "new surface.",
     "Root cause confirmed by reading code.",
-]
-
-
-@pytest.mark.parametrize("note", ESTABLISHED_DIAGNOSIS_NOTES)
-def test_established_diagnosis_never_mints_a_high_unblock(note):
-    """A sentence REPORTING a finished diagnosis must not become an open HIGH
-    blocker. It is re-routed to MEDIUM Investigate, never dropped — dropping it
-    would be the recall trade g-115-9247 measured and rejected."""
+])
+def test_a_keyword_match_is_filed_as_a_question_that_intake_parks(note):
+    """The signal still fires (dropping it would be the recall loss  measured and
+    rejected), and the real intake check keeps what it files out of the queue."""
+    from gates.intake_route import load_config, route_intake
     signals = fg.scan_signals(note)
     assert signals, "DETECTION must be unchanged — the signal still fires"
     goal = fg.make_child_goal(signals[0], "g-src", "framework", note)
     assert goal["priority"] == "MEDIUM"
-    assert goal["title"].startswith("Investigate:")
-    assert not goal["title"].startswith("Unblock: Fix Root cause")
+    assert goal["title"].startswith("Investigate: g-src reports ")
+    assert goal["origin_signal"] == "investigate:g-src"
+    config = load_config(SCRIPT_DIR.parent.parent)
+    assert config["enabled"]
+    assert route_intake(goal, config=config, user_context=False) == "candidate"
 
 
-def test_bare_trigger_never_mints_unblock_fix_root_cause():
-    """The verbatim production title "Unblock: Fix Root cause" — a trigger with
-    no substance after it — must be unreachable."""
-    goal = fg.make_child_goal(
-        {"type": "root_cause", "match": "Root cause", "substance": ""},
-        "g-src", "framework", "Root cause.",
+def test_a_text_with_several_matches_files_one_goal(tmp_path):
+    """The description carries the whole text, so a second match in it needs no goal of its own."""
+    text = OPEN_DEFECT + " There is a bug in the loader. Follow-up: rework the retry budget."
+    assert len(fg.scan_signals(text)) == 3
+    insight = tmp_path / "insight.md"
+    insight.write_text(text, encoding="utf-8")
+    result = subprocess.run(
+        [sys.executable, str(SCRIPT_DIR / "findings-gate.py"),
+         "--goal", "g-test-3", "--insight-file", str(insight),
+         "--aspiration", "asp-test", "--category", "framework-architecture", "--dry-run"],
+        capture_output=True, text=True, timeout=60, check=False,
+        env={**{k: v for k, v in os.environ.items() if not k.startswith("MIND_")},
+             "PYTEST_CURRENT_TEST": "findings-gate-one-goal"},
     )
-    assert goal["title"] != "Unblock: Fix Root cause"
-    assert goal["priority"] == "MEDIUM"
+    assert result.returncode == 0, result.stderr
+    assert "findings_count=3 created=1" in result.stdout
+
+
+@pytest.mark.parametrize("answers, asked, created", [([True], 1, 1), ([False, True], 2, 1),
+                                                      ([False, False, False], 3, 0)])
+def test_a_goal_that_was_filed_ends_the_search_and_a_refused_one_does_not(
+        answers, asked, created, tmp_path, monkeypatch, capsys):
+    """The live half of the rule above, where the goal is really handed to the writer."""
+    insight = tmp_path / "insight.md"
+    insight.write_text(OPEN_DEFECT + " There is a bug in the loader. Follow-up: rework the retry budget.",
+                       encoding="utf-8")
+    sent = []
+    monkeypatch.setattr(fg, "load_dedup_titles", lambda asp: [])
+    monkeypatch.setattr(fg, "dispatch_goal",
+                        lambda goal, asp, source: sent.append(goal["title"]) or answers[len(sent) - 1])
+    monkeypatch.setattr(sys, "argv", ["findings-gate.py", "--goal", "g-test-3", "--insight-file", str(insight),
+                                      "--aspiration", "asp-test", "--category", "framework-architecture"])
+    fg.main()
+    assert len(sent) == asked and len(set(sent)) == asked
+    assert f"findings_count=3 created={created}" in capsys.readouterr().out
 
 
 def test_minted_title_never_ends_mid_token():
@@ -405,37 +428,18 @@ def test_minted_title_never_ends_mid_token():
     assert last_token in note, f"title ends mid-token: {last_token!r}"
 
 
-def test_genuine_open_defect_still_mints_high_unblock():
-    """RECALL CONTROL. The refusals above must not be reachable by breaking
-    detection or by demoting every finding — a real open defect stays HIGH."""
-    note = (
-        "The root cause is that the merge handler drops the fence on a stale "
-        "read, so writes are lost."
-    )
-    signals = fg.scan_signals(note)
-    assert signals
-    goal = fg.make_child_goal(signals[0], "g-src", "framework", note)
-    assert goal["priority"] == "HIGH"
-    assert goal["title"].startswith("Unblock: Fix ")
-    assert goal["origin_signal"] == "unblock:g-src"
-    # Authored from the finding, not sliced from the keyword onward.
-    assert "root cause" not in goal["title"].lower()
-
-
 def test_refused_titles_stay_distinguishable_for_dedup():
-    """Two refused findings from DIFFERENT source goals must not collapse into
-    one another under _title_similar, or the second would be silently dropped."""
+    """Two findings from DIFFERENT source goals must not collapse into one another
+    under _title_similar, or the second would be silently dropped."""
     a = fg.make_child_goal(
-        {"type": "root_cause", "match": "Root cause confirmed by reading code",
-         "substance": " confirmed by reading code"},
+        {"type": "root_cause", "match": "Root cause confirmed by reading code"},
         "g-100-01", "framework", "x",
     )["title"]
     b = fg.make_child_goal(
-        {"type": "root_cause", "match": "Root cause traced to the stale lock file",
-         "substance": " traced to the stale lock file"},
+        {"type": "root_cause", "match": "Root cause traced to the stale lock file"},
         "g-200-02", "framework", "x",
     )["title"]
-    assert not fg._title_similar(a, b), f"refused titles collapsed: {a!r} vs {b!r}"
+    assert not fg._title_similar(a, b), f"titles collapsed: {a!r} vs {b!r}"
 
 
 def test_investigation_override_title_never_ends_mid_token():

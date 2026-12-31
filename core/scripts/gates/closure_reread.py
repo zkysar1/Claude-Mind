@@ -402,8 +402,6 @@ def reread(goal: dict, note: str, world_dir, deadline: float, poster=None, call:
     verdicts = parse_verdicts(content)
     if verdicts is None:
         return [], 0, "", "re-read answer unparsable (%d chars)" % len(content or ""), meta
-    if not meta.get("cached"):
-        _keep(cache, content)
     # The brief asks for one verdict per MET row. A verdict on any other row (one the note concedes
     # NOT MET, say) judges no claim, and holding it would refuse the settle the hold's remedy names.
     met_rows = {str(r["n"]) for r in met}
@@ -414,7 +412,14 @@ def reread(goal: dict, note: str, world_dir, deadline: float, poster=None, call:
         if verdict in FIRES:
             findings.append({"row": str(v.get("row")), "verdict": verdict,
                              "clause": str(v.get("clause") or "")[:300], "why": str(v.get("why") or "")[:300]})
-    return findings, len(verdicts), "", "", meta
+    # An answer that judges fewer rows than the note's MET rows (empty, nested, keyed some other way) is no
+    # reading of the note: it is an error, never a quiet pass. A row it does fire still counts, and only then
+    # is a short answer kept, so the close replays that hold with the reader down (pull request 536).
+    judged = {_row_key(v.get("row")) for v in verdicts}
+    short = "" if judged == met_rows else "re-read answer judged %d of %d MET rows" % (len(judged), len(met_rows))
+    if not meta.get("cached") and (not short or findings):
+        _keep(cache, content)
+    return findings, len(verdicts), "", short, meta
 
 
 def _squash(text: str) -> str:

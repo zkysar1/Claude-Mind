@@ -191,20 +191,11 @@ CREATE_BLOCKER protocol (blocker + unblocking goal, atomic).
 
 ### Cognitive Primitives
 
-Four goal types the agent can create anytime via `aspirations-add-goal.sh`
-(matches CLAUDE.md "Cognitive Primitives" — the counts drifted once, 3 vs 4 vs 5,
-and a small model follows whichever it read last):
-- **Unblock** (`"Unblock: ..."`, HIGH) -- created by CREATE_BLOCKER when a problem
-  cannot be fixed inline
-- **Investigate** (`"Investigate: ..."`, MEDIUM) -- diagnostic, something seems off
-- **Idea** (`"Idea: ..."`, MEDIUM) -- creative insight, improvement opportunity
-- **Maintain** (`"Maintain: ..."`, MEDIUM) -- inline framework fix JUST performed;
-  filed with `status: completed` so the encoding pipeline fires
-
-Not mutually exclusive. A single event can spawn all four. (Cross-Agent Insight,
-described in aspirations-execute, is a board post — not a goal type.) Every goal
-JSON MUST carry `"origin_signal"` (e.g. `"investigate:g-NNN-NN"`, `"user_directive"`)
-— the origin-signal gate refuses it otherwise.
+The rule stands once, in CLAUDE.md "Cognitive Primitives" (a second list of the kinds stood
+here and the counts drifted, 3 vs 4 vs 5: a small model follows whichever it read last). In
+the loop: do the step in the goal you hold, file at most one goal for one event, and file it
+MEDIUM unless it is needed now. Every goal JSON MUST carry `"origin_signal"` (e.g.
+`"investigate:g-NNN-NN"`, `"idea:g-NNN-NN"`): the origin-signal gate refuses it otherwise.
 
 ### Guardrail Enforcement
 

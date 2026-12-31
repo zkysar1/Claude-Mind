@@ -708,8 +708,8 @@ scan (boot/SKILL.md Step 1.7) and via goal-selector's escalating handoff_bonus.
 Counterpart to the pre-claim re-check in aspirations-execute. Scans goals
 deferred due to unmet structured preconditions and auto-clears the deferral
 when the predicates now pass. Without this sweep, a goal deferred by the
-pre-claim re-check would only re-enter the pool after the 120h
-`defer_reason_timeout_hours` fail-open — unacceptable latency when the
+pre-claim re-check would only re-enter the pool when its hold times out,
+mostly a day or more later — unacceptable latency when the
 dependency is actually satisfied minutes later.
 
 See `core/config/conventions/preconditions.md` for predicate semantics.
@@ -775,7 +775,7 @@ cost is one daemon read plus a median.
 
 ```
 Bash: bash core/scripts/recurring-starvation-check.sh --apply --max-file 1
-# Reports EVERY starved recurring goal (age > 3 x basis) but files at most ONE
+# Reports EVERY starved recurring goal (age > its limit) but files at most ONE
 # Unblock per run, worst overdue-ratio first, deduped on the exact
 # origin_signal `unblock:recurring-starved-<goal-id>`.
 #

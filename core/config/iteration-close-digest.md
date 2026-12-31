@@ -44,7 +44,7 @@ Read this once per session. Reference it at each of the three orchestrator phase
    Write it to a file and pass `--summary-file <file>`. do_verify's closure-evidence
    gate refuses a completed close without the table, or whose MET row cites a
    missing path or store key, or an interval without two timestamps, or whose NOT
-   MET row names no live (pending or in-progress) carrier. If the record already
+   MET row names no open goal (not a parked one for the owner's ask). If the record already
    carries an outcome_note, the gate reads THAT note, not the file (guard-4246):
    append the rows BEFORE the first attempt (`goal-field-append.sh --source <src>
    <goal> outcome_note <marker> --value-file <rows>`); when the domain suite would
@@ -164,10 +164,6 @@ flags are never read.
    dispatch or justified-no-dispatch. Why the stamp is load-bearing and the
    dispatch stays LLM-only:
    `core/config/rationale/iteration-close-digest-notes.md` § Item 7.
-
-8. **Outcome-observation hook (deep outcomes only — bash-only, no LLM action)** —
-   no residue. What it runs:
-   `core/config/rationale/iteration-close-digest-notes.md` § Item 8.
 
 ### Slow-filesystem backgrounding (deep outcomes) - do NOT wait, do NOT `timeout`
 

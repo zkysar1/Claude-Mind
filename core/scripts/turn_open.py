@@ -38,7 +38,8 @@ Public API:
     wait_for_turn(goal_id, read_posts, ...) -> (verdict, turn, reads, failed)
 
 Run as a script (turn-wait.sh <goal_id> [--pr <Repo>#<n>]) it is a holder's watch: it ends
-when an open TURN names the goal (g-370-12608), or that one PR of it (g-370-12670).
+when an open TURN names the goal (g-370-12608), or that one PR of it (g-370-12670), and when a
+merge record says that the change is merged already, so no TURN will come (g-370-12719).
 """
 from __future__ import annotations
 
@@ -258,12 +259,17 @@ def goal_has_open_turn(goal_id, world_dir, now=None):
 _TURN_PR_RE = re.compile(r"\s*TURN:\s*([A-Za-z0-9][A-Za-z0-9._-]*)\s+PR\s+(\d+)\b")
 
 
-def _names_pr(pr):
-    """A test for TURN posts of one PR, given as `<Repo>#<n>` (or `<n>`, any repo)."""
+def _pr_parts(pr):
+    """(repo in lower case or "", number) of a PR given as `<Repo>#<n>` or `<n>`."""
     m = re.fullmatch(r"(?:([A-Za-z0-9][A-Za-z0-9._-]*)#)?(\d+)", pr)
     if not m:
         raise ValueError("--pr takes <Repo>#<n> or <n>, not %r" % pr)
-    repo, number = (m.group(1) or "").lower(), m.group(2)
+    return (m.group(1) or "").lower(), m.group(2)
+
+
+def _names_pr(pr):
+    """A test for TURN posts of one PR, given as `<Repo>#<n>` (or `<n>`, any repo)."""
+    repo, number = _pr_parts(pr)
 
     def wanted(post):
         hit = _TURN_PR_RE.match(str(post.get("text") or ""))
@@ -285,6 +291,28 @@ _WAIT_SINCE = "26h"
 # A TURN with no `expires:` tag has this long to start (rules b and c; the sequencer's own
 # TURN_START_MINUTES).
 TURN_START_MINUTES = 30
+
+
+# A MERGE WITHOUT A TURN (). The merge job lands several READY changes as one set and
+# posts one record, tagged `merged-record`, the repo in lower case, and `pr-<n>` and `target:<goal>`
+# for each of them. Measured 2026-12-28: PR 2195 was merged so at 11:13Z, and its holder's watch,
+# which knew only TURNs, waited on for a TURN that could not come any more.
+def _merge_record_of(goal_id, records, start, pr=None):
+    """The newest of `records` that says the holder's change is merged, or None. With `pr` it must
+    name that PR, and its repo or, for a bare number, the goal: two repos can both have a PR of that
+    number. Without `pr` it must name the goal and be posted since `start`: an older one is about
+    another PR of the goal."""
+    repo, number = _pr_parts(pr) if pr else ("", "")
+    for post in sorted(records, key=lambda p: str(p.get("timestamp") or ""), reverse=True):
+        tags = _tags_of(post)
+        if "merged-record" not in tags:
+            continue
+        if pr:
+            if "pr-" + number in tags and (repo in tags if repo else "target:" + goal_id in tags):
+                return post
+        elif "target:" + goal_id in tags and (_when(post) or start) >= start:
+            return post
+    return None
 
 
 def _open_turn_of(goal_id, turns, read_posts, now, wanted=None):
@@ -334,11 +362,13 @@ def wait_for_turn(goal_id, read_posts, now_fn=None, sleep=None, every_s=60, time
 
     With `takeover_min` (g-370-12636: a holder that handed its turn to another session) the open
     TURN ends the watch only once it is that close to its start-by. A started TURN never ends it,
-    so a later TURN of the same goal (a second PR) is still watched (g-370-12636).
+    so a later TURN of the same goal (a second PR) is still watched (g-370-12636). For the same
+    reason such a watch ends on a merge record only when `pr` names the PR.
 
     read_posts(since, tag) returns the coordination posts (a list), or None when the read failed.
-    Returns (verdict, turn_post_or_None, reads, failed_reads). verdict is 'open', 'timeout', or
-    'unreadable' (`max_failures` polls failed in a row, so the watch sees nothing)."""
+    Returns (verdict, post_or_None, reads, failed_reads). verdict is 'open' (the post is the TURN),
+    'merged' (the post is the merge record), 'timeout', or 'unreadable' (`max_failures` polls failed
+    in a row, so the watch sees nothing)."""
     now_fn = now_fn or (lambda: datetime.now(timezone.utc).replace(tzinfo=None))
     sleep = sleep or time.sleep
     wanted = _names_pr(pr) if pr else None
@@ -359,6 +389,10 @@ def wait_for_turn(goal_id, read_posts, now_fn=None, sleep=None, every_s=60, time
             if turn is not None and (takeover_min is None
                                      or _takeover_due(turn, now_fn(), takeover_min)):
                 return "open", turn, reads, failed
+            if turn is None and (takeover_min is None or pr):
+                record = _merge_record_of(goal_id, read_posts(_WAIT_SINCE, "merged-record") or [], start, pr)
+                if record is not None:
+                    return "merged", record, reads, failed
         # A takeover watch does not time out while a TURN waits unstarted: its start-by bounds it
         # (a long-lead start-by is about 24 h, past the 6 h default) ().
         if (now_fn() - start).total_seconds() >= timeout_s and turn is None:
@@ -420,6 +454,12 @@ def main(argv=None):
               "hold status BEFORE merging (g-370-12614 F3)." % (
                   a.goal_id, turn.get("id"), str(turn.get("timestamp") or "")[:19], expires or "not stated"))
         return 0
+    if verdict == "merged":
+        prs = ", ".join(t[len("pr-"):] for t in _tags_of(turn) if t.startswith("pr-"))
+        print("MERGED ALREADY for %s: %s of %s says so (it merged PR %s), and no TURN comes for it. The "
+              "build of that merge is reported as a reply to that post: read it before you close the goal."
+              % (a.goal_id, turn.get("id"), str(turn.get("timestamp") or "")[:19], prs))
+        return 5
     if verdict == "unreadable":
         print("turn-wait: the board read failed %d times in a row, so this watch sees nothing. "
               "Check the board by hand, or release the goal." % failed)

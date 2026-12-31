@@ -111,20 +111,18 @@ def _assert_the_diagnosis(msg):
         assert quoted in msg, quoted
 
 
-def test_a_refused_experience_record_is_told_to_push_its_md(monkeypatch, tmp_path):
-    """. The claim holder registers every pushed experience .md itself
-    (conventions/experience.md, "Registering a Relayed Record"), so a new record
-    needs no relay goal and no add on the holder's box. The text named both, and
-    writers filed goals over rows that already existed."""
+def test_a_refused_experience_record_is_told_the_add_relays_it(monkeypatch, tmp_path):
+    """, . A new record needs no relay goal and no add on the
+    holder's box: experience-add.sh relays it to the holder itself. The older
+    texts named a relay goal, then a commit of a file git now ignores."""
     msg = _refusal(monkeypatch, tmp_path, "experience.jsonl")
     _assert_the_diagnosis(msg)
-    assert "A NEW experience record needs no relay" in msg
-    for word in ("experience/", "type, category", "commit and push it",
-                 "the holder registers the row"):
+    for word in ("experience-add.sh", "relays it to the holder", "RELAYED",
+                 "file no relay goal"):
         assert word in msg, word
-    for relay in ("world goal", "handoff_to", "board post"):
+    for relay in ("world goal", "handoff_to", "board post", "commit and push"):
         assert relay not in msg, relay
-    # Changing a row that exists has no .md to travel in: the holder's box.
+    # Changing a row that exists is not relayed: the holder's box.
     assert msg.index("change a row that exists") < msg.index(
         "runner-claim.sh status --agent a-sixteen-char-x")
 
@@ -135,8 +133,9 @@ def test_no_claim_message_names_the_delivery_first_order(monkeypatch, tmp_path, 
     """. The refusal told every refused writer to relay on the
     coordination board, and board relays sat undelivered 5-21h. For a store that
     nothing registers on the holder's side it must name the delivery-first order
-    -- the holder's box, then a routed world goal -- plus the tags a board relay
-    needs, and all of it must survive server.py's str(e)[:600]."""
+    -- the holder's box, then a routed world goal -- and say that a board post is
+    none (no scan lists a post an agent makes to its own name), and all of it must
+    survive server.py's str(e)[:600]."""
     msg = _refusal(monkeypatch, tmp_path, store)
     _assert_the_diagnosis(msg)
     assert "needs no relay" not in msg
@@ -145,24 +144,6 @@ def test_no_claim_message_names_the_delivery_first_order(monkeypatch, tmp_path, 
     goal = msg.index("world goal")
     board = msg.index("board post")
     assert holder < goal < board, "delivery-first order"
-    for word in ("intended_agent", "handoff_to", "requires_action_by",
-                 "action_type", "severity"):
+    for word in ("intended_agent", "handoff_to", "is not delivery"):
         assert word in msg, word
     assert "Relay instead" not in msg
-
-
-def test_the_relay_verb_the_message_names_is_one_the_sweep_floors():
-    """. A relayer who follows the message tags the action_type it
-    names. insight-trigger-sweep.py floors a relay at MEDIUM only when its verb
-    is in RELAY_ACTION_TYPES; untagged, it files LOW and is never selected. So
-    the two files must agree."""
-    import importlib.util
-    import re
-    msg = owncloud_backend.NO_CLAIM_MESSAGE % {"agent": "x"}
-    verb = re.search(r"action_type:([a-z-]+)", msg).group(1)
-    sweep = Path(owncloud_backend.__file__).with_name("insight-trigger-sweep.py")
-    spec = importlib.util.spec_from_file_location("its_for_no_claim", sweep)
-    its = importlib.util.module_from_spec(spec)
-    sys.modules["its_for_no_claim"] = its
-    spec.loader.exec_module(its)
-    assert verb in its.RELAY_ACTION_TYPES, verb

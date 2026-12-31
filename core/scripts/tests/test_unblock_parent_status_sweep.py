@@ -24,6 +24,7 @@ spec_from_file_location with a hyphen-free attribute name.
 from __future__ import annotations
 
 import importlib.util
+import json
 import sys
 from pathlib import Path
 
@@ -1027,7 +1028,7 @@ def test_positive_control_pre_fix_path_still_resolves_the_killing_case():
 # TWO CAUSES, both pinned here (OUTCOME 3 of the goal record).
 #
 # Cause B: recurring-starvation-check files a starvation Unblock at
-# `3 x max(interval_hours, recent p50)`. The sweep's resolution predicate used
+# `limit_hours(interval_hours, max(interval_hours, recent p50))`. The sweep's resolution predicate used
 # the DECLARED interval alone, so a parent whose demonstrated cadence is slower
 # than its declared one (: declared 2.7h, p50 ~16.5h) read "still
 # starved" at an age the detector itself would never file. The fix computes the
@@ -1043,13 +1044,13 @@ def test_positive_control_pre_fix_path_still_resolves_the_killing_case():
 def test_recurring_parent_resolved_uses_the_detector_basis_not_the_interval():
     """Cause B, the predicate: a parent whose DECLARED interval is BELOW its
     demonstrated p50 must resolve on the p50 basis. Declared 2.7h, last fired
-    18h ago — under 3 x 16.5 = 49.5h, so the detector would never file, and the
+    40h ago — under 3 x 16.5 = 49.5h, so the detector would never file, and the
     sweep must resolve. Without the basis the same input reads 'still starved'
-    (18h > 3 x 2.7h = 8.1h) — the exact bug."""
+    (40h > 7 x 2.7h = 18.9h) — the exact bug."""
     import datetime
     mod = _import_sweep()
     last = (datetime.datetime.now()
-            - datetime.timedelta(hours=18)).strftime("%Y-%m-%dT%H:%M:%S")
+            - datetime.timedelta(hours=40)).strftime("%Y-%m-%dT%H:%M:%S")
     # The bug shape: declared interval alone, no basis -> still starved.
     ok, why = mod._recurring_parent_resolved(2.7, last)
     assert ok is False and "still starved" in why
@@ -1079,20 +1080,119 @@ def test_detector_basis_hours_matches_the_detector_own_functions(monkeypatch):
     breaks = {"g-1-9": [16.5, 16.5, 16.5]}
     monkeypatch.setattr(mod, "_load_detector", lambda: rsc)
     monkeypatch.setattr(rsc, "_load_break_actuals", lambda *a, **k: breaks)
-    assert mod._detector_basis_hours(goal, 2.7) == 16.5
+    assert mod._detector_basis_hours(goal, "world") == 16.5
     # Below BASIS_MIN_SAMPLES -> p50 None -> basis None (caller keeps interval).
     monkeypatch.setattr(rsc, "_load_break_actuals",
                         lambda *a, **k: {"g-1-9": [16.5]})
-    assert mod._detector_basis_hours(goal, 2.7) is None
-    # Detector unavailable -> None (fail-open to declared interval).
+    assert mod._detector_basis_hours(goal, "world") is None
+    # Detector unavailable -> None (and _recurring_parent_resolved closes nothing).
     monkeypatch.setattr(mod, "_load_detector", lambda: None)
-    assert mod._detector_basis_hours(goal, 2.7) is None
+    assert mod._detector_basis_hours(goal, "world") is None
+
+
+def test_an_agent_queue_parent_is_judged_on_its_own_agents_runs(monkeypatch):
+    """An agent-queue id names a different goal in every agent's queue: beta's slow goal under the
+    same id must not make alpha's stopped one read as resumed. The detector's scan() keeps them apart."""
+    mod = _import_sweep()
+    detector = mod._load_detector()
+    own = {"alpha": {"g-001-99": [5.0] * 3}, "beta": {"g-001-99": [100.0] * 5}}
+
+    def load(by_agent=None, **_kw):
+        if by_agent is not None:
+            by_agent.update(own)
+        return {"g-001-99": [5.0] * 3 + [100.0] * 5}
+
+    monkeypatch.setattr(detector, "_load_break_actuals", load)
+    goal = {"id": "g-001-99", "interval_hours": 4}
+    monkeypatch.setenv("MIND_AGENT", "alpha")
+    assert mod._detector_basis_hours(goal, "agent") == 5.0
+    assert mod._detector_basis_hours(goal, "world") == 100.0
+    monkeypatch.setenv("MIND_AGENT", "gamma")          # no late run of its own: the declared interval
+    assert mod._detector_basis_hours(goal, "agent") is None
+
+
+def test_main_judges_the_parent_in_the_queue_it_came_from(monkeypatch, capsys):
+    """The same case through main(): alpha's goal last ran 40 h ago, past 7 x 4 h, so nothing is resolved."""
+    import datetime
+    mod = _import_sweep()
+    detector = mod._load_detector()
+    monkeypatch.setattr(detector, "_load_break_actuals", lambda by_agent=None, **_kw: (
+        by_agent.update({"beta": {"g-001-99": [100.0] * 5}}) if by_agent is not None else None,
+        {"g-001-99": [100.0] * 5})[1])
+    ago = lambda h: (datetime.datetime.now() - datetime.timedelta(hours=h)).strftime("%Y-%m-%dT%H:%M:%S")  # noqa: E731
+    queue = [({"id": "asp-001", "status": "active", "goals": [
+        {"id": "g-001-99", "title": "Recurring: mine", "recurring": True, "status": "pending",
+         "interval_hours": 4, "lastAchievedAt": ago(40)},
+        {"id": "g-001-100", "title": "Unblock: recurring goal g-001-99 has stopped firing", "status": "pending",
+         "origin_signal": "unblock:recurring-starved-alpha-g-001-99", "created_at": ago(10)},
+    ]}, "agent")]
+    monkeypatch.setenv("MIND_AGENT", "alpha")
+    monkeypatch.setattr(mod, "_read_aspirations", lambda source: queue if source == "agent" else [])
+    monkeypatch.setattr(mod, "_read_archived_aspirations", lambda source: [])
+    monkeypatch.setattr(sys, "argv", ["x", "--metrics-log", ""])
+    mod.main()
+    rows = {d["goal_id"]: d for d in json.loads(capsys.readouterr().out)["details"]}
+    assert rows["g-001-100"]["action"] == "skipped"
+    assert "still starved" in rows["g-001-100"]["reason"]
+
+
+def test_the_hours_a_home_slept_do_not_make_its_goal_starved(monkeypatch):
+    """The detector's reason 7 (), resolved by the same rule: in a home a goal past its limit counts only
+    once the present run has lasted that long. A 4 h goal that last ran 104 h ago has a limit of 28 h. None is a
+    fleet agent, or a home whose start cannot be read: there the age alone decides, as before."""
+    import datetime
+    mod = _import_sweep()
+    detector = mod._load_detector()
+    last = (datetime.datetime.now() - datetime.timedelta(hours=104)).strftime("%Y-%m-%dT%H:%M:%S")
+    for awake, resolved in ((0.1, True), (27.9, True), (28.1, False), (None, False)):
+        monkeypatch.setattr(detector, "_awake_hours", lambda since, awake=awake: awake if since == last else "another goal's")
+        ok, why = mod._recurring_parent_resolved(4, last)
+        assert ok is resolved, (awake, why)
+        assert ("would not file this now" in why) is resolved, why
+        assert ("still starved" in why) is not resolved, why
+
+
+def test_main_lists_the_false_alarm_a_woken_home_still_holds(monkeypatch, capsys, tmp_path):
+    """The same through main(), with the detector's own reading of when the run began: the alarm an earlier start
+    filed is a candidate six minutes into this run, and no candidate once the run has lasted past the limit."""
+    import datetime
+    import os
+    import time
+    mod = _import_sweep()
+    detector = mod._load_detector()
+    monkeypatch.setattr(detector, "_load_break_actuals", lambda by_agent=None, **_kw: {})
+    ago = lambda h: (datetime.datetime.now() - datetime.timedelta(hours=h)).strftime("%Y-%m-%dT%H:%M:%S")  # noqa: E731
+    queue = [({"id": "asp-100", "status": "active", "goals": [
+        {"id": "g-100-01", "title": "Daily brief", "recurring": True, "status": "pending",
+         "interval_hours": 24, "lastAchievedAt": ago(400)},
+        {"id": "g-100-02", "title": "Unblock: recurring goal g-100-01 has stopped firing", "status": "pending",
+         "origin_signal": "unblock:recurring-starved-g-100-01", "created_at": ago(50)},
+    ]}, "world")]
+    state = tmp_path / "session" / "agent-state"
+    state.parent.mkdir()
+    state.write_text("RUNNING", encoding="utf-8")
+    monkeypatch.setattr(detector._paths, "AGENT_DIR", tmp_path)
+    monkeypatch.setattr(detector.body_manners, "body_present", lambda *a, **k: True)
+    monkeypatch.setattr(mod, "_read_aspirations", lambda source: queue if source == "world" else [])
+    monkeypatch.setattr(mod, "_read_archived_aspirations", lambda source: [])
+    monkeypatch.setattr(sys, "argv", ["x", "--metrics-log", ""])
+    diary = state.with_name("execution-diary.jsonl")
+    for awake_h, rest, listed in ((0.1, None, ["g-100-02"]), (169, None, []), (169, (3, 1.5), ["g-100-02"])):
+        began = time.time() - awake_h * 3600
+        os.utime(state, (began, began))
+        if rest:                      # an hour and a half of the 169 h without a line: 167.5 h awake, and the limit is 168 h
+            diary.write_text("".join(json.dumps({"timestamp": ago(h)}) + "\n" for h in (170, *rest)
+                                     + tuple(x / 10 for x in range(1690, 0, -2) if not rest[1] < x / 10 < rest[0])), encoding="utf-8")
+        mod.main()
+        out = json.loads(capsys.readouterr().out)
+        assert [c["goal_id"] for c in out["candidates"]] == listed, (awake_h, out["details"])
 
 
 def test_recurring_goal_index_keeps_the_whole_record():
     """The detector's lifetime fallback needs the goal's OWN
     achievedCount/created_at/lastAchievedAt, so the index that feeds the basis
-    must keep the whole record, not the 2-tuple recurrence_idx keeps."""
+    must keep the whole record, not the 2-tuple recurrence_idx keeps, and the
+    queue it came from."""
     mod = _import_sweep()
     asps = [({"id": "asp-1", "status": "active", "goals": [
         {"id": "g-1-1", "recurring": True, "interval_hours": 6.0,
@@ -1102,7 +1202,8 @@ def test_recurring_goal_index_keeps_the_whole_record():
     ]}, "world")]
     idx = mod._build_recurring_goal_index(asps)
     assert set(idx) == {"g-1-1"}
-    assert idx["g-1-1"]["achievedCount"] == 9
+    goal, queue = idx["g-1-1"]
+    assert goal["achievedCount"] == 9 and queue == "world"
 
 
 def test_provenance_guard_is_skipped_on_the_recurring_resumed_lane():

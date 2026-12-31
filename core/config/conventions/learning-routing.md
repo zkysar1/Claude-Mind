@@ -338,8 +338,8 @@ guardrail keeps the LLM-side decision aligned with the gate's logic.
 > loop-state-save SCHEMA, FE-002 WSL-bash binary-selection, FE-003
 > self-drift-gate inconsistency at line 395), 5 constrains, 4 informs.
 > Root-cause cluster: `subprocess.run(['bash',...])` Windows resolution.
-> Routed FE-001 to g-248-59 Unblock; alpha auto-filed within 3min via
-> insight-trigger-gate.py."
+> Routed FE-001 to g-248-59 Unblock; alpha filed it within 3min of the
+> board post."
 
 → `experience`. Full review trace with goal_id (g-248-58), structured
 findings array, cross-agent routing chain — calibration evidence for

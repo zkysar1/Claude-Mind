@@ -505,7 +505,7 @@ def compose_title(head: str, subject: Any = "", *, sep: str = " — ",
     `subject` as a title may carry, then `tail` as given. Never raises.
 
     `head` is the plain action the script owns ("Unblock: deploy",
-    "Investigate: defer date passed"); the script's tests check it. A script
+    "Investigate: blocked goal names no blocker"); the script's tests check it. A script
     that files many open goals at once puts the subject first and its fixed
     words in `tail` ("Investigate:" + subject + " — stranded, PR unmerged"), so
     its titles differ in the first characters (rule 6); it then passes a

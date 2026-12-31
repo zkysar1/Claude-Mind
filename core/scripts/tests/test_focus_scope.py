@@ -188,8 +188,7 @@ def test_the_mix_surface_counts_only_covered_closes_and_eligibility():
 def test_relief_measures_a_scoped_lane_on_its_covered_goals_and_relieves_only_them():
     now = dt.datetime(2026, 11, 13, 14, 0, 0)
     cfg = ip.parse_config({"pressure": {
-        "enabled": True, "enter_depth_days": 14, "exit_depth_days": 10, "recompute_hours": 6,
-        "stale_after_hours": 24, "park_origins": [], "promote_cap_under_pressure": 0,
+        "enabled": True, "target_depth_days": 14, "recompute_hours": 6, "stale_after_hours": 24,
         "focus_lane_relief": {"enabled": True, "lane_floor": 3}}}, {"age_days": 3})
     assert cfg["focus_lane_relief"]["enabled"], "the fixture must turn relief on"
     goals = [{"id": f"g-374-{i}", "status": "pending"} for i in range(5)]

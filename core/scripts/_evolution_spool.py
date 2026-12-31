@@ -329,7 +329,7 @@ def maybe_flush_in_background(world_dir, stream_path, agent=None) -> bool:
     if agent:
         env.setdefault("MIND_AGENT", agent)
     # Windows ignores start_new_session (the _shared_tick.py spawn shape).
-    detach = ({"creationflags": subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP}
+    detach = ({"creationflags": subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP}
               if sys.platform == "win32" else {"start_new_session": True})
     subprocess.Popen(
         [sys.executable, str(Path(__file__).resolve()), "flush", str(world_dir)],

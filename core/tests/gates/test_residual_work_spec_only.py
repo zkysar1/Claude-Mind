@@ -29,8 +29,6 @@ def _eval(note, *, items=None):
         other_items=None,
         world_dir=None,
         agent_name="alpha",
-        goal_priority=None,
-        goal_category=None,
     )
 
 
@@ -133,7 +131,6 @@ class TestRestrictionIsNotAClaim:
         r = _eval(note)
         assert r["matched_markers"] == []
         assert r["would_block"] is False
-        assert r["successor_title"] is None
 
     def test_a_restriction_inside_a_closure_row_does_not_block(self):
         row = ("OUTCOME 1: MET - the policy bids by default with named hard criteria only. "

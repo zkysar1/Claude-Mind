@@ -24,9 +24,9 @@ while the model closes. The daemon's merge gate floors only `goals_completed`,
 (`loop-state-merge-gate.py` `_MONOTONIC_*_FIELDS`); a signal, a streak or
 `touched` written in that window has no such floor. So both became the `Skill()` call
 alone, the same contract as the orchestrator's LOOP_CONTINUE
-(`aspirations-loop-digest-phase-notes.md` § LOOP_CONTINUE). The one remaining
-model write is the all-blocked overlay (aspirations-all-blocked B2.5/B7), a
-different skill.
+(`aspirations-loop-digest-phase-notes.md` § LOOP_CONTINUE). No model write of
+`loop_state` is left: the last, the all-blocked path's fallback counter, went on
+2026-12-26 with the goal it counted.
 
 `loop_state` stays a protected slot (`memory-pipeline.yaml` `protected_slots`), so
 the `slot_meta` stamp this write used to advance is not read for eviction.

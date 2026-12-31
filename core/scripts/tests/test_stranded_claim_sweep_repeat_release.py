@@ -2,8 +2,8 @@
 
 A goal the sweep releases a SECOND time inside 24 h gets exactly ONE coordination
 finding: it names every release time and any goal id the goal's latest progress_note
-names as a wait that blocked_by does not record, and carries requires_action_by plus an
-action_type so the insight-trigger sweep files it. A single release gets none, and a
+names as a wait that blocked_by does not record, and carries requires_action_by, so
+the board triage of an intended agent lists it. A single release gets none, and a
 third release does not get a second finding ("not one per release", the goal's words).
 
 The rig (_FakeRt, _import_and_patch_rt, tmp_agent, _run_main, _board_posts) and the

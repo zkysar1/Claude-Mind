@@ -31,9 +31,16 @@ Contract pinned (maps to g-115-15747 verification outcome 1):
      live). Mutation-sensitive on the predicate side.
   4. `main()` sets the env var ONLY under --probe, so a bare `select` never
      trips the probe path (the flag-defaults-off contract, pinned at the CLI).
+  5. The three writers outside that guard (the world anomaly log, the
+     all_blocked marker, the reducer-policy diary row) write nothing under
+     --probe and still write without it (alpha's note on PR 818).
+  6. A whole `select --probe` and `blocked --probe`, run in a child python over
+     a made-up world, meta and agent dir, change no file there, and the same
+     `select` without --probe does (alpha's notes on PR 834).
 
-Hermetic: tmp agent dirs + monkeypatched module globals; no live store, no
-subprocess, no 42-second scorer run touched.
+Hermetic: tmp agent dirs + monkeypatched module globals; no live store. Only
+section 6 starts a subprocess: goal-selector.py itself, never its .sh wrapper,
+on a two-goal queue.
 """
 import hashlib
 import importlib
@@ -43,6 +50,8 @@ import sys
 import tempfile
 from pathlib import Path
 from types import SimpleNamespace
+
+import pytest
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 CORE_SCRIPTS = SCRIPT_DIR.parent
@@ -215,6 +224,160 @@ def test_main_sets_probe_env_only_with_flag(monkeypatch):
     assert run(["goal-selector.py", "select"]) is None
     assert run(["goal-selector.py", "select", "--probe"]) == "1"
     assert run(["goal-selector.py", "blocked", "--probe"]) == "1"
+
+
+
+# --- 5. The writers outside _agent_is_resident() go silent under --probe ---
+# alpha's note on PR 818: with all goals blocked, --probe still stamped
+# signals.last_all_blocked into a WM and appended to the world's anomaly log,
+# and a reducer probing itself still appended a reducer_selection_policy
+# diary row. Each case runs with and without the probe, so it cannot pass by
+# making the write inert for everyone.
+
+def _calls_to(monkeypatch, fn, probe, *args, **kwargs):
+    """Run fn with subprocess.run captured; return the argv of every call."""
+    import subprocess
+    calls = []
+    monkeypatch.setattr(subprocess, "run",
+                        lambda argv, **kw: calls.append([str(a) for a in argv])
+                        or SimpleNamespace(returncode=0, stdout="", stderr=""))
+    if probe:
+        monkeypatch.setenv("MIND_GOAL_SELECTOR_PROBE", "1")
+    else:
+        monkeypatch.delenv("MIND_GOAL_SELECTOR_PROBE", raising=False)
+    fn(*args, **kwargs)
+    return calls
+
+
+def test_probe_appends_no_anomaly_row(tmp_path, monkeypatch, capsys):
+    log = tmp_path / "goal-selector-anomalies.jsonl"
+    monkeypatch.setenv("GOAL_SELECTOR_ANOMALIES_PATH", str(log))
+    world = [{"status": "active", "goals": [{"id": "g-1"}]}]
+    monkeypatch.setenv("MIND_GOAL_SELECTOR_PROBE", "1")
+    gs._log_transient_allblocked_recovery(world, world, 0, event="transient_all_blocked_retry_also_empty")
+    assert not log.exists()
+    assert "anomaly telemetry write SUPPRESSED under --probe" in capsys.readouterr().err
+    monkeypatch.delenv("MIND_GOAL_SELECTOR_PROBE")
+    gs._log_transient_allblocked_recovery(world, world, 0, event="transient_all_blocked_retry_also_empty")
+    (row,) = [json.loads(x) for x in log.read_text(encoding="utf-8").splitlines()]
+    assert row["event"] == "transient_all_blocked_retry_also_empty"
+
+
+def test_probe_writes_no_all_blocked_marker(monkeypatch):
+    monkeypatch.setenv("GOAL_SELECTOR_ALLBLOCKED_MARKER", "1")   # past the pytest refusal
+    assert _calls_to(monkeypatch, gs._write_allblocked_marker, True) == []
+    (argv,) = _calls_to(monkeypatch, gs._write_allblocked_marker, False)
+    assert argv[-2].endswith("loop-state-bump-counters.py") and argv[-1] == "--all-blocked-marker"
+
+
+def test_probe_appends_no_reducer_policy_diary_row(tmp_path, monkeypatch):
+    entry = {"entry_type": "decision", "content": "reducer_selection_policy: probe"}
+    assert _calls_to(monkeypatch, gs._append_policy_diary, True, entry, tmp_path) == []
+    (argv,) = _calls_to(monkeypatch, gs._append_policy_diary, False, entry, tmp_path)
+    assert argv[-2].endswith("execution-diary.sh") and argv[-1] == "append"
+
+
+# --- 6. A whole `select --probe` / `blocked --probe`, end to end ------------
+# alpha's note 1 on PR 834: the tests above call each writer directly, so a
+# writer added later that skips the probe check would pass them. These run the
+# whole command in a child python (never the .sh wrapper) over a made-up world,
+# meta and agent dir, and compare every path, size, mtime and hash under that
+# home before and after. The agent is resident (local-paths.conf present) and
+# has a working memory, and the child's environment carries no pytest marker,
+# so without --probe the run writes: the scorer verdict and the strategy's
+# applications_log on a ranked queue, the anomaly row and the all_blocked
+# marker on an all-blocked one. The control runs prove that on a twin home.
+# The probe's stderr must name the probe, not a missing conf (alpha's note 2).
+# The reducer-policy diary row is not reached here: it needs the reducer role,
+# and its writer is execution-diary.sh. Test 5 above holds it.
+
+_E2E_AGENT = "probe-e2e"  # no such dir in the checkout, so a write through agent_dir() shows
+
+
+def _e2e_home(root, all_blocked):
+    import yaml
+    for d in ("world", "meta", "agent/session"):
+        (root / d).mkdir(parents=True)
+    initial = yaml.safe_load((CORE_SCRIPTS.parent / "config" / "meta.yaml").read_text(encoding="utf-8"))
+    (root / "meta" / "goal-selection-strategy.yaml").write_text(
+        yaml.safe_dump(initial["initial_state"]["goal_selection_strategy"]), encoding="utf-8")
+    goal = {"title": "Paint the fence", "status": "pending", "priority": "MEDIUM",
+            "category": "yard", "participants": ["agent"]}
+    goals = [dict(goal, id="g-001-01", blocked_by=["g-001-02"] if all_blocked else []),
+             dict(goal, id="g-001-02", blocked_by=["g-001-01"] if all_blocked else [])]
+    (root / "world" / "aspirations.jsonl").write_text(json.dumps(
+        {"id": "asp-001", "title": "Yard", "status": "active", "goals": goals}) + "\n", encoding="utf-8")
+    for empty in ("world/pipeline.jsonl", "agent/aspirations.jsonl"):
+        (root / empty).write_text("", encoding="utf-8")
+    (root / "agent" / "local-paths.conf").write_text(
+        f"WORLD_PATH={root / 'world'}\nMETA_PATH={root / 'meta'}\n", encoding="utf-8")
+    (root / "agent" / "session" / "working-memory.yaml").write_text("slots: {}\n", encoding="utf-8")
+    return root
+
+
+def _tree_state(root):
+    """{relative path: (size, mtime_ns, sha256)} for every file, and every dir as None."""
+    state = {}
+    for p in sorted(Path(root).rglob("*")):
+        rel = p.relative_to(root).as_posix()
+        if p.is_dir():
+            state[rel] = None
+        else:
+            st = p.stat()
+            state[rel] = (st.st_size, st.st_mtime_ns, hashlib.sha256(p.read_bytes()).hexdigest())
+    return state
+
+
+def _changed(before, after):
+    return sorted(k for k in set(before) | set(after) if before.get(k) != after.get(k))
+
+
+def _selector(home, *argv):
+    import subprocess
+    if str(SCRIPT_DIR) not in sys.path:
+        sys.path.insert(0, str(SCRIPT_DIR))
+    from _hermetic_env import hermetic_env  # no PYTEST_CURRENT_TEST: the child writes as a real run
+    env = hermetic_env()
+    env.update({"MIND_WORLD": str(home / "world"), "MIND_META": str(home / "meta"),
+                "MIND_AGENT": _E2E_AGENT, "MIND_AGENT_DIR": str(home / "agent"),
+                "STORAGE_BACKEND": "local", "PYTHONDONTWRITEBYTECODE": "1"})
+    r = subprocess.run([sys.executable, str(CORE_SCRIPTS / "goal-selector.py"), *argv],
+                       capture_output=True, text=True, env=env, timeout=300)
+    assert r.returncode == 0, r.stderr[-2000:]
+    return r
+
+
+def _leak_dir():
+    return CORE_SCRIPTS.parent.parent / "agents" / _E2E_AGENT
+
+
+@pytest.mark.parametrize("all_blocked", [False, True], ids=["ranked", "all_blocked"])
+def test_whole_probe_run_writes_nothing(tmp_path, all_blocked):
+    assert not _leak_dir().exists()
+    home = _e2e_home(tmp_path / "probe", all_blocked)
+    before = _tree_state(home)
+    r = _selector(home, "select", "--probe")
+    out = json.loads(r.stdout)
+    if all_blocked:
+        assert out["all_blocked"] is True
+    else:
+        assert out[0]["goal_id"] in {"g-001-01", "g-001-02"}
+    # The agent has a local-paths.conf, so the line names the probe, not residence (alpha, PR 834 note 2).
+    assert "is not resident" not in r.stderr
+    assert all_blocked or "scorer-verdict write SUPPRESSED under --probe" in r.stderr
+    _selector(home, "blocked", "--probe")
+    assert _changed(before, _tree_state(home)) == []
+    assert not _leak_dir().exists()
+
+    # Control: the same run without --probe writes into its home.
+    twin = _e2e_home(tmp_path / "control", all_blocked)
+    ctl_before = _tree_state(twin)
+    _selector(twin, "select")
+    changed = _changed(ctl_before, _tree_state(twin))
+    expected = ({"world/goal-selector-anomalies.jsonl", "agent/session/working-memory.yaml"} if all_blocked
+                else {"agent/session/scorer-verdict.json", "meta/goal-selection-strategy.yaml"})
+    assert expected <= set(changed), changed
+    assert not _leak_dir().exists()
 
 
 if __name__ == "__main__":

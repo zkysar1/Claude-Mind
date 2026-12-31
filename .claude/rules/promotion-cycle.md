@@ -1,5 +1,23 @@
 ---
 description: "Framework changes flow Ayoai-Mind to Claude-Mind to ZDS-Mind (dev, staging, prod), never skipping a stage; promotion-preflight.sh first."
+paths:
+  - ".claude/skills/promotion-day/**"
+  - ".claude/skills/update-framework/**"
+  - ".claude/skills/seed/**"
+  - "core/config/conventions/promotion-*.md"
+  - "core/config/conventions/pull-promotion.md"
+  - "core/config/rationale/promotion-drift-gate.md"
+  - "core/config/environments/**"
+  - "core/scripts/promot*"
+  - "core/scripts/release.sh"
+  - "core/scripts/seed-transplant.sh"
+  - "core/scripts/framework-pull.sh"
+  - "core/scripts/framework_pull.py"
+  - "core/scripts/tests/test_promot*"
+  - "core/scripts/_framework_origin.py"
+  - "core/scripts/check-framework-origin-writes.py"
+  - "core/scripts/cross-world-inject-goal.sh"
+  - "core/scripts/sync-casualty-detect.py"
 ---
 
 <!-- domain-leak-exempt: This rule governs the ZDS deployment topology; repo names (Ayoai-Mind, Claude-Mind, ZDS-Mind) are necessary for the rule to be operationally actionable — a generic placeholder would make the rule unenforceable. -->

@@ -28,7 +28,7 @@ Lanes:
   3. parent_pending_not_applied: Unblock + parent.status=pending ->
      candidates=0, applied=0, Unblock untouched.
 
-Pattern: mirrors test_auto_contract.py + test_inactivity_detector.py:
+Pattern: mirrors test_inactivity_detector.py:
 DaemonFixture spins an in-process daemon pointing at tempdir world; subprocess
 invocation receives MIND_WORLD + MIND_AGENT + MIND_AGENT_DIR env so the
 script's _mark_skipped subprocess call (sys.executable + aspirations.py
@@ -38,6 +38,7 @@ Run: py -3 -m pytest core/scripts/tests/test_unblock_parent_status_sweep_integra
 """
 from __future__ import annotations
 
+import datetime as _dt
 import json
 import os
 import subprocess
@@ -132,8 +133,9 @@ def _make_world_with_pair(tmp: Path, *, parent_status: str = "skipped",
     return world, agent_dir
 
 
-def _run_sweep(world: Path, agent_dir: Path, *, apply: bool = True):
-    """Invoke the sweep script. Apply mode triggers mutations."""
+def _run_sweep(world: Path, agent_dir: Path, *, apply: bool = True,
+               flags: tuple = ()):
+    """Invoke the sweep script. Apply mode triggers mutations; `flags` go last."""
     env = os.environ.copy()
     env["MIND_WORLD"] = str(world)
     env["MIND_AGENT"] = "alpha"
@@ -143,6 +145,7 @@ def _run_sweep(world: Path, agent_dir: Path, *, apply: bool = True):
             "--metrics-log", ""]
     if apply:
         args.append("--apply")
+    args.extend(flags)
     proc = subprocess.run(args, capture_output=True, text=True,
                           timeout=20, env=env)
     return proc.returncode, proc.stdout, proc.stderr
@@ -600,7 +603,6 @@ def test_diagnostic_guard_does_not_veto_a_recurring_parent():
     'unblock:recurring-starved-'), or the cadence branch would short-circuit
     on the guard-5708 undecidable path and the test would pass vacuously.
     """
-    import datetime as _dt
     fresh = (_dt.datetime.now() - _dt.timedelta(minutes=5)).strftime(
         "%Y-%m-%dT%H:%M:%S")
     with tempfile.TemporaryDirectory() as tmpd:
@@ -645,3 +647,95 @@ def test_diagnostic_guard_does_not_veto_a_recurring_parent():
             assert unblock is not None and unblock["status"] == "skipped", (
                 f"swept Unblock must land skipped on disk; got "
                 f"{unblock and unblock.get('status')!r}")
+
+
+# ── : --apply-healed, the form that a battery may run unattended ────
+# It closes only an alarm about a recurring parent that is not late (any more),
+# by the rule of the detector that filed it. Everything else is reported.
+
+def _alarm_about_a_goal_that_runs(tmp: Path, **unblock_extra):
+    """A 6h goal that ran five minutes ago, and the alarm that it has stopped."""
+    fresh = (_dt.datetime.now() - _dt.timedelta(minutes=5)).strftime(
+        "%Y-%m-%dT%H:%M:%S")
+    return _make_world_with_pair(
+        tmp, parent_status="pending",
+        parent_extra={"recurring": True, "interval_hours": 6,
+                      "lastAchievedAt": fresh},
+        unblock_extra={
+            "origin_signal": "unblock:recurring-starved-g-700-69-20260919",
+            "title": ("Unblock: recurring goal g-700-69 has stopped firing "
+                      "(18.1h = 3.01x its expected cadence)"),
+            **unblock_extra})
+
+
+def test_apply_healed_closes_a_false_alarm_and_names_it_apart():
+    """`candidates` is what still waits for somebody, so the closed one is not in
+    it: a battery reads a candidate as a finding and would report it for ever."""
+    with tempfile.TemporaryDirectory() as tmpd:
+        world, agent_dir = _alarm_about_a_goal_that_runs(
+            Path(tmpd), outcome_note="NOT MET: the goal has still not run.")
+        with DaemonFixture(world):
+            rc, out, err = _run_sweep(world, agent_dir, apply=False,
+                                      flags=("--apply-healed",))
+            assert rc == 0, err
+            result = json.loads(out)
+            assert result["candidates"] == [] and result["applied"] == 1, result
+            assert [h["goal_id"] for h in result["healed"]] == ["g-700-73"]
+            unblock = _read_goal(world, "g-700-73")
+            assert unblock["status"] == "skipped"
+            assert unblock["outcome_note"].endswith(
+                "NOT MET: the goal has still not run."), unblock["outcome_note"]
+
+
+def test_apply_healed_only_reports_an_unblock_whose_parent_is_closed():
+    """The other lane of this sweep: whether a closed parent settles the Unblock is
+    a judgement (three guards veto some), and a reducer makes it with --apply."""
+    with tempfile.TemporaryDirectory() as tmpd:
+        world, agent_dir = _make_world_with_pair(Path(tmpd),
+                                                 parent_status="skipped")
+        with DaemonFixture(world):
+            rc, out, err = _run_sweep(world, agent_dir, apply=False,
+                                      flags=("--apply-healed",))
+            assert rc == 0, err
+            result = json.loads(out)
+            assert [c["goal_id"] for c in result["candidates"]] == ["g-700-73"]
+            assert result["healed"] == [] and result["applied"] == 0, result
+            assert _read_goal(world, "g-700-73")["status"] == "pending"
+
+
+def test_apply_healed_leaves_an_alarm_that_somebody_works_on():
+    """A live claim is refused as under --apply, and what was not closed still waits."""
+    now = _dt.datetime.now().strftime("%Y-%m-%dT%H:%M:%S")
+    with tempfile.TemporaryDirectory() as tmpd:
+        world, agent_dir = _alarm_about_a_goal_that_runs(
+            Path(tmpd), status="in-progress", claimed_by="alpha",
+            claimed_by_sid="1dc6fc35-c568-4912-8ef3-1cf10b102721",
+            claimed_at=now, started=now)
+        with DaemonFixture(world):
+            rc, out, err = _run_sweep(world, agent_dir, apply=False,
+                                      flags=("--apply-healed",))
+            assert rc == 0, err
+            result = json.loads(out)
+            assert [c["goal_id"] for c in result["candidates"]] == ["g-700-73"]
+            assert result["healed"] == [] and result["applied"] == 0, result
+            assert _read_goal(world, "g-700-73")["status"] == "in-progress"
+
+
+def test_the_human_report_says_what_it_closed_and_in_which_form():
+    with tempfile.TemporaryDirectory() as tmpd:
+        world, agent_dir = _alarm_about_a_goal_that_runs(Path(tmpd))
+        with DaemonFixture(world):
+            rc, out, err = _run_sweep(
+                world, agent_dir, apply=False,
+                flags=("--apply-healed", "--output", "human"))
+            assert rc == 0, err
+            assert "candidates=0 applied=1 mode=apply-healed" in out, out
+            assert "closed g-700-73" in out, out
+
+
+def test_the_two_apply_forms_are_not_mixed():
+    with tempfile.TemporaryDirectory() as tmpd:
+        world, agent_dir = _alarm_about_a_goal_that_runs(Path(tmpd))
+        rc, _out, err = _run_sweep(world, agent_dir, apply=True,
+                                   flags=("--apply-healed",))
+        assert rc == 2 and "not allowed with" in err, (rc, err)

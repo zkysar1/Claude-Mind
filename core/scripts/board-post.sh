@@ -290,7 +290,7 @@ elif [ "$CHANNEL" = "coordination" ] && { [ "$MSG_TYPE" = "ready" ] || [[ "$BODY
         _rc_pr=""
         _rc_pr_re='READY[[:space:]]*:?[[:space:]]*([A-Za-z0-9][A-Za-z0-9._-]*)[[:space:]]+(PR[[:space:]]*#?|#)([0-9]+)'
         if [[ "$BODY" =~ $_rc_pr_re ]] && [ "${BASH_REMATCH[1]}" != PR ]; then _rc_pr=" --pr ${BASH_REMATCH[1]}#${BASH_REMATCH[3]}"; fi
-        echo "[board-post] NOTE: to hear of this PR's TURN while ${_rc_gid} stays claimed, by you or another Body, run as a BACKGROUND task: bash core/scripts/turn-wait.sh ${_rc_gid}${_rc_pr}  (it ends when the TURN opens; a watch for the merge is not a watch for the TURN; the sequencer wakes a released goal itself). If your READY names another session to take the turn, the watch stays yours: bash core/scripts/turn-wait.sh ${_rc_gid} --takeover 5${_rc_pr}  (it ends only if nobody has started the TURN 5 min before its start-by)." >&2
+        echo "[board-post] NOTE: to hear of this PR's TURN while ${_rc_gid} stays claimed, by you or another Body, run as a BACKGROUND task: bash core/scripts/turn-wait.sh ${_rc_gid}${_rc_pr}  (it ends when the TURN opens, or when a merge record names the PR: one merged in a set gets no TURN; a watch for the merge is not a watch for the TURN; the sequencer wakes a released goal itself). If your READY names another session to take the turn, the watch stays yours: bash core/scripts/turn-wait.sh ${_rc_gid} --takeover 5${_rc_pr}  (it ends only if nobody has started the TURN 5 min before its start-by)." >&2
     fi
 fi
 

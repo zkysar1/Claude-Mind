@@ -135,7 +135,7 @@ def _do_run(tmp_path, monkeypatch, agent, lane_w_result):
     monkeypatch.setattr(HK, "run_lane_b", lambda shadow, cfg, scratch_root=None, cited_blob="UNSET",
                         now=None: {"stub": True})
     monkeypatch.setattr(HK, "run_lane_c", lambda agents_root_fn=None: [])
-    for lane in ("d", "e", "f", "g", "l", "m"):
+    for lane in ("d", "e", "f", "g", "l"):
         monkeypatch.setattr(HK, f"run_lane_{lane}", lambda *a, **k: {"verdict": "ok"})
     monkeypatch.setattr(HK, "run_lane_s", lambda cfg, sweep_cmd=None: {"verdict": "ok"})
     calls = []

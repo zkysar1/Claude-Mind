@@ -25,6 +25,8 @@ sys.path.insert(0, str(TESTS))
 
 import hook_helpers  # noqa: E402
 from _domain_leak_marker import MARKER_TOKEN  # noqa: E402
+from _hermetic_env import hermetic_env  # noqa: E402
+from _paths import agent_dir  # noqa: E402
 from _runtime_bash import bash_cmd  # noqa: E402  (guard-580: never bare "bash")
 from test_bare_bash_authoring_gate_telemetry import CLEAN_CMD, DENY_CMD  # noqa: E402
 from test_embedded_block_predicate import BRAVO, ECHO, FOXTROT  # noqa: E402
@@ -230,6 +232,13 @@ def _load(gate):
     return mod
 
 
+def _env(**wanted):
+    # Never os.environ whole: a failing test prints the env it was given, credentials included. The two names
+    # added here keep a child out of the real stores (the storage pin, and the mark of a test run).
+    return dict(hermetic_env(), STORAGE_BACKEND="local",
+                PYTEST_CURRENT_TEST=os.environ["PYTEST_CURRENT_TEST"], **wanted)
+
+
 @pytest.fixture
 def env(tmp_path, monkeypatch):
     # The wrappers re-export PROJECT_ROOT from the checkout and take the world
@@ -237,8 +246,12 @@ def env(tmp_path, monkeypatch):
     _tree(tmp_path)
     _kit(tmp_path)
     monkeypatch.chdir(REPO)
-    return dict(os.environ, PROJECT_ROOT=str(REPO), WORLD_PATH=str(tmp_path), MIND_WORLD=str(tmp_path),
-                GIT_HOOK_BYPASS_LEDGER=str(tmp_path / "bypass.jsonl"))
+    # _paths warns on stderr when no agent is named beside agents that have a conf, and when the named one has
+    # none (a worktree): name the run's agent only where its conf is.
+    name = os.environ.get("MIND_AGENT", "")
+    agent = {"MIND_AGENT": name} if name and (agent_dir(name) / "local-paths.conf").is_file() else {}
+    return _env(PROJECT_ROOT=str(REPO), WORLD_PATH=str(tmp_path), MIND_WORLD=str(tmp_path),
+                GIT_HOOK_BYPASS_LEDGER=str(tmp_path / "bypass.jsonl"), **agent)
 
 
 def _evaluate(gate, payload, env):
@@ -283,7 +296,7 @@ def test_a_gate_that_cannot_judge_returns_none_not_a_pass(monkeypatch):
     bare = _load(BARE)
     monkeypatch.setattr(bare, "_load_engine", lambda: None)
     monkeypatch.setattr(bare, "_log", lambda *a, **k: None)
-    assert bare.evaluate(_bash(DENY_CMD), dict(os.environ)) is None
+    assert bare.evaluate(_bash(DENY_CMD), _env()) is None
 
     import _embedded_block_predicate
 
@@ -291,12 +304,12 @@ def test_a_gate_that_cannot_judge_returns_none_not_a_pass(monkeypatch):
         raise RuntimeError("predicate failure")
 
     monkeypatch.setattr(_embedded_block_predicate, "detect", _boom)
-    assert _load(BLOCK).evaluate(_bash(BRAVO), dict(os.environ)) is None
+    assert _load(BLOCK).evaluate(_bash(BRAVO), _env()) is None
 
     import _mutation_proof_predicate
 
     monkeypatch.setattr(_mutation_proof_predicate, "detect", _boom)
-    assert _load(MPROOF).evaluate(_bash(PROOF), dict(os.environ)) is None
+    assert _load(MPROOF).evaluate(_bash(PROOF), _env()) is None
 
 
 def test_the_store_guard_that_cannot_judge_returns_none(monkeypatch):
@@ -306,7 +319,7 @@ def test_the_store_guard_that_cannot_judge_returns_none(monkeypatch):
         raise RuntimeError("parse fault")
 
     monkeypatch.setattr(guard, "direct_store_writes", boom)
-    assert guard.evaluate(_bash("echo x >> world/aspirations.jsonl"), dict(os.environ)) is None
+    assert guard.evaluate(_bash("echo x >> world/aspirations.jsonl"), _env()) is None
 
 
 def test_the_path_gate_answers_alike_on_a_staged_tree(tmp_path):
@@ -317,7 +330,7 @@ def test_the_path_gate_answers_alike_on_a_staged_tree(tmp_path):
         made.mkdir(parents=True)
     (tmp_path / "agents" / "a" / "local-paths.conf").write_text(
         f"WORLD_PATH={ext.as_posix()}/world\nMETA_PATH={ext.as_posix()}/meta\n", encoding="utf-8")
-    env = dict(os.environ, PROJECT_ROOT=str(tmp_path), MIND_AGENT="a")
+    env = _env(PROJECT_ROOT=str(tmp_path), MIND_AGENT="a")
 
     def both(command):
         got = _evaluate(PATHRES, _bash(command), env)
@@ -344,7 +357,7 @@ def test_the_path_gate_that_cannot_judge_returns_none(monkeypatch):
         raise RuntimeError("predicate failure")
 
     monkeypatch.setattr(gate, "retired_scratch_redirect", boom)
-    assert gate.evaluate(_bash("touch x"), dict(os.environ)) is None
+    assert gate.evaluate(_bash("touch x"), _env()) is None
 
 
 def test_the_suite_refusal_reads_the_env_it_is_given(tmp_path):
@@ -361,7 +374,7 @@ def test_the_recovery_refusal_is_the_same_on_all_three_paths(tmp_path):
     root, sid = _stage(tmp_path)
     payload = {"tool_name": "Edit", "session_id": sid,
                "tool_input": {"file_path": str(root / IN_SCOPE_FILE), "old_string": "x = 0", "new_string": "x = 1"}}
-    clean = {k: v for k, v in os.environ.items() if not k.startswith(("MIND_", "WORLD_", "META_", "PROJECT_ROOT"))}
+    clean = _env()
     driver = ("import importlib.util, json, os, sys\n"
               "sys.path.insert(0, os.path.dirname(sys.argv[1]))\n"
               "spec = importlib.util.spec_from_file_location('gate', sys.argv[1])\n"

@@ -51,7 +51,10 @@ SHARED_HEARTBEAT_INTERVAL_S = 600
 # seat-claim-renew.py renews a claim from RENEW_AFTER_MIN (60) on, so the oldest claim such
 # a session holds is 60 + 30 min: below the 120 min at which the stranded-claim sweep frees
 # another session's claim, the 180 min of the abandoned-claim lane, and the 4 h timeout.
+# A pass the store gave no answer to (it restarts) would let that claim reach 120: such a pass
+# sets its stamp back itself, and the next one is due after SEAT_CLAIM_RETRY_S ().
 SEAT_CLAIM_CHECK_S = 1800
+SEAT_CLAIM_RETRY_S = 300
 
 # Lines kept when the detached tick's log is rotated (same shape as
 # bash-inject-misses.jsonl: bounded, never a growing file).
@@ -187,7 +190,7 @@ def _maybe_renew_seat_claims(agent: str, sid: str, session_dir: Path, project_ro
     stamp.parent.mkdir(parents=True, exist_ok=True)
     stamp.touch()   # before the spawn, as in maybe_tick
     spawn_script([sys.executable, str(Path(script_dir) / "seat-claim-renew.py"),
-                  "--agent", agent, "--sid", sid], agent, sid,
+                  "--agent", agent, "--sid", sid, "--stamp", str(stamp)], agent, sid,
                  log_path=project_root / "core" / "logs" / f"heartbeat-hook-{agent}.log",
                  cwd=project_root, label="seat-claims", via=via)
 
@@ -231,7 +234,7 @@ def spawn_script(argv: list, agent: str, sid: str, *, log_path: Path, cwd: Path,
         _rotate(log_path)
         kwargs: dict = {}
         if sys.platform == "win32":
-            kwargs["creationflags"] = (subprocess.DETACHED_PROCESS
+            kwargs["creationflags"] = (subprocess.CREATE_NO_WINDOW
                                        | subprocess.CREATE_NEW_PROCESS_GROUP)
         else:
             kwargs["start_new_session"] = True

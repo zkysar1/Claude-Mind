@@ -16,7 +16,7 @@ Nothing here decides anything. A row that is missing, old, not a rejection, or n
 is not ahead leaves the carrier untouched, and every door judges it as it did before.
 
 Reads the StopFailure payload on stdin for ``transcript_path``; without one it falls back to the
-session's transcript under ``~/.claude/projects/<dashified-project-root>/<sid>.jsonl``.
+session's own transcript on this machine (``_claude_records.find_records``).
 
 Exit codes: 0 = recorded, 1 = nothing to record, 2 = error. The hook ignores all three.
 
@@ -33,8 +33,9 @@ from pathlib import Path
 SCRIPT_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPT_DIR))
 
+from _claude_records import find_records  # noqa: E402
 from _dt import parse_naive_iso  # noqa: E402 -- guard-1398 SSOT, never raises
-from _paths import PROJECT_ROOT, agent_state_dir  # noqa: E402
+from _paths import agent_state_dir  # noqa: E402
 from gates.body_hold import (  # noqa: E402
     BLOCKED_AT, BLOCKED_KIND, BLOCKED_UNTIL, MAX_BLOCK_HOURS)
 
@@ -145,10 +146,8 @@ def publish(carrier: Path, agent: str, sid: str) -> str:
     return f"not pushed ({reply.get('reason') or reply.get('error') or 'no reason given'})"
 
 
-def _default_transcript(sid: str) -> Path:
-    # The convention aspirations-rejection-audit.py documents: `:` `/` `\` each become `-`.
-    dashified = str(PROJECT_ROOT).replace("\\", "/").replace(":", "-").replace("/", "-")
-    return Path(os.path.expanduser("~/.claude/projects")) / dashified / f"{sid}.jsonl"
+def _default_transcript(sid: str):
+    return next(iter(find_records(sid)), None)
 
 
 def record(agent: str, sid: str, transcript, now: datetime):
@@ -160,7 +159,7 @@ def record(agent: str, sid: str, transcript, now: datetime):
     if not carrier.is_file():
         return "no-carrier", "", None
     path = Path(transcript) if transcript else _default_transcript(sid)
-    if not path.is_file():
+    if path is None or not path.is_file():
         return "no-transcript", "", None
     found = find_rejection(path, now)
     if found is None:

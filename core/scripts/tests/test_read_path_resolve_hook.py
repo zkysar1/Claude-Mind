@@ -19,7 +19,8 @@ resolve, every other path passes through, and the hook stays fail-open.
   6  fail-open: garbage stdin, no PROJECT_ROOT, no agent, no conf, an unset root
   7  parity with _paths.resolve_file_path on the same two roots
   8  registry wiring: the LAST child of the Read entry (rb-12604); its path_needles are a necessary condition
-  9  a bare world or meta directory resolves for Grep and Glob, the tools that take a DIRECTORY (g-378-17922); Read is unchanged
+  9  a bare world or meta directory resolves for Grep, Glob and LS, the tools that take a DIRECTORY (g-378-17922); Read is unchanged
+  10 LS, the listing tool of the sequential harness, resolves like Grep and Glob and keeps its other field (g-391-424)
 """
 
 from __future__ import annotations
@@ -164,10 +165,10 @@ def test_a_root_that_is_the_projects_own_directory_is_a_no_op(project):
     assert rewritten(run_hook(project, lit(project, "world/x.md"))) is None
 
 
-@pytest.mark.parametrize("tool", ["Grep", "Glob"])
+@pytest.mark.parametrize("tool", ["Grep", "Glob", "LS"])
 @pytest.mark.parametrize("prefix", ["world", "meta"])
 def test_a_bare_root_resolves_for_the_tools_that_take_a_directory(project, tool, prefix):
-    """Grep and Glob take a DIRECTORY, so path=world names the root itself. With nothing after the prefix it was never
+    """Grep, Glob and LS take a DIRECTORY, so path=world names the root itself. With nothing after the prefix it was never
     rewritten and the call answered 'Path not found' (g-378-17922). Every spelling of the bare root resolves, and the
     other fields of the call travel with it."""
     want = {"pattern": "x", "path": getattr(project, prefix)}
@@ -176,7 +177,7 @@ def test_a_bare_root_resolves_for_the_tools_that_take_a_directory(project, tool,
         assert rewritten(run_dir_hook(project, spelling, tool=tool)) == want, spelling
 
 
-@pytest.mark.parametrize("tool", ["Grep", "Glob"])
+@pytest.mark.parametrize("tool", ["Grep", "Glob", "LS"])
 @pytest.mark.parametrize("path", ["worldly", "metadata", "notworld", "WORLD", "agents/alpha/world", "../world", "world/../meta"])
 def test_a_directory_that_is_not_the_bare_root_passes_through_untouched(project, tool, path):
     for spelling in (path, project.root + "/" + path):
@@ -184,7 +185,7 @@ def test_a_directory_that_is_not_the_bare_root_passes_through_untouched(project,
         assert rewritten(proc) is None and proc.stdout == "", spelling
 
 
-@pytest.mark.parametrize("tool", ["Grep", "Glob"])
+@pytest.mark.parametrize("tool", ["Grep", "Glob", "LS"])
 def test_a_bare_root_that_exists_literally_or_is_the_projects_own_directory_is_left_alone(project, tool):
     (Path(project.root) / "world").mkdir()
     assert rewritten(run_dir_hook(project, "world", tool=tool)) is None  # the literal directory exists: searched as before
@@ -193,6 +194,17 @@ def test_a_bare_root_that_exists_literally_or_is_the_projects_own_directory_is_l
     (Path(project.root) / "agents" / "alpha" / "local-paths.conf").write_text(
         'WORLD_PATH="%s/world"\n' % project.root, encoding="utf-8")
     assert rewritten(run_dir_hook(project, "world", tool=tool)) is None  # the configured root IS the project's own directory
+
+
+def test_a_listing_resolves_and_keeps_its_other_field(project):
+    """LS is the sequential harness's listing tool: it carries the directory in `path` as typed, beside `include_ignored`, and with no
+    path it lists the project folder (g-391-424)."""
+    def ls(**tool_input):
+        return rewritten(run_hook(project, "", raw=json.dumps({"tool_name": "LS", "tool_input": tool_input, "session_id": "sid-test"})))
+
+    assert ls(path="world/knowledge/tree", include_ignored=True) == {"path": expect(project.world, "knowledge/tree"), "include_ignored": True}
+    assert ls(path=lit(project, "meta/strategies")) == {"path": expect(project.meta, "strategies")}
+    assert ls() is None and ls(path="") is None and ls(path="core/scripts") is None
 
 
 def test_a_bare_root_fails_open_without_project_root_agent_or_conf(project):
@@ -286,16 +298,17 @@ def test_registered_last_on_grep_with_path_needles_as_a_necessary_condition():
         assert not fires(path), path
 
 
-def test_registered_last_on_glob_with_path_needles_as_a_necessary_condition():
+@pytest.mark.parametrize("tool", ["Glob", "LS"])
+def test_registered_last_on_glob_and_ls_with_path_needles_as_a_necessary_condition(tool):
     import hook_registry
-    kids = _read_children(matcher="Glob")
+    kids = _read_children(matcher=tool)
     mine = [k for k in kids if k["command"].endswith("core/scripts/read-path-resolve-hook.sh")]
     assert len(mine) == 1 and kids[-1] is mine[0], "gates first, the rewriter last (rb-12604)"
     assert (CORE_SCRIPTS / "read-path-resolve-hook.sh").is_file() and HOOK_PY.is_file()
     assert mine[0]["timeout"] >= 15
 
     def fires(path):
-        return hook_registry.can_fire(mine[0], json.dumps({"tool_name": "Glob", "tool_input": {"path": path}}).encode(), tool_name="Glob")
+        return hook_registry.can_fire(mine[0], json.dumps({"tool_name": tool, "tool_input": {"path": path}}).encode(), tool_name=tool)
 
     for path in ("world/", "meta/", "/opt/p/world/knowledge", "world/**", "world", "meta", "/opt/p/meta"):
         assert fires(path), path

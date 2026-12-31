@@ -231,11 +231,11 @@ echo "\"$(date +%Y-%m-%dT%H:%M:%S)\"" | Bash: verified-wm-set.sh last_strategic_
 # LOW signals and journal the scan: one command. It files no goal.
 echo '<signals JSON list>' | Bash: bash core/scripts/strategic-scan-triage.sh --trigger {scan_trigger}
 IF exit 3 (no signals): Output its `line`; Bash: echo "Return to orchestrator"; RETURN
-Output its `lines`. (Exit 1 = a write failed: say which, from `writes`.)
+Output its `lines`. (Exit 1 = a write failed: `writes` says which.)
 
 # HIGH: for each `high_goals` entry, pick the target aspiration (its `aspiration`,
-# else the most relevant active one) and, IF no similar title exists there, file
-# its `goal` (add `category` from the aspiration when the goal has none):
+# else the closest active one) and, IF no similar title exists, file its
+# `goal` (no `category`: the aspiration's). MEDIUM parks; HIGH only if needed now:
     echo '<goal>' | Bash: aspirations-add-goal.sh --source {source} {target_asp.id}
 # MEDIUM: IF `scan_context` is non-empty, invoke /create-aspiration from-self
 #   with scan_context (Phase E3 picks it up).

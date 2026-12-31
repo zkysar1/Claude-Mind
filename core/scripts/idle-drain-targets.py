@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 """Pick the one item each idle drain target would work on (aspirations-all-blocked).
 
-B6.7 Targets 2 to 4 (quiescence denied) and B6.8 Targets 1 to 3 (quiescence
+B6.7 Targets 1 to 3 (quiescence denied) and B6.8 Targets 1 to 3 (quiescence
 approved with drainable debt) each had the model read a whole store and choose
 one item: the freshest unreflected hypothesis, the newest unclaimed finding,
 the worst tree decompose candidate. This script makes those choices and prints
-one item per target, or null. It never writes; the SKILL still invokes /reflect,
-/tree decompose or aspirations-add-goal.sh on what it prints.
+one item per target, or null. It never writes; the SKILL still invokes /reflect or
+/tree decompose on what it prints, or settles the finding and replies to it.
 
 It uses the quiescence gate's own readers, so the drain works on exactly what
 the gate counted (B6.8's contract):
@@ -18,10 +18,10 @@ the gate counted (B6.8's contract):
     test fixture (g-115-4335) is skipped, never reflected on, and counted in
     hypothesis_skipped_fixture.
   - finding: actionable findings of the last 7 days not linked to a goal by tag
-    or by a goal's origin_signal, and not by this agent (the gate's filter,
-    g-115-3057, rb-3014). --findings either adds B6.7's wider vocabulary
-    (insight_trigger + requires_action_by:<me>) and drops findings this agent
-    already replied to. Newest created_at (or timestamp) first.
+    or by a goal's origin_signal, not by this agent and not answered by it (the
+    gate's filter, g-115-3057, rb-3014). --findings either adds B6.7's wider
+    vocabulary (insight_trigger + requires_action_by:<me>). Newest created_at
+    (or timestamp) first.
   - decompose: tree.py's decompose candidates, largest subtree_leaves first
     (the structural trigger, g-306-13). The old pseudocode sorted by
     debt_score or line_count and read .path, none of which the candidates

@@ -6,7 +6,7 @@ state in a tempdir, runs the gate as a subprocess (the same way recurring-
 close.sh invokes it), and asserts the post-mutation values match the
 expected post-flip outcome class plus the four blocks' arithmetic.
 
-Cases mirror the digest's Phase 4.1 Block A/B/C/D specification:
+Cases mirror the Block A/B/C/D specification (core/config/rationale/signal-mutation.md § Reference):
 
   Block A (per-goal streak):
     A1: outcome=routine, streak<threshold → streak += 1, outcome stays routine

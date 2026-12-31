@@ -8,7 +8,7 @@
 #
 # Stdout: absolute path of the binding.yaml on success.
 # Stderr: human-readable error on failure.
-# Exit: 0 success, 2 validation error, 3 write error.
+# Exit: 0 success, 2 validation error (with --retire-legacy also a --mode this session's /start did not ask for), 3 write error.
 set -e
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"

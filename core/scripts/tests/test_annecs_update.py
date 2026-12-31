@@ -90,3 +90,68 @@ def test_evolve_calls_the_script():
     assert "annecs-update.sh --created" in block
     assert "meta-update is a set, not an increment" in block
     assert "new_created = current_created" not in block
+
+
+# --stamp-last-evolution (LLM-reduction item 544): Step 6's last_evolution date stamp rides this call.
+
+def test_stamp_comes_first_and_lands_on_a_zero_cycle(monkeypatch, tmp_path, capsys):
+    today = au.dt.date.today().isoformat()
+    rc, calls = _main(monkeypatch, tmp_path, ["--created", "2", "--solved", "1", "--source", "agent",
+                                              "--stamp-last-evolution"], {"annecs_created": 3, "annecs_solved": 1})
+    assert rc == 0
+    assert calls[0] == ("aspirations-meta-update.sh", ("--source", "agent", "last_evolution", today), None)
+    assert [c[0] for c in calls[1:]] == ["aspirations-read.sh", "aspirations-meta-update.sh",
+                                         "aspirations-meta-update.sh", "evolution-log-append.sh"]
+    assert json.loads(capsys.readouterr().out)["written"] == [
+        "last_evolution", "annecs_created", "annecs_solved", "evolution-log"]
+    rc, calls = _main(monkeypatch, tmp_path, ["--created", "0", "--solved", "0", "--stamp-last-evolution"], {})
+    out = json.loads(capsys.readouterr().out)
+    assert rc == 0 and [c[0] for c in calls] == ["aspirations-meta-update.sh", "aspirations-read.sh"]
+    assert calls[0][1] == ("--source", "world", "last_evolution", today)
+    assert out["written"] == ["last_evolution"] and "no ANNECS write" in out["note"]
+    rc, calls = _main(monkeypatch, tmp_path, ["--created", "1", "--solved", "0", "--stamp-last-evolution",
+                                              "--dry-run"], {})
+    assert rc == 0 and [c[0] for c in calls] == ["aspirations-read.sh"]   # a dry run writes nothing
+
+
+def test_a_failed_stamp_exits_2_and_names_what_did_land(monkeypatch, tmp_path, capsys):
+    rc, calls = _main(monkeypatch, tmp_path, ["--created", "1", "--solved", "1", "--stamp-last-evolution"],
+                      {}, fail="last_evolution")
+    out = json.loads(capsys.readouterr().out)
+    assert rc == 2 and out["error"].startswith("meta-update last_evolution exit 1: boom")
+    assert out["written"] == ["annecs_created", "annecs_solved", "evolution-log"]   # still attempted
+    rc, calls = _main(monkeypatch, tmp_path, ["--created", "1", "--solved", "0", "--stamp-last-evolution"],
+                      {}, fail="last_evolution")
+    out = json.loads(capsys.readouterr().out)
+    assert rc == 2 and out["written"] == ["annecs_created", "evolution-log"]
+    rc, _ = _main(monkeypatch, tmp_path, ["--created", "0", "--solved", "0", "--stamp-last-evolution"],
+                  {}, fail="last_evolution")
+    out = json.loads(capsys.readouterr().out)
+    assert rc == 2 and out["written"] == [] and "last_evolution" in out["error"]
+
+
+def test_an_unreadable_meta_still_gets_the_stamp_and_says_so(monkeypatch, tmp_path, capsys):
+    calls = []
+
+    def fake_run(script, *args, stdin=None):
+        calls.append(script)
+        if script == "aspirations-read.sh":
+            return SimpleNamespace(returncode=3, stdout="", stderr="meta unreadable")
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr(au, "_run", fake_run)
+    for argv, written in ((["--stamp-last-evolution"], ["last_evolution"]), ([], None)):
+        calls.clear()
+        monkeypatch.setattr(sys, "argv", ["annecs-update.py", "--created", "1", "--solved", "0", *argv])
+        assert au.main() == 2
+        out = json.loads(capsys.readouterr().out)
+        assert out["error"] == "aspirations-read --meta exit 3: meta unreadable"
+        assert out.get("written") == written   # without the flag the error JSON is today's
+        assert calls == (["aspirations-meta-update.sh"] if argv else []) + ["aspirations-read.sh"]
+
+
+def test_evolve_step6_stamps_through_the_annecs_call():
+    skill = (REPO / ".claude" / "skills" / "aspirations-evolve" / "SKILL.md").read_text(encoding="utf-8")
+    step6 = skill[skill.index("6. Log all changes via"):skill.index("7. Update")]
+    assert "annecs-update.sh --created {created} --solved {solved} --source {asp.source} --stamp-last-evolution" in step6
+    assert "aspirations-meta-update.sh --source {asp.source} last_evolution" not in step6

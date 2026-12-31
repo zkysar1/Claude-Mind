@@ -1838,8 +1838,12 @@ def evaluate(goal_id: str, source: str, since: datetime | None, override: str | 
         # narrowing above, and it fires only when the take-over stamp postdates
         # the computed window (clock skew, or a displaced claim that was itself
         # taken over, keeps the wider window: the safe direction).
+        # An entry with `ended` (: a release, a recurring close, a stale
+        # claim taken back) is no take-over: the session that released may be the one
+        # that claims again, and its earlier writes belong to this unit.
         displaced = (rec or {}).get("displaced_claims")
-        if isinstance(displaced, list) and displaced:
+        if isinstance(displaced, list) and any(
+                not (isinstance(e, dict) and e.get("ended")) for e in displaced):
             take_over = _parse_iso((rec or {}).get("claimed_at"))
             if take_over is not None and take_over > (since or take_over):
                 since = take_over

@@ -244,7 +244,7 @@ def _announce(what: str, text: str) -> None:
         env = dict(os.environ)
         if env.get("RUNTIME_DIR"):  # through the service of that folder, never through the one of the shared folder
             env["RT_PORT_FILE"] = str(Path(env["RUNTIME_DIR"]) / "daemon.port")
-        apart = ({"creationflags": subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP}
+        apart = ({"creationflags": subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP}
                  if sys.platform == "win32" else {"start_new_session": True})
         with open(log, "ab") as out:
             subprocess.Popen([sys.executable, str(HERE / "_composite_layout_guard.py"), "post", what, text],

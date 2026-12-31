@@ -15,6 +15,7 @@ import json
 import os
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import tarfile
@@ -384,7 +385,7 @@ def test_the_run_is_hermetic_and_imports_the_snapshot_not_the_live_tree(tmp_path
     assert c.returncode == 1 and "STORAGE_S3_BUCKET" in c.stdout
 
 
-def test_kept_snapshot_has_no_git_dir_no_port_file_the_conf_and_exec_bits(tmp_path, repo):
+def test_kept_snapshot_is_its_own_repository_with_no_port_file_the_conf_and_exec_bits(tmp_path, repo):
     repo.commit({"core/scripts/run_me.sh": "#!/bin/sh\necho hi\n"}, chmod_x=("core/scripts/run_me.sh",))
     base = repo.git("rev-parse", "HEAD")
     _, tree = repo.tip({"core/scripts/mod_a.py": "def value():\n    return 1  # tweak\n"})
@@ -401,7 +402,13 @@ def test_kept_snapshot_has_no_git_dir_no_port_file_the_conf_and_exec_bits(tmp_pa
     try:
         assert res["snapshot"]["kept"] and res["snapshot"]["conf_copied"] is True
         assert root.parent == tmp_path / "tmp" and not str(root).startswith(str(repo.path))
-        assert not (snap / ".git").exists()
+        assert (snap / ".git").is_dir()                  # a repository of its own, not a worktree link
+        assert not (snap / ".git" / "objects" / "info" / "alternates").exists()
+        own = lambda *a: _run(["git", "-C", str(snap), *a]).stdout.strip()
+        assert own("remote") == "" and own("rev-list", "--count", "--all") == "1"
+        assert own("rev-parse", "HEAD:core/scripts/mod_a.py") == repo.git("rev-parse", tree + ":core/scripts/mod_a.py")
+        assert own("ls-files", "-s", "core/scripts/run_me.sh").startswith("100755 ")
+        assert own("ls-files", "agents") == "" and own("status", "--porcelain", "--untracked-files=no") == ""
         assert (snap / "agents" / "zz-verify-agent" / "local-paths.conf").read_text() == "WORLD_PATH=/w\n"
         assert not (snap / "mind_api" / "state" / "daemon.port").exists()      # the live daemon is not reachable
         assert os.access(snap / "core" / "scripts" / "run_me.sh", os.X_OK)
@@ -409,6 +416,71 @@ def test_kept_snapshot_has_no_git_dir_no_port_file_the_conf_and_exec_bits(tmp_pa
     finally:
         import shutil
         shutil.rmtree(root, ignore_errors=True)
+
+
+def test_git_in_an_arm_is_the_snapshots_own_and_cannot_reach_the_verified_repo(tmp_path, repo):
+    """: neither a GIT_ variable from the caller nor a TMPDIR inside a repository may lead an arm's git to
+    the repository being verified."""
+    probe = HEADER + (
+        "import os\nimport subprocess\nimport tempfile\n\n\n"
+        "def git(*args, cwd=None):\n"
+        "    return subprocess.run(['git', *args], cwd=cwd, capture_output=True, text=True)\n\n\n"
+        "def test_git_is_the_snapshots_own():\n"
+        "    root = os.path.realpath(os.environ['PROJECT_ROOT'])\n"
+        "    assert [k for k in os.environ if k.startswith('GIT_')] == ['GIT_CEILING_DIRECTORIES']\n"
+        "    assert os.path.realpath(git('rev-parse', '--show-toplevel').stdout.strip()) == root\n"
+        "    assert git('rev-parse', '--git-dir', cwd=tempfile.mkdtemp()).returncode != 0\n"
+        "    made = git('-c', 'user.name=a', '-c', 'user.email=a@b', 'commit', '-q', '--allow-empty', '-m', 'from-an-arm')\n"
+        "    assert made.returncode == 0, made.stderr\n")
+    _, tree = repo.tip({"core/scripts/tests/test_probe.py": probe})
+    inside = repo.path / "tmp-inside"            # a TMPDIR inside the verified repository (rb-12602)
+    inside.mkdir()
+    leak = {"TMPDIR": str(inside), "GIT_DIR": str(repo.path / ".git"), "GIT_WORK_TREE": str(repo.path),
+            "GIT_INDEX_FILE": str(repo.path / ".git" / "index")}
+    before = repo.git("rev-parse", "HEAD")
+    r, res = _cli(tmp_path, repo, repo.plan(tree), env=leak)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert res["runs"]["tree"]["passed"] == 1
+    assert repo.git("rev-parse", "HEAD") == before
+    assert "from-an-arm" not in repo.git("log", "--all", "--format=%s")
+
+
+def test_a_snapshot_is_a_repository_the_composite_layout_guard_can_read(tmp_path, repo):
+    """: the guard proves a layout with the committed code git gives it. In a bare extract it could not, so
+    composite writes fell back to whole files and those tests read red on both arms."""
+    names = ("_composite_layout_guard.py", "_owncloud_composite.py", "_owncloud_codec.py")
+    repo.commit({"core/scripts/%s" % n: (SCRIPTS / n).read_text(encoding="utf-8") for n in names})
+    dest = tmp_path / "root" / "tree"
+    assert vf.build_snapshot(str(repo.path), "HEAD", str(dest)) == ""
+    ask = "import _composite_layout_guard as g; ref, blobs = g._committed(now=True); print(ref, *blobs)"
+    r = subprocess.run([sys.executable, "-c", ask], cwd=dest / "core" / "scripts", env=vf.hermetic_env(str(dest)),
+                       capture_output=True, text=True, timeout=120)
+    assert r.returncode == 0, r.stderr
+    assert r.stdout.split() == ["HEAD"] + [repo.git("rev-parse", "HEAD:core/scripts/%s" % n) for n in names[1:]]
+
+
+@pytest.mark.skipif(os.name != "posix", reason="a shell shim for git is the posix path")
+def test_a_snapshot_that_cannot_become_a_repository_is_a_snapshot_failure(tmp_path, repo, monkeypatch):
+    _, tree = repo.tip({"core/scripts/mod_a.py": "def value():\n    return 1  # tweak\n"})
+    real = shutil.which("git")
+    shim = tmp_path / "bin" / "git"
+    shim.parent.mkdir()
+    shim.write_text('#!/bin/sh\ncase " $* " in\n  *" commit "*) echo "no commit here" >&2; exit 1;;\n'
+                    '  *) exec "%s" "$@";;\nesac\n' % real, encoding="utf-8")
+    shim.chmod(0o755)
+    monkeypatch.setenv("PATH", str(shim.parent) + os.pathsep + os.environ["PATH"])
+    why = vf.build_snapshot(str(repo.path), tree, str(tmp_path / "root" / "tree"))
+    assert why.startswith("git commit in the snapshot exited 1") and "no commit here" in why
+
+
+def test_a_read_only_file_is_made_writable_before_the_second_try(tmp_path):
+    """git writes its objects read-only, which on Windows stops rmtree: the hook adds the write bit and retries."""
+    f = tmp_path / "object"
+    f.write_text("x")
+    f.chmod(0o444)
+    seen = []
+    vf._writable_then_retry(lambda p: seen.append(os.stat(p).st_mode & stat.S_IWRITE), str(f), None)
+    assert seen == [stat.S_IWRITE]
 
 
 def test_a_missing_conf_is_reported_not_hidden(tmp_path, repo):

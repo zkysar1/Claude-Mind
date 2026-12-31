@@ -260,11 +260,13 @@ def test_a_wait_with_no_board_tag_is_written_and_leaves_no_row(board, monkeypatc
     assert rc == 0 and len(store.writes) == 1 and _rows(logged) == [] and board.reads == []
 
 
-def test_an_unchanged_wait_is_not_asked_and_leaves_no_row(board, monkeypatch, capsys):
+@pytest.mark.parametrize("limit, writes", [({"net_at": "2099-01-01T00:00:00"}, 0), ({}, 1)],
+                         ids=["unchanged", "gets-only-its-time-limit"])  # 
+def test_an_unchanged_wait_is_not_asked_and_leaves_no_row(board, monkeypatch, capsys, limit, writes):
     entry = _wait("--tag prod-reading")
-    store = _Store([entry])
+    store = _Store([{**entry, **limit}])
     rc, out, err, logged = _main(monkeypatch, capsys, store, entry)
-    assert rc == 0 and store.writes == [] and board.reads == [] and _rows(logged) == []
+    assert rc == 0 and len(store.writes) == writes and board.reads == [] and _rows(logged) == []
 
 
 @pytest.mark.parametrize("why", ["", "   ", "line one\nline two"])

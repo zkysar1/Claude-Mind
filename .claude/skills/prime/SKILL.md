@@ -161,9 +161,13 @@ token budget below, as a bounded index plus on-demand expansion, never in full.
    - `--universal --summary` does NOT compose: `--universal` wins silently and
      returns the full ~2.7M-token load, not an index (verified 2026-07-27).
 
-4.5. Bash: bash core/scripts/commons-primer.sh show  # this env's commons primer, first 10 goals here only
+4.4. Bash: bash core/scripts/prime-phase2-reads.sh   # Bash timeout 600000
+   → Runs 4.5 to 11 below in order, their writes included, a block each
+     (`== <step> <name> (rc N) ==`): read it as that step's stash; Read any
+     `out_file:`/`err_file:`. Run a step's own Bash: line only when its
+     block is missing (no `== end:` line), FAILED or NOT RUN.
 
-5. (beliefs.yaml retired, g-395-10 — skip)
+4.5. Bash: bash core/scripts/commons-primer.sh show  # this env's commons primer, first 10 goals here only
 
 5.4. Bash: `[ -f agents/<agent>/session/recovery-notice ] && cat agents/<agent>/session/recovery-notice && rm -f agents/<agent>/session/recovery-notice || true`
    → Crashed-runner auto-recovery notice written by `recovery-gate.sh` on
@@ -212,17 +216,6 @@ token budget below, as a bounded index plus on-demand expansion, never in full.
      to immediately encode the same target.
    IF empty: stash pending_encodings = []. Phase 4 omits the section.
 
-5.5b. Bash: bash core/scripts/prime-pending-triggers.sh
-   → Findings-channel insight_triggers (posts tagged `requires_action_by:<agent>`
-     + `action_type:<verb>`) past the 1h grace window and not yet converted to
-     goals: the "what will fire next sweep tick" view (the recurring sweep
-     g-115-754 converts them at 6h cadence). It runs the sweep with --dry-run
-     (never writes) and prints only `pending`: sorted by severity (invalidates >
-     constrains > enables > informs), top 3, each {author, target, action,
-     severity, msg_id, age_h}, with pending_count.
-     Stash for Phase 4: pending_triggers = its `pending`.
-   IF empty, `skipped` or `error`: stash pending_triggers = []. Phase 4 omits the section.
-
 6. Bash: bash core/scripts/prime-board-lines.sh
    → Steps 7, 8 and 10 folded in: the script makes, in this order,
      `board-read.sh --channel coordination --since 2h --json --mark-read`,
@@ -239,7 +232,7 @@ token budget below, as a bounded index plus on-demand expansion, never in full.
      Stash for Phase 4: its output.
 
 9. (read in 5.5a) Boredom: the anti-drift counters mutated in aspirations loop
-   Phase 4.1 (`core/config/aspirations-loop-digest.md` §Signal Mutation Blocks A/C):
+   Phase 4.1 (`core/config/rationale/signal-mutation.md` § Reference, Blocks A/C):
    routine_streaks[goal_id] auto-flips outcome_class=deep at 5;
    signals.routine_streak_global auto-flips at `recurring.routine_streak_global_ceiling`
    (core/config/aspirations.yaml, 5). The script reads the on-disk `signals`
@@ -261,14 +254,9 @@ token budget below, as a bounded index plus on-demand expansion, never in full.
       `peer-board-post.sh` + `core/config/conventions/cross-deployment-channel.md`.
     Cost ~1.5s warm (two bounded board reads). FAIL-OPEN by contract — it exits
       0 on every error path and never gates loop entry.
-    Use the emitted lines VERBATIM — do NOT re-derive these counts inline. The
-      script exists because all three ways to get this wrong return a plausible
-      number instead of an error: `board-read.sh --json` emits JSONL and not an
-      array (a `json.load` returns zero rows, which reads as "no peers"); the
-      `cross-deployment` tag has ZERO installed base, so filtering by it reports
-      an empty channel over real traffic; and "author not in the local roster"
-      over-counts, because some local posts carry a goal-title fragment in the
-      author field. See `core/scripts/peer_surface.py` for the measurements.
+    Use the emitted lines VERBATIM — do NOT re-derive these counts inline: all
+      three ways to count by hand return a plausible wrong number
+      (`core/scripts/peer_surface.py` names them, with the measurements).
     Stash for Phase 4: peer_lines = the script's stdout lines.
     IF the script emits nothing at all: Phase 4 omits the block.
 ```
@@ -332,13 +320,6 @@ Partner ({partner-name}): {if in_flight: "in_flight {goal_id} '{title[:40]}' pha
  E11: signals that a partner recently posted encoding intent. Treat as a
  soft hint to avoid encoding to the same node this iteration — T23's own
  coordination check at write-time is the hard gate.}
-{Pending insight triggers (cross-agent) — OMIT block when pending_triggers is empty.
- Otherwise render:
-   "Pending insight triggers (cross-agent, next sweep tick):"
-   one line per entry (top 3, severity-sorted):
-     "  {author} → {target} {action} [{severity}] ({age_h}h ago, {msg_id})"
- Recurring goal g-115-754 (1h cadence) converts these on the next tick.
- Display is informational — agent need not act preemptively.}
 {Step 6's "Recent musings (cross-agent, 24h)" and "Recent insights" blocks (or
  their "not read" lines), verbatim. Prime never flips processed=true here.}
 ═══════════════════════════════════════════════

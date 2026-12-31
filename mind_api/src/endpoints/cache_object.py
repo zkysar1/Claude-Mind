@@ -60,6 +60,7 @@ import hashlib
 import os
 import re
 import sys
+import tempfile
 import threading
 import time
 from pathlib import Path
@@ -78,7 +79,7 @@ _MAX_OBJECT_BYTES = int(os.environ.get("MIND_API_CACHE_MAX_OBJECT_BYTES", str(25
 
 _LOCK = threading.Lock()
 
-# The eviction walk (rglob + stat of every entry) is single-flight and throttled,
+# The eviction walk (a listing + stat of every entry) is single-flight and throttled,
 # never once per store. At the cap EVERY miss used to start one, and under fleet
 # traffic (hundreds of GETs a minute) the walks piled up: each holds a list of
 # every entry, so threads, RSS and GIL contention climbed together until requests
@@ -87,6 +88,16 @@ _LOCK = threading.Lock()
 _EVICT_MIN_INTERVAL_S = 30.0
 _EVICT_LOCK = threading.Lock()  # try-lock only: a caller that loses the race returns, never waits
 _evict_last_start = float("-inf")  # time.monotonic() of the last walk start; written under _EVICT_LOCK
+
+# And it runs only when the cap is passed, which is counted, not walked for: the bytes
+# the last walk left, plus what was stored and less what was purged since it began
+# (). Throttled alone, it ran without pause on the box that serves the fleet:
+# 83,113 files and 227,134 emptied key folders took longer than the interval, a tenth of
+# the CPU of all 24 daemons (measured 2026-12-28). It evicts to _EVICT_TO of the cap, so
+# the next walk is a tenth of the cap away and not one store.
+_EVICT_TO = 0.9
+_net_stored = 0  # bytes stored less bytes purged since the process started; written under _LOCK
+_walked = None   # (root, bytes the last walk left, _net_stored when it began); None: a walk is owed
 
 # Counters. guard-3992: a cache whose effectiveness is measured later must
 # expose its own coverage, or a zero is indistinguishable from "never ran".
@@ -136,9 +147,10 @@ def _entry_path(root: Path, key: str, etag: str) -> Path:
 
 
 def _evict_if_oversize(root: Path) -> None:
-    """Start an eviction walk unless one is running or one started recently.
+    """Start an eviction walk if the cap is passed, unless one is running or one
+    started recently.
 
-    Called from every store, so doing nothing must be cheap: a clock comparison
+    Called from every store, so doing nothing must be cheap: a sum, a clock comparison
     and a non-blocking lock attempt, no filesystem I/O. The lock is a try-lock, so
     a thread that loses the race returns at once and nobody queues behind a walk
     (the guard-1965 hazard is waiters blocked across I/O). The cap is therefore
@@ -146,7 +158,9 @@ def _evict_if_oversize(root: Path) -> None:
     walk still evicts back under _MAX_BYTES. `evict_walks` / `evict_skipped` make
     the throttle's coverage readable (guard-3992)."""
     global _evict_last_start
-    if (time.monotonic() - _evict_last_start >= _EVICT_MIN_INTERVAL_S
+    w = _walked
+    due = w is None or w[0] != root or w[1] + _net_stored - w[2] > _MAX_BYTES
+    if (due and time.monotonic() - _evict_last_start >= _EVICT_MIN_INTERVAL_S
             and _EVICT_LOCK.acquire(blocking=False)):
         try:
             now = time.monotonic()
@@ -162,50 +176,70 @@ def _evict_if_oversize(root: Path) -> None:
         _STATS["evict_skipped"] += 1
 
 
+def _entries(root: Path, prune: bool = False):
+    """((mtime, size, path) of the files under root, True when that is all of them).
+    An error skips what it names; only a name that vanished meanwhile is no gap.
+
+    With prune, a folder that holds nothing is removed: eviction empties a key's folder,
+    and every later walk would list it again. A store that loses its new folder to this
+    keeps nothing (`_store` is fail-quiet), which costs one more miss."""
+    found, errors = [], []
+    for folder, _dirs, files in os.walk(root, topdown=False, onerror=errors.append):
+        for name in files:
+            path = os.path.join(folder, name)
+            try:
+                st = os.stat(path)
+            except OSError as e:
+                errors.append(e)
+                continue
+            found.append((st.st_mtime, st.st_size, path))
+        if prune and not files and folder != str(root):
+            try:
+                os.rmdir(folder)  # the OS refuses one that holds something
+            except OSError:
+                pass
+    return found, all(isinstance(e, FileNotFoundError) for e in errors)
+
+
 def _evict_walk(root: Path) -> None:
-    """Oldest-first eviction to bring the tree back under _MAX_BYTES.
+    """Oldest-first eviction to _EVICT_TO of _MAX_BYTES if the tree is over it, and the
+    size `_evict_if_oversize` counts on from here. The total of a walk that could not read everything
+    is too low to count on, so it counts as what a full cache is evicted to. The next walk then
+    comes a tenth of the cap later, not at the next chance: one folder that nobody can read
+    would cost a walk every interval for ever.
 
     Fail-quiet toward NOT evicting: an OSError here must never fail a request
     that is otherwise serviceable."""
-    try:
-        entries = []
-        total = 0
-        for p in root.rglob("*"):
-            if p.is_file():
-                try:
-                    st = p.stat()
-                except OSError:
-                    continue
-                entries.append((st.st_mtime, st.st_size, p))
-                total += st.st_size
-        if total <= _MAX_BYTES:
-            return
+    global _walked
+    began = _net_stored  # before the listing: what is stored during it is counted on top
+    entries, whole = _entries(root, prune=True)
+    total = sum(size for _mtime, size, _path in entries)
+    evicted = 0
+    if total > _MAX_BYTES:
         entries.sort(key=lambda t: t[0])
-        evicted = 0
-        for _mtime, size, p in entries:
-            if total <= _MAX_BYTES:
+        for _mtime, size, path in entries:
+            if total <= _MAX_BYTES * _EVICT_TO:
                 break
             try:
-                p.unlink()
+                os.unlink(path)
                 total -= size
                 evicted += 1
             except OSError:
                 continue
-        if evicted:
-            # Counter flush. `evictions` was the ONE _STATS mutation of eight
-            # that ran unlocked, so it lost updates under concurrent misses --
-            # and it is precisely the field that diagnoses cap-thrash (an
-            # evict->refetch loop turns this cache from an egress SAVER into an
-            # amplifier), which is what guard-3992 in the module docstring asks
-            # these counters to make visible.
-            # The lock is taken for the counter ONLY, never across the
-            # rglob+stat+unlink walk above: holding a mutex across filesystem
-            # I/O is the guard-1965 hazard, and it is the same line the sibling
-            # WM fix () drew when it kept store I/O outside wm_lock.
-            with _LOCK:
-                _STATS["evictions"] += evicted
-    except OSError:
-        return
+    _walked = (root, total if whole else _MAX_BYTES * _EVICT_TO, began)
+    if evicted:
+        # Counter flush. `evictions` was the ONE _STATS mutation of eight
+        # that ran unlocked, so it lost updates under concurrent misses --
+        # and it is precisely the field that diagnoses cap-thrash (an
+        # evict->refetch loop turns this cache from an egress SAVER into an
+        # amplifier), which is what guard-3992 in the module docstring asks
+        # these counters to make visible.
+        # The lock is taken for the counter ONLY, never across the
+        # listing+stat+unlink walk above: holding a mutex across filesystem
+        # I/O is the guard-1965 hazard, and it is the same line the sibling
+        # WM fix () drew when it kept store I/O outside wm_lock.
+        with _LOCK:
+            _STATS["evictions"] += evicted
 
 
 def _fetch_from_s3(key: str, etag: str, project_root: Path) -> Optional[bytes]:
@@ -269,10 +303,10 @@ def _purge_superseded(dest: Path) -> None:
     have been. Fail-quiet throughout — a purge failure must never fail a request
     that was already served correctly.
 
-    `.tmp*` siblings are skipped: another process's `os.replace` may be in
-    flight, and deleting its staging file would turn a correct write into a
-    silent loss.
+    `.tmp*` siblings are skipped: another thread may be about to publish one,
+    and deleting its staging file would turn a correct write into a silent loss.
     """
+    global _net_stored
     purged = 0
     reclaimed = 0
     try:
@@ -292,24 +326,43 @@ def _purge_superseded(dest: Path) -> None:
         with _LOCK:
             _STATS["superseded_purged"] += purged
             _STATS["superseded_bytes_reclaimed"] += reclaimed
+            _net_stored -= reclaimed
 
 
 def _store(root: Path, key: str, etag: str, body: bytes) -> None:
     """Write the entry atomically. Fail-quiet: a cache that cannot persist
-    still served a correct body this request."""
+    still served a correct body this request.
+
+    Many callers miss a new version at the same moment, all in this process, so each
+    writer stages under a name of its own. Under one shared name a writer published the
+    file another had just opened anew, and until that one had written it all, every hit
+    was a body cut short under a right etag (28 of 600 in a trial, g-353-13867). The
+    first entry stands and link() refuses the next, so a version is counted once."""
+    global _net_stored
     dest = _entry_path(root, key, etag)
-    tmp = dest.with_name(dest.name + f".tmp{os.getpid()}")
+    tmp = None
     try:
         assert_not_cruft(dest.parent, "mkdir (object-cache entry)")
         dest.parent.mkdir(parents=True, exist_ok=True)
-        tmp.write_bytes(body)
-        os.replace(tmp, dest)
-    except OSError:
+        fd, tmp = tempfile.mkstemp(dir=dest.parent, prefix=dest.name + ".tmp")
+        with os.fdopen(fd, "wb") as f:
+            f.write(body)
         try:
-            tmp.unlink()
+            os.link(tmp, dest)
+        except FileExistsError:
+            return
         except OSError:
-            pass
+            os.replace(tmp, dest)  # a file system without hard links
+    except OSError:
         return
+    finally:
+        if tmp:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+    with _LOCK:
+        _net_stored += len(body)
     # Reclaim BEFORE the cap check: purging garbage is free and often removes
     # the pressure entirely, so evicting live entries first would be backwards.
     _purge_superseded(dest)
@@ -372,18 +425,9 @@ def cache_stats(ctx) -> Response:
     s["uptime_s"] = round(time.time() - s["started_at"], 1)
     s["max_bytes"] = _MAX_BYTES
     try:
-        root = _cache_root(ctx)
-        n = 0
-        total = 0
-        for p in root.rglob("*"):
-            if p.is_file():
-                n += 1
-                try:
-                    total += p.stat().st_size
-                except OSError:
-                    pass
-        s["entries"] = n
-        s["bytes_on_disk"] = total
+        entries, _whole = _entries(_cache_root(ctx))
+        s["entries"] = len(entries)
+        s["bytes_on_disk"] = sum(size for _mtime, size, _path in entries)
     except OSError:
         s["entries"] = None
         s["bytes_on_disk"] = None

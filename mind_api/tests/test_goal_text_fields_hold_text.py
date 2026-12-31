@@ -204,7 +204,6 @@ def test_search_answers_past_a_broken_record(running_daemon, field, param, needl
 
 def _searches():
     import aspirations
-    from gates.residual_work import find_existing_successor
     from src.endpoints import aspirations_write as daemon
     return {
         "daemon-unblock": ("Unblock: fix the gate for g-001-05", lambda items:
@@ -212,12 +211,10 @@ def _searches():
         "cli-unblock": ("Unblock: fix the gate for g-001-05", lambda items:
                         aspirations._find_existing_unblock_for(
                             items, "g-001-05", "gate", also_scan_agent=False)),
-        "successor": ("Residual: finish g-001-05", lambda items:
-                      find_existing_successor(items, "g-001-05")),
     }
 
 
-@pytest.mark.parametrize("name", ["daemon-unblock", "cli-unblock", "successor"])
+@pytest.mark.parametrize("name", ["daemon-unblock", "cli-unblock"])
 @pytest.mark.parametrize("field", ["title", "description"])
 def test_a_duplicate_search_passes_a_broken_record_and_finds_the_next(capsys, name, field):
     title, search = _searches()[name]

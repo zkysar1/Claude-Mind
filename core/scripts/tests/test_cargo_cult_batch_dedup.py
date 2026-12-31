@@ -187,13 +187,13 @@ def _run_audit(monkeypatch, mod, dry_run=False):
 def test_audit_refreshes_an_open_batch_instead_of_filing_another(monkeypatch, tmp_path, capsys):
     # : an OPEN batch no longer keeps its stale table forever. The dedup
     # finds it open, so cmd_audit_all REFRESHES it in place (append the current
-    # ranking) instead of filing a duplicate. The refresh writer is the same
-    # goal-field-append path the rebase batch uses, mocked here.
+    # ranking) instead of filing a duplicate. The refresh writer is
+    # _append_to_batch, mocked here and tested below.
     mod = _load_module()
     _queues(monkeypatch, mod, tmp_path, [_batch(mod, "g-old-open", "pending", 80)])
     appended = []
     monkeypatch.setattr(
-        mod, "_append_to_rebase_batch",
+        mod, "_append_to_batch",
         lambda batch_id, source, marker, text: appended.append(
             (batch_id, source, marker, text)) or True)
     rc, filed, gate = _run_audit(monkeypatch, mod)
@@ -218,7 +218,7 @@ def test_audit_refresh_is_a_noop_when_the_ranking_is_unchanged(monkeypatch, tmp_
     mod = _load_module()
     _queues(monkeypatch, mod, tmp_path, [_batch(mod, "g-old-open", "pending", 80)])
     monkeypatch.setattr(
-        mod, "_append_to_rebase_batch",
+        mod, "_append_to_batch",
         lambda batch_id, source, marker, text: False)  # marker already present
     rc, filed, gate = _run_audit(monkeypatch, mod)
     assert rc == 0
@@ -227,6 +227,33 @@ def test_audit_refresh_is_a_noop_when_the_ranking_is_unchanged(monkeypatch, tmp_
     assert "current ranking already listed" in out, out
     extra = gate[-1]["extra"]
     assert extra["decision_path"] == "audit-all-refresh-noop", extra
+
+
+def test_append_to_batch_runs_goal_field_append_and_reads_changed(monkeypatch, capsys):
+    mod = _load_module()
+    seen = []
+
+    class _Done:
+        def __init__(self, rc, out="", err=""):
+            self.returncode, self.stdout, self.stderr = rc, out, err
+
+    replies = [_Done(0, '{"ok": true, "changed": true}'),
+               _Done(0, '{"ok": true, "changed": false}'),
+               _Done(9, "", "refusing to write: concurrent append")]
+
+    def fake_run(cmd, **kw):
+        seen.append(cmd)
+        return replies.pop(0)
+
+    monkeypatch.setattr(mod.subprocess, "run", fake_run)
+    args = ("g-old-open", "world", "audit-all-refresh-1", "ROWS x")
+    assert mod._append_to_batch(*args) is True      # written
+    assert mod._append_to_batch(*args) is False     # marker already there
+    assert mod._append_to_batch(*args) is None      # failed
+    assert seen[0][1].endswith("goal-field-append.py")
+    assert seen[0][2:] == ["--source", "world", "g-old-open", "description",
+                           "audit-all-refresh-1", "ROWS x"]
+    assert "batch append failed (rc=9)" in capsys.readouterr().err
 
 
 def test_a_dry_run_still_ranks_while_a_batch_is_open(monkeypatch, tmp_path, capsys):
@@ -247,6 +274,18 @@ def test_audit_files_when_the_last_batch_closed_long_ago(monkeypatch, tmp_path):
     rc, filed, _ = _run_audit(monkeypatch, mod)
     assert rc == 0
     assert len(filed) == 1 and filed[0]["title"] == mod.BATCH_AUDIT_TITLE, filed
+
+
+# ---- the per-goal "Extend interval" Idea ----
+
+def test_a_closed_idea_does_not_gate_the_next_one_and_an_open_one_does():
+    # The skip of closed goals is deliberate: a rebuilt streak is a new finding.
+    mod = _load_module()
+    title = "Idea: Extend interval for g-999-01"
+    for status, gated in (("completed", None), ("skipped", None), ("expired", None),
+                          ("pending", "g-1"), ("in-progress", "g-1"), ("blocked", "g-1")):
+        asp = {"goals": [{"id": "g-1", "title": title, "status": status}]}
+        assert mod.already_filed(asp, title) == gated, status
 
 
 # ---- one check, one title ----

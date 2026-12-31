@@ -38,6 +38,7 @@ PROFILE = "loop-profile-get.sh"
 INIT = "init-mind.sh zed"
 PERSONA = "session-persona-set.sh true"
 KEPT = "body-manners.sh kept"
+HOME = "body-manners.sh home-files"
 FIRST = "body-manners.sh first"
 
 
@@ -48,7 +49,7 @@ def _stub(path: Path, body: str) -> None:
 
 @pytest.fixture
 def hand(tmp_path):
-    """hand(args, stop=, profiles=, init_rc=, persona_rc=) -> (result, the calls it made in order)."""
+    """hand(args, stop=, profiles=, init_rc=, persona_rc=, v2=) -> (result, the calls it made in order)."""
     stubs, root, order = tmp_path / "stubs", tmp_path / "root", tmp_path / "order.log"
     stubs.mkdir()
     (root / "core" / "scripts").mkdir(parents=True)
@@ -59,17 +60,20 @@ def hand(tmp_path):
           'N=$(grep -c "^loop-profile-get.sh" "$ORDER_FILE"); echo "$FAKE_PROFILES" | cut -d, -f"$N" -s\n')
     _stub(stubs / "init-mind.sh", 'echo "=== Full initialization complete ==="; exit "$FAKE_INIT_RC"\n')
     _stub(stubs / "body-manners.sh", 'if [ "$1" = first ]; then printf "%s" "$FAKE_FIRST"; exit 1; fi\n'
+                                     'if [ "$1" = home-files ]; then echo "- a planted home line"; exit 1; fi\n'
                                      'echo "WHAT YOU KEPT FROM BEFORE (newest first):"; echo "- a planted line"; exit 1\n')
     _stub(stubs / "session-persona-set.sh", 'echo "persona-active: $1"; exit "$FAKE_PERSONA_RC"\n')
 
     def go(args=("--agent", "zed"), stop=False, profiles=("game-character", "game-character"), init_rc=0,
-           persona_rc=0, ambient=None, first=""):
+           persona_rc=0, ambient=None, first="", v2=None):
         env = {"PATH": os.environ.get("PATH", ""), "HOME": os.environ.get("HOME", ""), "STORAGE_BACKEND": "local",
                "START_SCRIPTS_DIR": str(stubs), "ORDER_FILE": str(order), "FAKE_STOP_RC": "0" if stop else "1",
                "FAKE_PROFILES": ",".join(profiles) + ",", "FAKE_INIT_RC": str(init_rc),
                "FAKE_PERSONA_RC": str(persona_rc), "FAKE_FIRST": first}
         if ambient:
             env["MIND_AGENT"] = ambient
+        if v2 is not None:
+            env["V2_ENABLED"] = v2
         done = subprocess.run([BASH, str(root / "core" / "scripts" / SCRIPT.name), *args], capture_output=True,
                               text=True, encoding="utf-8", env=env, cwd=str(tmp_path), timeout=60)
         rows = order.read_text().splitlines() if order.exists() else []
@@ -103,7 +107,7 @@ def test_a_game_character_is_handed_to_its_loop_after_init_and_persona(hand):
 def test_a_fleet_mind_is_handed_to_boot_which_runs_init_and_persona_itself(hand):
     done, calls = hand(profiles=("fleet",))
     assert _marker(done) == BOOT
-    assert calls == [SIGNAL, PROFILE, KEPT, FIRST]
+    assert calls == [SIGNAL, PROFILE, KEPT, HOME, FIRST]
 
 
 def test_the_kept_lines_are_printed_at_every_start_of_the_one_loop_ahead_of_its_marker(hand):
@@ -116,6 +120,7 @@ def test_the_kept_lines_are_printed_at_every_start_of_the_one_loop_ahead_of_its_
 def test_the_small_loop_is_not_handed_the_kept_lines_twice(hand):
     done, calls = hand()
     assert "- a planted line" not in done.stdout and KEPT not in calls
+    assert "- a planted home line" not in done.stdout and HOME not in calls
 
 
 def test_a_first_aspire_that_is_due_is_asked_for_ahead_of_boot(hand):
@@ -126,7 +131,7 @@ def test_a_first_aspire_that_is_due_is_asked_for_ahead_of_boot(hand):
     ahead, then, boot = action.partition(" 2. Then ")
     assert ahead.startswith("NEXT ACTION REQUIRED: 1. Send the ONE aspire that FIRST asks for above") and then
     assert (complete, "NEXT ACTION REQUIRED: " + boot) == BOOT  # the rest of the marker is the one of every other start
-    assert done.stdout.endswith(f"- a planted line\n{asked}\n{complete}\n{action}\n")
+    assert done.stdout.endswith(f"- a planted line\n- a planted home line\n{asked}\n{complete}\n{action}\n")
 
 
 @pytest.mark.parametrize("kw,ran", [
@@ -138,7 +143,7 @@ def test_a_first_aspire_that_is_due_is_asked_for_ahead_of_boot(hand):
 def test_a_game_character_whose_step_did_not_land_falls_back_to_boot(hand, kw, ran):
     done, calls = hand(**kw)
     assert _marker(done) == BOOT
-    assert calls == ran + [KEPT, FIRST]
+    assert calls == ran + [KEPT, HOME, FIRST]
 
 
 def test_the_named_agent_wins_over_the_ambient_one(hand):

@@ -81,7 +81,7 @@ stderr.
 resolution-filter (match content AND 50-char lookahead), dedup
 against active + sibling-completed titles via
 `agents/<agent>/session/aspirations-compact.json`, goal JSON assembly
-(cognitive-primitive prefix per priority), dispatch via
+(one MEDIUM goal per text at most, so intake parks it), dispatch via
 `aspirations-add-goal.sh`, emits `findings_count=N created=M` for
 downstream accounting.
 

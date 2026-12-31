@@ -1,9 +1,9 @@
 """work-discovery-file.py: one call files an sq-013 discovery and logs it (LLM-reduction item 416).
 
-The sq-013 handler had the model type the goal's fixed fields, look its priority and
-origin_signal kind up in two tables, file it through aspirations-add-goal.sh, read the id back
-and type the evolution-log row. These tests pin the script that replaces that: the table
-lookups, every gap named before any call, aspirations-add-goal.sh's refusals and exit code
+The sq-013 handler had the model type the goal's fixed fields, look its origin_signal kind up in
+a table, file it through aspirations-add-goal.sh, read the id back and type the evolution-log
+row. These tests pin the script that replaces that: the table lookup, a priority that is the
+caller's and never the type's, every gap named before any call, aspirations-add-goal.sh's refusals and exit code
 passed through word for word, and no log row unless the reply names the new goal. The wrappers
 are an injected recording fake, so nothing here reaches a daemon or a governed store.
 """
@@ -79,12 +79,13 @@ def run(fake, body, extra, capsys):
     return rc, json.loads(capsys.readouterr().out), err.getvalue()
 
 
-@pytest.mark.parametrize("dtype,priority,kind", [
-    ("dependency", "HIGH", "unblock"), ("requirement", "HIGH", "maintain"),
-    ("fix", "HIGH", "maintain"), ("follow-up", "MEDIUM", "investigate"),
-    ("capability_gap", "MEDIUM", "investigate"), ("opportunity", "LOW", "idea"),
+@pytest.mark.parametrize("dtype,kind", [
+    ("dependency", "maintain"), ("requirement", "maintain"), ("fix", "maintain"),
+    ("follow-up", "investigate"), ("capability_gap", "investigate"), ("opportunity", "idea"),
 ])
-def test_each_type_files_its_priority_and_default_origin_kind_then_logs(capsys, dtype, priority, kind):
+def test_every_type_files_medium_with_its_default_origin_kind_then_logs(capsys, dtype, kind):
+    """No type stands for HIGH: 64 of 139 fixes in 72 h were filed HIGH only because the old table
+    said so, and HIGH is the word that skips the intake check (measured 2026-12-26)."""
     fake = Fake()
     rc, out, err = run(fake, judged(), ["--type", dtype, "--tag", "g-042-07-retry"], capsys)
     assert rc == 0 and out["result"] == "filed" and out["goal_id"] == "g-042-11"
@@ -93,7 +94,7 @@ def test_each_type_files_its_priority_and_default_origin_kind_then_logs(capsys, 
     script, args, stdin = fake.calls[0]
     assert args == ["--source", "world", "asp-042"]
     sent = json.loads(stdin)
-    assert sent == dict(judged(), status="pending", priority=priority, discovered_by="g-042-07",
+    assert sent == dict(judged(), status="pending", priority="MEDIUM", discovered_by="g-042-07",
                         discovery_type=dtype, origin_signal=f"{kind}:g-042-07-retry")
     row = json.loads(fake.calls[1][2])
     assert row == {"event": "spark", "date": "2026-12-22",
@@ -101,21 +102,49 @@ def test_each_type_files_its_priority_and_default_origin_kind_then_logs(capsys, 
                               "Add a retry budget to the deploy probe \u2192 asp-042"}
 
 
-@pytest.mark.parametrize("dtype,kind", [("requirement", "unblock"), ("fix", "unblock"),
-                                        ("follow-up", "idea"), ("capability_gap", "idea")])
+@pytest.mark.parametrize("dtype,kind", [("follow-up", "idea"), ("capability_gap", "idea")])
 def test_origin_kind_takes_the_tables_second_choice(capsys, dtype, kind):
     fake = Fake()
     rc, out, _ = run(fake, judged(), ["--type", dtype, "--tag", "t", "--origin-kind", kind], capsys)
     assert rc == 0 and json.loads(fake.calls[0][2])["origin_signal"] == f"{kind}:t"
 
 
-@pytest.mark.parametrize("dtype,kind", [("dependency", "maintain"), ("opportunity", "investigate"),
-                                        ("fix", "idea"), ("follow-up", "unblock")])
+@pytest.mark.parametrize("dtype,kind", [("dependency", "investigate"), ("opportunity", "investigate"),
+                                        ("fix", "idea"), ("follow-up", "maintain")])
 def test_a_kind_the_table_does_not_allow_is_refused_with_no_call(capsys, dtype, kind):
     fake = Fake()
     rc, out, _ = run(fake, judged(), ["--type", dtype, "--tag", "t", "--origin-kind", kind], capsys)
     assert rc == 2 and out["result"] == "refused" and fake.calls == []
     assert any(e.startswith("--origin-kind:") and dtype in e for e in out["errors"])
+
+
+def test_unblock_is_not_a_kind_a_caller_can_ask_for(capsys):
+    """An unblock: head commits a goal at any priority, so it cannot be had for the asking."""
+    assert not any("unblock" in kinds for kinds in wdf.TABLE.values())
+    with pytest.raises(SystemExit):
+        wdf.main(BASE + ["--type", "fix", "--tag", "t", "--origin-kind", "unblock"],
+                 stdin=json.dumps(judged()), runner=Fake(), today=TODAY, err=io.StringIO())
+    capsys.readouterr()
+
+
+@pytest.mark.parametrize("dtype,priority", [("fix", "HIGH"), ("fix", "LOW"), ("opportunity", "HIGH"),
+                                            ("follow-up", "HIGH"), ("requirement", "MEDIUM")])
+def test_the_priority_is_the_callers_whatever_the_type(capsys, dtype, priority):
+    fake = Fake()
+    rc, out, _ = run(fake, judged(), ["--type", dtype, "--tag", "t", "--priority", priority], capsys)
+    assert rc == 0 and out["priority"] == priority
+    assert json.loads(fake.calls[0][2])["priority"] == priority
+
+
+@pytest.mark.parametrize("extra,status", [([], "candidate"), (["--priority", "LOW"], "candidate"),
+                                          (["--priority", "HIGH"], "pending")])
+def test_a_fix_is_kept_as_an_idea_unless_the_caller_says_it_is_needed_now(capsys, extra, status):
+    """Through the real door: only the caller's own HIGH puts a discovery into the queue."""
+    from gates.intake_route import load_config, route_intake
+    config = load_config(PROJECT_ROOT)
+    assert config["enabled"]
+    _, out, _ = run(Fake(), judged(), ["--type", "fix", "--tag", "t", "--dry-run", *extra], capsys)
+    assert route_intake(out["goal"], config=config, user_context=False) == status
 
 
 def test_every_gap_is_named_at_once_and_nothing_is_called(capsys):
@@ -223,6 +252,8 @@ def test_the_handler_files_through_the_script_and_keeps_its_judgement_steps():
     assert "aspirations-add-goal.sh" in text           # checklist Q2 item 9 names the gated writer
     assert "`candidate`" in text and "never re-file" in text
     assert "5.5. **Quality gate" in text and "blocked_by" in text
+    assert "--priority HIGH" in text                   # the only way a reader learns of the option
+    assert "needed now" in text                        # and of what HIGH means
     # The tables and the fixed fields moved into the script.
     assert "`opportunity` → `LOW`" not in text and "`status`: `pending`" not in text
     assert "`discovered_by`: the completed goal ID" not in text
@@ -272,6 +303,18 @@ def test_premise_carry_wires_blocked_by_edge_on_origin(capsys):
     append_call = fake.calls[3]
     assert append_call[0] == "goal-field-append.sh"
     assert "g-042-11" in append_call[1][-1]  # the note text is the last arg
+
+
+def test_a_goal_that_an_open_goal_waits_for_is_committed_at_any_priority(capsys):
+    """The wired origin cannot go on while the new goal is parked, so the edge and the head that
+    intake commits come together. Read through the real door."""
+    from gates.intake_route import load_config, route_intake
+    config = load_config(PROJECT_ROOT)
+    for extra, kind, status in (({"premise_carry": "g-042-07"}, "unblock", "pending"),
+                                ({}, "maintain", "candidate")):
+        _, out, _ = run(Fake(), judged(**extra), ["--type", "dependency", "--tag", "t", "--dry-run"], capsys)
+        assert (out["goal"]["priority"], out["goal"]["origin_signal"]) == ("MEDIUM", f"{kind}:t")
+        assert route_intake(out["goal"], config=config, user_context=False) == status
 
 
 def test_premise_carry_appends_to_existing_blocked_by(capsys):

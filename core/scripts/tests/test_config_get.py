@@ -357,4 +357,45 @@ def test_evolve_tuning_calls_modifiable_and_keeps_fallback():
     assert ("Bash: config-get.sh --modifiable tree memory-pipeline aspirations "
             "skill-gaps evolution-triggers") in step
     assert "meta-read.sh config-overrides.yaml" in step
-    assert "Write override via meta-set.sh" in step
+    assert "Bash: config-set.sh {file} {path} {new_value}" in step
+
+
+# --- evolve 0.5b: one key, not the whole tree.yaml (LLM-reduction item 583) ----
+
+def _evolve_0_5b():
+    text = (REPO / ".claude" / "skills" / "aspirations-evolve" / "SKILL.md").read_text(
+        encoding="utf-8")
+    return text[text.index("0.5b. **Structural"):text.index("0.7. **Meta-Strategy Evaluation**")]
+
+
+def test_evolve_structural_gate_reads_the_one_key():
+    step = _evolve_0_5b()
+    assert ("Bash: config-get.sh tree structural_modifiable.l1_domains.requires_user_approval"
+            in step)
+    assert "IF exit 2 OR value is not true: SKIP — feature disabled or misconfigured" in step
+    assert "Read core/config/tree.yaml" not in step
+    # The gate still comes before the fleet pending-question guard.
+    assert step.index("config-get.sh tree ") < step.index("pending-questions-read.sh --all-agents")
+
+
+def test_shipped_tree_yaml_answers_the_evolve_key_true():
+    import _config_overlay
+    import yaml
+    with open(_config_overlay.CONFIG_DIR / "tree.yaml", encoding="utf-8") as f:
+        tree = yaml.safe_load(f)
+    key = "structural_modifiable.l1_domains.requires_user_approval"
+    out = cg.get("tree.yaml", [key], load=lambda n: (tree, False))
+    assert out["values"][key] is True and out["missing"] == []
+
+
+def test_evolve_key_missing_or_unreadable_never_reads_true(dirs, capsys):
+    """A block that is gone reads null (the SKIP); a file that can't be parsed exits 2."""
+    conf, _ = dirs
+    key = "structural_modifiable.l1_domains.requires_user_approval"
+    (conf / "tree.yaml").write_text("config:\n  K_max: 4\n", encoding="utf-8")
+    assert cg.main(["tree", key]) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["values"][key] is None and out["missing"] == [key]
+    (conf / "tree.yaml").write_text("structural_modifiable: [unclosed\n", encoding="utf-8")
+    assert cg.main(["tree", key]) == 2
+    assert "error" in json.loads(capsys.readouterr().out)

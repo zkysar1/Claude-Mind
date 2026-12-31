@@ -30,6 +30,12 @@
 ROOT="$(git rev-parse --show-toplevel 2>/dev/null)" || exit 0
 [ -n "$ROOT" ] || exit 0
 
+# A conflicted merge finished by git commit runs no post-merge hook (g-399-08).
+if git -C "$ROOT" rev-parse -q --verify 'HEAD^2' >/dev/null 2>&1 \
+   && [ -f "$ROOT/core/scripts/untrack-restore-after-merge.sh" ]; then
+    ( cd "$ROOT" && bash core/scripts/untrack-restore-after-merge.sh 'HEAD^1' ) || true
+fi
+
 # Never restart a daemon from a LINKED WORKTREE (g-115-14294). core.hooksPath is
 # relative, so git runs this hook inside a worktree too, with ROOT = the
 # worktree. A restart there starts a second daemon rooted in that scratch tree

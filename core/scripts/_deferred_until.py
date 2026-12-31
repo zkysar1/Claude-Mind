@@ -19,6 +19,8 @@ Its readers must agree on that precedence, so they share this one function:
     ``deferred_parked`` so the suppression stays visible (g-001-183).
   - ``groom.py``: a promote of a candidate whose date is still ahead is refused, and the bite
     leaves it out of ``promote_order`` (g-353-13519).
+  - ``_wake_timers.py``: a deferred goal wakes at the date while it is ahead, else when its defer
+    text ends (g-353-13847).
 
 Before g-115-14202 both sweeps skipped any goal that carried the field, past or
 future. A goal whose date had passed was then held by its defer text for up to the

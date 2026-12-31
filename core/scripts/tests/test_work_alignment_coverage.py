@@ -262,3 +262,12 @@ def test_skills_read_the_scripts_facts():
     select = (REPO / ".claude/skills/aspirations-select/SKILL.md").read_text(encoding="utf-8")
     amb = select[select.index("# Ambition check"):select.index("### No-Goals Path")]
     assert "sprint_scope.count" in amb and "on its error count by hand" in amb and "small_count" not in amb
+
+
+def test_one_stored_non_text_value_does_not_stop_the_priority_check(wa):
+    aspirations = [{"id": "asp-1", "title": None, "description": {"value": "x"},
+                    "goals": [{"id": "g-1-1", "title": None},
+                              {"id": "g-1-2", "title": {"value": "nested"}},
+                              {"id": "g-1-3", "title": "Deploy pipeline hardening pass"}]}]
+    assert wa.match_priority("Deploy pipeline hardening", aspirations) is True
+    assert wa.match_priority("Customer billing exports", aspirations) is False

@@ -744,8 +744,8 @@ def _holder_transcript_verdict(sid: str, fresh_minutes: float, now: dt.datetime,
                                zakcode_home: Optional[str] = None) -> Dict[str, Any]:
     """Is the session that holds a claim demonstrably ALIVE on THIS box?
 
-    Reads the holder's own transcript — the Claude Code `<sid>.jsonl` under the
-    project's transcripts dir, else the zakcode `sessions/<sid>.json` document —
+    Reads the holder's own transcript — the Claude Code `<sid>.jsonl` in any of this
+    machine's settings folders, else the zakcode `sessions/<sid>.json` document —
     through the same readers recovery-gate's Path D veto uses
     (assistant-turn-freshness.py), and returns one of:
 
@@ -770,11 +770,10 @@ def _holder_transcript_verdict(sid: str, fresh_minutes: float, now: dt.datetime,
         return out
     try:
         atf = _assistant_turn_freshness_module()
-        tdir = Path(transcripts_dir) if transcripts_dir else atf.default_transcripts_dir(PROJECT_ROOT)
-        path = tdir / f"{sid}.jsonl"
+        path = atf.claude_record(sid, transcripts_dir)
         reader = atf.newest_assistant_timestamp
         source = "claude-code"
-        if not path.is_file():
+        if path is None:
             zdoc = atf.zakcode_session_doc(sid, PROJECT_ROOT, zakcode_home)
             if zdoc is None:
                 return out
@@ -1891,9 +1890,9 @@ def _announce_release(goal_id: str, source: str, agent: str,
 # has landed, so no read can hold a release up, and a goal-evidence read made in
 # the same run is reused (_BOARD_WINDOW_CACHE), so a run still makes one.
 
-# First words of the finding. They open its headline (the insight-trigger sweep
-# splices that line into the goal it files) and are the marker the counter looks
-# for, so a goal gets one finding per 24 h however many times it is released.
+# First words of the finding. They open its headline and are the marker the
+# counter looks for, so a goal gets one finding per 24 h however many times it is
+# released.
 _REPEAT_FINDING_HEAD = "REPEAT RELEASE: "
 
 
@@ -1946,11 +1945,10 @@ def _post_repeat_release_finding(goal_id: str, source: str, agent: str,
 
     It goes to the goal's intended_agent, else to the sweeping agent (on the
     claimed path that is the claim's holder: _query_claimed_goals returns only
-    this agent's claims; an aspiration carries no lane-owner field to use). It
-    carries an action_type, so the insight-trigger sweep files it as a goal
-    (g-115-11989: a requires_action_by with no action_type is dropped), and an
-    affects tag, so a goal that closes in the meantime is not chased (that sweep
-    re-probes the target) and the filed goal inherits the goal's priority.
+    this agent's claims; an aspiration carries no lane-owner field to use). An
+    intended agent's board triage lists it by the requires_action_by tag. Triage
+    skips what the reading agent wrote itself (board.md, "What no scan lists"), so
+    one to the sweeping agent is the record beside the goal's release post.
 
     FAIL-OPEN: the release has ALREADY landed; a board failure here must never
     be reported as a failed release. The failure is returned on the record."""

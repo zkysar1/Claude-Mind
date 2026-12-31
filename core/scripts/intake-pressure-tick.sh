@@ -4,11 +4,10 @@
 #
 # intake_pressure.py measures how many days of executable work the world queue
 # holds at the fleet's measured completion rate, and publishes ONE reading for the
-# fleet: world/readings/intake-pressure.json. Two consumers read it and nothing
-# else writes it: the intake gate (gates/intake_route.py) parks optional
-# self-generated goals as candidates while it says `pressured`, and groom.py holds
-# non-HIGH promotes to promote_cap_under_pressure (a strategic-focus lane's own
-# candidate is judged on that lane's queue instead: focus_lane_relief, §3a).
+# fleet: world/readings/intake-pressure.json. Nothing else writes it. groom.py
+# promotes no non-HIGH candidate while it says `pressured` (a strategic-focus
+# lane's own candidate is judged on that lane's queue instead: focus_lane_relief,
+# §3a), and sizes a firing's cap by what the queue is short of its target.
 #
 # This tick only ASKS. `ensure` measures only when the SHARED reading is older than
 # candidate_tier.pressure.recompute_hours (rb-100332), so N boxes ticking cost N

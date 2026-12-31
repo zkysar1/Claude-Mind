@@ -230,7 +230,8 @@ def test_the_pins_would_catch_the_cli_banner_served_to_a_resident(monkeypatch, t
 
 # --- what a Mind with a body kept (, bar R12) ------------------------------------------------------------
 
-PLANTED = "- 2026-12-21: an aspire only walks me there, so greet with say"
+PLANTED = "- 2026-12-21: an aspire only walks me there, so greet with say (no body-log entry)"
+_PLANTED_TITLE = "an aspire only walks me there, so greet with say"
 
 
 def _plant_kept_line(monkeypatch, tmp_path, body=True):
@@ -243,7 +244,7 @@ def _plant_kept_line(monkeypatch, tmp_path, body=True):
     monkeypatch.setattr(body_manners, "project_root", lambda: root)
     (tmp_path / "world").mkdir(exist_ok=True)
     (tmp_path / "world" / "reasoning-bank.jsonl").write_text(json.dumps(
-        {"id": "rb-1", "title": PLANTED.split(": ", 1)[1], "tags": ["kept-line"], "status": "active",
+        {"id": "rb-1", "title": _PLANTED_TITLE, "tags": ["kept-line"], "status": "active",
          "encoded_by": "residentagent", "created": "2026-12-21T10:00:00"}) + "\n", encoding="utf-8")
 
 

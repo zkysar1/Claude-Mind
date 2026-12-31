@@ -313,7 +313,10 @@ def _sandbox(tmp_path, state_script):
 
 
 def _run_init_mind(script, check_rc=0):
-    env = dict(os.environ, STUB_CHECK_RC=str(check_rc))
+    # The stub _paths.sh sets neither folder. A runner that sourced the real one (run-scoped-suite.sh)
+    # exports both, and init-mind.sh then sees a filled world and skips its validate-paths.sh call.
+    env = {k: v for k, v in os.environ.items() if k not in ("WORLD_DIR", "META_DIR")}
+    env["STUB_CHECK_RC"] = str(check_rc)
     return subprocess.run([BASH, script.as_posix(), "a1"], env=env,
                           capture_output=True, text=True, timeout=120)
 

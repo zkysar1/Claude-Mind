@@ -47,6 +47,7 @@ except ImportError:
     sys.exit(1)
 
 from _paths import WORLD_DIR, AGENT_DIR, CONFIG_DIR
+from _goal_fields import with_text_fields
 from _ranking_summary import recurring_counts
 from _runtime_bash import bash_cmd
 
@@ -136,13 +137,15 @@ def match_priority(priority, aspirations):
     terms = [w for w in re.findall(r'\w+', priority_lower) if len(w) >= 3]
 
     for asp in aspirations:
+        # One stored non-text or null value must not stop the check ( class).
+        asp = with_text_fields(asp, "work-alignment")
         asp_text = " ".join([
-            asp.get("title", ""),
-            asp.get("description", ""),
+            asp.get("title") or "",
+            asp.get("description") or "",
         ]).lower()
         # Also check goal titles
         for goal in asp.get("goals", []):
-            asp_text += " " + goal.get("title", "").lower()
+            asp_text += " " + (with_text_fields(goal, "work-alignment").get("title") or "").lower()
 
         # Match if at least half of the key terms appear
         if terms:

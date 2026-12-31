@@ -128,6 +128,7 @@ from gates.origin_signal import evaluate as _origin_signal_eval  # noqa: E402
 from gates.aspiration_plan import evaluate as _aspiration_plan_eval  # noqa: E402
 from gates.aspiration_plan import DEFAULT_CONFIG as _PLAN_DEFAULT_CONFIG  # noqa: E402
 from gates.intake_route import apply as _intake_route_apply, load_config as _intake_route_config  # noqa: E402  # 
+from gates.intake_route import parked_notice as _intake_parked_notice  # noqa: E402
 # The config readers below each parse the whole 214 KB core/config/aspirations.yaml per
 # call: 0.564 s pure-Python against 0.038 s through libyaml, identical objects (measured
 # 2026-10-28, ). _yaml_load says why it falls back.
@@ -156,9 +157,9 @@ from gates.capability import unblock_target as _unblock_target  # noqa: E402
 from gates.completion_artifact import evaluate as _completion_artifact_eval  # noqa: E402
 from gates.residual_work import (  # noqa: E402
     evaluate as _residual_work_eval,
-    find_existing_successor as _rw_find_existing_successor,
-    build_successor_goal as _rw_build_successor,
-    candidate_carrier_remedy as _rw_candidate_remedy,
+    hand_over as _hand_over,
+    reason as _residual_reason,
+    remedy as _residual_remedy,
 )
 from gates.deferred_outcomes import (  # noqa: E402  ()
     evaluate as _deferred_outcomes_eval,
@@ -177,7 +178,6 @@ from gates.goal_count_census import (  # noqa: E402
     count_goals as _census_count_goals,
     evaluate as _census_eval,
 )
-from gates.closure_evidence import owed_deferral_pairs as _owed_deferral_pairs  # noqa: E402  ()
 from gates.closure_would_block import (  # noqa: E402  (, report-only)
     GATE_ID as _CWB_GATE_ID,
     PATH_COMPLETE_BY as _CWB_PATH_COMPLETE_BY,
@@ -1081,9 +1081,8 @@ def _assert_intended_agent_vocab(goal: Dict[str, Any], *, ctx=None) -> None:
     CLI validate_goal has checked intended_agent against the live vocabulary
     since g-282-02, the daemon _validate_goal subset omits it, and under
     no-python-cli-fallback the daemon is the live write path. Measured: 5 live
-    goals carried "agent"/"reducer"/"any" — insight-trigger-sweep copied the
-    board tag requires_action_by:<x> verbatim (all normalized 2026-08-21; the
-    sweep now normalizes off-roster targets to "either" before filing).
+    goals carried "agent"/"reducer"/"any" — a board sweep (since removed) copied
+    the board tag requires_action_by:<x> verbatim (all normalized 2026-08-21).
 
     The read side tolerates off-vocab (g-115-3482 falls through to "either"),
     which is exactly why the write must refuse: the stored value misleads every
@@ -1664,7 +1663,8 @@ def _route_new_goal(ctx, goal: Dict[str, Any], source: str) -> None:
     # P7, as in Phase C.5: the stamp comes FIRST, because intake routing reads it.
     _apply_owner_provenance(goal, _request_session_mode(ctx),
                             cite_check=_owner_cite_check(ctx, source),
-                            user_context=_owner_user_context(ctx, source))
+                            user_context=_owner_user_context(ctx, source),
+                            session_dir=_request_session_dir(ctx))
     _intake_route_apply(goal, config=_intake_route_config(ctx.paths.project_root,
                                                           getattr(ctx.paths, "world", None)),
                         source=source,
@@ -2722,7 +2722,7 @@ def _run_add_goal_pipeline(ctx, goal: Dict[str, Any], source: str,
     # structured field, so with none present they degrade to narrative and the
     # executor writes the acceptance criteria at close time, when they are
     # least impartial. WARN-only and deliberately so — fast-capture paths
-    # (from-followup, watchdog probes) file thin goals on purpose, and blocking
+    # (primitive-goal-file, watchdog probes) file thin goals on purpose, and blocking
     # capture to enforce rigor loses more than it gains.
     #
     # Goals whose description ADVERTISES criteria are suppressed inside the
@@ -2818,15 +2818,17 @@ def _run_add_goal_pipeline(ctx, goal: Dict[str, Any], source: str,
     # filing as a candidate.
     _apply_owner_provenance(goal, _request_session_mode(ctx),
                             cite_check=_owner_cite_check(ctx, source, asp_id),
-                            user_context=_owner_user_context(ctx, source))
+                            user_context=_owner_user_context(ctx, source),
+                            session_dir=_request_session_dir(ctx))
 
     # === Phase C.2: intake routing (; goal-intake-management.md §3) ===
     # After the origin-signal gate, so a Layer-D auto-derived signal is the one
     # routed. Only a "candidate" verdict changes the goal, and with
     # candidate_tier.enabled false (the shipped default) nothing changes at all.
-    _intake_route_apply(goal, config=_intake_route_config(ctx.paths.project_root,
-                                                          ctx.paths.world),
-                        source=source, agent_name=ctx.paths.agent_name)
+    if _intake_route_apply(goal, config=_intake_route_config(ctx.paths.project_root,
+                                                             ctx.paths.world),
+                           source=source, agent_name=ctx.paths.agent_name) == "candidate":
+        warnings.append(_intake_parked_notice(goal, source))
 
     # === Phase C.5: goal-source default (, applied 2026-05-19) ===
     # The asp-creation pipeline in add() calls _apply_goal_source_default
@@ -2935,6 +2937,14 @@ def _run_add_goal_pipeline(ctx, goal: Dict[str, Any], source: str,
                 "(g-115-2514) — this forge goal is selectable only by an agent whose "
                 "curriculum permits allow_forge_skill (Growth+)."
             )
+
+    # === Phase D.55: no filed wait without an end () ===
+    # A goal filed with a wait never passes goal-precondition-set.py, so a wait on an event gets its
+    # time limit here. A mutation, never a refusal.
+    limited = _net_backoff.limit_new_waits(
+        goal.get("verification"), datetime.now(), recurring=bool(goal.get("recurring")))
+    if limited:
+        warnings.append(_net_backoff.limit_note(limited))
 
     # === Phase D.6: agent-queue routing blocker () ===
     # Refuse a --source agent filing whose intended_agent routes AWAY from the
@@ -3719,8 +3729,8 @@ def _run_update_goal_gates(ctx, goal_id: str, field: str, value,
                 if not isinstance(_stored_waits, list):
                     _stored_waits = []
                 for _w in _new_waits:
-                    if _w in _stored_waits:
-                        continue  # already stored as given: this write introduces nothing
+                    if _net_backoff.holds_already(_stored_waits, _w):
+                        continue  # already stored: this write introduces nothing
                     _wr = _wait_eval(goal_id, _w, goal_record=_wown)
                     _log_gate_verdict(ctx, "precondition-self-artifact", _wr, goal_id, _w,
                                       triggered=True)
@@ -3813,8 +3823,10 @@ def _run_update_goal_gates(ctx, goal_id: str, field: str, value,
                     for _w in _nb_pcs:
                         if not isinstance(_w, dict) or _w in _nb_stored:
                             continue  # already stored as given: this write introduces nothing
+                        _nb_held = next((s for s in _nb_stored if isinstance(s, dict)
+                                         and s.get("id") == _w.get("id")), None)
                         _nb_v = _net_backoff.evaluate_net_backoff(
-                            _w, _nb_history, recurring=_nb_recurring, goal_id=goal_id)
+                            _w, _nb_history, recurring=_nb_recurring, goal_id=goal_id, held=_nb_held)
                         if _nb_v.get("refuse"):
                             _net_verdicts.append(_nb_v)
         except Exception:
@@ -5952,21 +5964,13 @@ def update_goal(ctx) -> "Response":  # type: ignore[name-defined]
             # aspirations-state-update + guard-3601, honor-system). Refuses
             # status=completed when the goal's outcome_note names undone work
             # (deliberate scope narrowing — the  class: a spec on a
-            # COMPLETED record is invisible to every selector) and no LIVE
-            # carrier is cited. Accept paths: a cited pending/in-progress
-            # carrier goal id, an explicit owner decline, or the audited
-            # X-Mind-Override-Residual header. Runs in-lock because it reads
+            # COMPLETED record is invisible to every selector) and no open goal
+            # that holds it is cited, or leaves what the owner asked for with a
+            # parked one. Accept paths: a cited open goal id, an explicit owner
+            # decline, or the audited X-Mind-Override-Residual header, which
+            # alone lifts the second refusal. Runs in-lock because it reads
             # goal.outcome_note; pure regex + in-memory scans, safe here.
-            #
-            # Layer D (mirror of the defer-gate auto-Unblock above): on block,
-            # file the suggested successor UNDER THIS SAME HELD LOCK before
-            # returning the 400, so the refusal never strands the agent at
-            # the same decision point. The status flip itself is NEVER
-            # committed (we are before `goal[field] = value`); only the
-            # successor is persisted. The agent's escape is one update: cite
-            # the filed id in outcome_note ("residual carried by g-NNN-NN"),
-            # then retry the close — accept path 1 then passes against the
-            # now-live successor.
+            # It refuses and files nothing: gates/residual_work.py says why.
             if field == "status" and value == "completed":
                 rw_override = _header_override(
                     ctx, "X-Mind-Override-Residual")
@@ -5975,8 +5979,7 @@ def update_goal(ctx) -> "Response":  # type: ignore[name-defined]
                 # selected BY SOURCE: reading the agent queue unconditionally
                 # made both arguments identical on a `source=agent` close and
                 # the world queue was never loaded, so every world carrier
-                # reported live:false / status:null and the gate auto-filed
-                # duplicates for work already owned. Ported in the same change
+                # reported live:false / status:null. Ported in the same change
                 # as the CLI twin in core/scripts/aspirations.py per
                 # guard-2323 — the daemon is the LIVE path, so a CLI-only fix
                 # would have been inert in production from the moment it
@@ -6001,105 +6004,27 @@ def update_goal(ctx) -> "Response":  # type: ignore[name-defined]
                     other_items=_rw_other_items,
                     world_dir=ctx.paths.world,
                     agent_name=ctx.paths.agent_name or "",
-                    goal_priority=goal.get("priority"),
-                    goal_category=goal.get("category"),
                 )
                 if rw_result.get("would_block"):
                     # : a REFUSAL is a non-mutation. The apply
                     # above already swapped the record's outcome_note to the
-                    # INCOMING note so the gate could evaluate it — restore
-                    # the pre-call note BEFORE the Layer-D persist below
-                    # commits `items`, or the record would land carrying the
-                    # very text this gate just refused (every later plain
-                    # close refused again for it — guard-3738 carrier
-                    # pollution). Only the successor is persisted; the
-                    # caller's note simply never landed.
+                    # INCOMING note so the gate could evaluate it: put the
+                    # pre-call note back, or a later write of `items` lands the
+                    # very text this gate just refused (every later plain close
+                    # refused again for it — guard-3738 carrier pollution).
                     goal["outcome_note"] = _pre_call_note
-                    filed_successor_id = None
-                    filing_status = "not_attempted"
-                    existing = _rw_find_existing_successor(
-                        items, goal_id, _rw_other_items)
-                    if existing is not None:
-                        filing_status = (
-                            f"existing successor {existing.get('id')} "
-                            f"pending in {existing.get('_aspiration_id')} "
-                            f"({existing.get('_source')} queue, strategy="
-                            f"{existing.get('_match_strategy')}) — "
-                            f"idempotent skip; cite it in outcome_note")
-                    elif rw_result.get("candidate_carriers"):
-                        # A cited carrier already exists, in status candidate:
-                        # one promote makes it live, so a twin would duplicate
-                        # it. Mirror of the CLI twin in core/scripts/aspirations.py.
-                        filing_status = (
-                            f"no successor filed — cited carrier(s) "
-                            f"{', '.join(rw_result['candidate_carriers'])} in "
-                            f"status candidate; promote one (see detail)")
-                    else:
-                        # Target routing: the original goal's own aspiration
-                        # first (a residual continues that aspiration's work
-                        # — consolidate-before-expand tail pull), then the
-                        # first active aspiration.
-                        _rw_target = asp
-                        if _rw_target is None or _rw_target.get(
-                                "status") not in (None, "active"):
-                            _rw_target = next(
-                                (a for a in items
-                                 if a.get("status") == "active"), None)
-                        if _rw_target is None:
-                            filing_status = ("no target aspiration "
-                                             "available — filing skipped")
-                        else:
-                            _rw_new_id = _allocate_goal_id(_rw_target)
-                            _rw_goal = _rw_build_successor(
-                                goal_id, rw_result, _rw_new_id)
-                            _route_new_goal(ctx, _rw_goal, source)
-                            try:
-                                _validate_goal(_rw_goal)
-                                _rw_target.setdefault("goals", []).append(
-                                    _rw_goal)
-                                history.snapshot(
-                                    live_path, base_dir, agent,
-                                    summary=(f"residual-gate filed successor "
-                                             f"{_rw_new_id} for {goal_id}"))
-                                _atomic_write_jsonl(live_path, items)
-                                changelog.append(
-                                    base_dir, agent, live_path, "edit",
-                                    summary=(f"residual-gate filed successor "
-                                             f"{_rw_new_id} for {goal_id}"),
-                                    lines_changed=len(items))
-                                _jsonl_cache().invalidate(live_path)
-                                filed_successor_id = _rw_new_id
-                                filing_status = "filed"
-                            except (ValueError, OSError) as exc:
-                                # Fail-open: the refusal still stands; the
-                                # successor is best-effort.
-                                filing_status = f"filing failed: {exc}"
-                    _rw_remedy = _rw_candidate_remedy(rw_result, source)
-                    _rw_remedy_tail = (f" Or: {_rw_remedy}."
-                                       if _rw_remedy else "")
                     return Response.json({
                         "error": "residual_work_blocked",
                         "gate": "residual-work-gate",
                         "gate_output": rw_result,
-                        "filed_successor_id": filed_successor_id,
-                        "successor_filing_status": filing_status,
                         "detail": (
-                            f"outcome_note on {goal_id} names undone work "
-                            f"(markers: "
-                            f"{', '.join(rw_result['matched_markers'])}) "
-                            f"with no live carrier cited. Nothing on this "
-                            f"write landed — a refusal is a non-mutation "
-                            f"(g-115-12735): the record keeps its pre-"
-                            f"call note, so revise THAT and retry. A "
-                            f"companion note rides the status write via "
-                            f"--outcome-note/--outcome-note-file "
-                            f"(g-358-36). Either cite a live carrier in "
-                            f"outcome_note (e.g. 'residual carried by "
-                            f"{filed_successor_id or 'g-NNN-NN'}'), "
-                            f"record an explicit owner decline, or pass "
-                            f"--override-residual \"<justification>\" "
-                            f"(audited to residual-work-overrides.jsonl)."
-                            f"{_rw_remedy_tail}"),
+                            f"outcome_note on {goal_id} "
+                            f"{_residual_reason(rw_result)}. The sentence: "
+                            f"\"{(rw_result.get('residual_clause') or '')[:160]}\". "
+                            f"Nothing on this write landed, so the record keeps "
+                            f"its pre-call note; a companion note rides the "
+                            f"status write via --outcome-note/--outcome-note-file "
+                            f"(g-358-36). {_residual_remedy(rw_result)}"),
                     }, status=400)
 
             # Deferred-outcomes gate (). Refuses status=completed while this
@@ -6298,6 +6223,17 @@ def update_goal(ctx) -> "Response":  # type: ignore[name-defined]
                 if _sw:
                     goal["intended_agent"] = "either"
                     warnings.append(_sw["message"])
+            # : a wait written with the whole block gets the time limit that
+            # goal-precondition-set.py gives the ones it stores. A no-op for that script's own write.
+            if field == "verification" and isinstance(value, dict):
+                _old_v = goal.get("verification")
+                _limited = _net_backoff.limit_new_waits(
+                    value, datetime.now(),
+                    stored=_old_v.get("preconditions") if isinstance(_old_v, dict) else (),
+                    release_negatives=goal.get("release_negatives"),
+                    recurring=bool(goal.get("recurring")))
+                if _limited:
+                    warnings.append(_net_backoff.limit_note(_limited))
             goal[field] = value
             if _pr is not None and _pr["promote"]:
                 # The priority door (), the other half of the gate
@@ -6766,56 +6702,15 @@ def update_goal(ctx) -> "Response":  # type: ignore[name-defined]
             # dict reference) so the mutation persists into items.
             _recompute_progress(asp)
 
-            # : the close path's owed deferrals. When this write moves
-            # a goal to completed (a real transition, not a repeat close), any
-            # NOT MET outcome row that defers to another goal owes that carrier a
-            # deferred_outcomes entry — the carrier's closer then answers it. The
-            # enumeration reads the SAME structural rows the closure-evidence gate
-            # reads (gates.closure_evidence.owed_deferral_pairs), so the entry
-            # names exactly the rows the gate saw. The carrier-side gate
-            # (gates.deferred_outcomes, ) stays the enforcement: it
-            # refuses the carrier's own status=completed while its entries hold no
-            # disposition. This write APPENDS under the lock this path already
-            # holds; it never refuses the deferring close for a carrier-side
-            # problem (a repeat entry, a malformed carrier field) — the carrier
-            # answers or fails at ITS close, not here.
-            #
-            # SAME-QUEUE ONLY, deliberately. update_goal holds ONE lock (the queue
-            # being written). A carrier in the OTHER queue (world <-> this agent's)
-            # is read WITHOUT its lock elsewhere on this path, so writing it here
-            # would be an unlocked read-modify-write — a lost-update race with a
-            # peer box, and a second lock acquisition inside the held lock is a
-            # deadlock hazard. Cross-queue carriers keep their existing remedy:
-            # goal-deferred-outcome-append.sh sends the append to the daemon, which
-            # resolves it under the carrier's OWN lock. A cross-queue carrier is
-            # therefore skipped here with a stderr note, never silently dropped.
+            # : what this close leaves goes on the record of the goals that hold it,
+            # in this same write and under its lock: the outcomes they now owe, and the owner's
+            # mark. Only a real move to completed, never a repeat close.
+            # gates.residual_work.hand_over says which goals, and why only in this queue.
             # Twin: core/scripts/aspirations.py cmd_update_goal (guard-742/2323).
             if (field == "status" and value == "completed"
                     and old_status != "completed"):
-                _owed_note = goal.get("outcome_note") or ""
-                for _carrier_id, _owed_entry in _owed_deferral_pairs(goal, _owed_note):
-                    _cfound = _find_goal(items, _carrier_id)
-                    if _cfound is None:
-                        print(
-                            f"[owed-deferrals] {goal_id}: carrier {_carrier_id} "
-                            f"not in this queue — left to "
-                            f"goal-deferred-outcome-append.sh (cross-queue remedy)",
-                            file=sys.stderr)
-                        continue
-                    _cai, _cgi, _cas = _cfound
-                    _cgoal = _cas["goals"][_cgi]
-                    _new_list, _do_problems = _deferred_outcomes_resolve_append(
-                        _owed_entry, _cgoal.get("deferred_outcomes"))
-                    if _do_problems:
-                        # A carrier-side problem (repeat entry, malformed field) is
-                        # the carrier's to answer at ITS close; never refuse here.
-                        print(
-                            f"[owed-deferrals] {goal_id}: carrier {_carrier_id} "
-                            f"entry not appended ({'; '.join(_do_problems)}) — "
-                            f"carrier answers at its own close",
-                            file=sys.stderr)
-                        continue
-                    _cgoal["deferred_outcomes"] = _new_list
+                for _line in _hand_over(goal, items):
+                    print(f"[owed-deferrals] {goal_id}: {_line}", file=sys.stderr)
 
             # : name the companion in the summary so changelog-based
             # writes-per-completion measurements can see the consolidated shape.
@@ -8418,6 +8313,7 @@ def complete_by(ctx):
 
             if goal.get("recurring"):
                 # Recurring: cycle back to pending, update tracking fields.
+                _list_displaced_claim(goal, ended="recurring-close")
                 goal.pop("claimed_by", None)
                 goal.pop("claimed_at", None)
                 #  part 2 — stamp BEFORE the pop. Recurring cycles
@@ -8763,6 +8659,26 @@ def retire(ctx) -> "Response":  # type: ignore[name-defined]
     })
 
 
+def _list_displaced_claim(goal: dict, ended: Optional[str] = None) -> None:
+    """Append the claim ``goal`` holds NOW to its ``displaced_claims`` (the last 5
+    are kept). Call it before that claim is popped or replaced.
+
+    coordination_merge._merge_goal lets the older of two live claims stand. A claim
+    that ended without a trace is therefore put back by any copy that never saw its
+    end, over whoever claimed the goal since (g-374-18448). ``ended`` names how the
+    claim ended; without it the entry is a take-over inside one agent
+    (g-115-14652). The merge and domain-suite-gate.py read the two differently."""
+    sid, claimed_at = goal.get("claimed_by_sid"), goal.get("claimed_at")
+    if ended and not (sid and claimed_at):
+        return  # no session or no time: the entry could not name one claim
+    entry = {"sid": sid, "claimed_at": claimed_at}
+    if ended:
+        entry["ended"] = ended
+    listed = goal.get("displaced_claims")
+    goal["displaced_claims"] = ((listed if isinstance(listed, list) else [])
+                                + [entry])[-5:]
+
+
 def release(ctx) -> "Response":  # type: ignore[name-defined]
     """POST /v1/aspirations/release?id=<goal_id>&source=<world|agent>"""
     from ..server import Response
@@ -8794,6 +8710,7 @@ def release(ctx) -> "Response":  # type: ignore[name-defined]
     nonholder_warning = None
     budget_retype_note = None
     retire_note = None
+    renew_note = None
     waits_to_measure = None
 
     try:
@@ -8909,6 +8826,7 @@ def release(ctx) -> "Response":  # type: ignore[name-defined]
                     nonholder_warning + " REFUSED, nothing was written. Pass "
                     "--force-release \"<why>\" only for a genuine hand-off (g-115-8196).")
             _claimed_at_ending = goal.get("claimed_at")  # : read BEFORE the pop, for the retire below
+            _list_displaced_claim(goal, ended="release")
             goal.pop("claimed_by", None)
             goal.pop("claimed_at", None)
             # : clear the session stamp WITH the claim it belongs to.
@@ -8950,6 +8868,7 @@ def release(ctx) -> "Response":  # type: ignore[name-defined]
             # never "runnable nowhere". Nothing scores off this field yet, by
             # design — the capture accumulates first.
             release_reason = (ctx.query.get("reason") or "").strip()
+            entry_kind = None
             if release_reason:
                 import socket
                 try:
@@ -9112,6 +9031,8 @@ def release(ctx) -> "Response":  # type: ignore[name-defined]
             # : the stored waits this claim crossed go in the write that drops the claim,
             # whatever the release kind (a wait stored DURING the claim, before this release, stays).
             retire_note = _retire_spent_waits(goal, _claimed_at_ending)
+            if entry_kind == "not-due":  # after the retire, which reads the limits this moves
+                renew_note = _renew_passed_limits(goal)
 
             # : return in-progress work to the pool. goal-selector.py
             # treats `in-progress` as a SKIP status, so dropping the claim
@@ -9201,7 +9122,7 @@ def release(ctx) -> "Response":  # type: ignore[name-defined]
             budget_retype_note = (budget_retype_note + "; " if budget_retype_note
                                   else "") + _wait_note
 
-    _warnings = [w for w in (nonholder_warning, budget_retype_note, retire_note) if w]
+    _warnings = [w for w in (nonholder_warning, budget_retype_note, retire_note, renew_note) if w]
     return Response.json({"ok": True, "goal": goal, "had_claim": had_claim,
                           "warnings": _warnings or None})
 
@@ -9219,7 +9140,7 @@ def _passing_stored_waits_note(goal_id: str, stored_waits: list) -> Optional[str
         passing = []
         for _w in stored_waits:
             try:
-                _r = _predicate_mod.evaluate(_w, command_cache=False)
+                _r = _predicate_mod.evaluate(_net_backoff.event_only(_w), command_cache=False)
             except Exception:
                 continue  # a broken wait is not a verdict
             if _r.passed and getattr(_r, "evaluable", True):
@@ -9251,7 +9172,8 @@ def _retire_spent_waits(goal: Dict[str, Any], claimed_at: Any,
 
     gates.stored_waits holds the rule: a stamped wait stored before the claim began is spent, because
     the selector withholds a goal whose stored wait is unmet, so the claim was granted only once it
-    held. Called by release(), complete_by() and update_goal()'s terminal-status block, each with the
+    held. One whose time limit had passed goes when the claim stored a wait on an event (g-353-13847).
+    Called by release(), complete_by() and update_goal()'s terminal-status block, each with the
     claimed_at it read BEFORE popping the claim. Mutates goal["verification"] and returns the one-line
     note for its warnings, or None when nothing was retired. No command is run here: a write path
     cannot evaluate one, and the selector already did.
@@ -9285,6 +9207,31 @@ def _retire_spent_waits(goal: Dict[str, Any], claimed_at: Any,
     except Exception as err:  # noqa: BLE001 - fail open, the claim still ends
         print(f"[daemon] stored-wait retire skipped: {type(err).__name__}: {err}", file=sys.stderr)
         return None
+
+
+def _renew_passed_limits(goal: Dict[str, Any]) -> Optional[str]:
+    """After a not-due hand-back: each stored wait whose time limit has passed waits one more step ().
+
+    The goal came back because its limit ran out, and the release says that the event is still to come. Without
+    this a wait the goal was filed with would stay open for good, and a stored one would be gone. Mutates the
+    goal, newest hand-back included, and returns the line for the release's warnings, or None. A recurring
+    goal's interval is its gate. Fail-open (guard-142): the claim still ends."""
+    import sys  # local-import convention (see _assert_no_prose_drift)
+
+    try:
+        if goal.get("recurring"):
+            return None
+        moved = _net_backoff.renew_passed_limits(
+            goal.get("verification"), goal.get("release_negatives"), datetime.now())
+    except Exception as err:  # noqa: BLE001
+        print(f"[daemon release] time-limit renewal skipped: {type(err).__name__}: {err}", file=sys.stderr)
+        return None
+    if not moved:
+        return None
+    return ("this hand-back says that the event is still to come, so the stored wait whose time limit had passed "
+            "waits one more step: " + ", ".join(moved) + " (g-353-13847). A wait ends when somebody acts: if no "
+            "open goal makes the event happen, do that step, or file it at this goal's own priority (below HIGH "
+            "it parks), and wait on that goal.")
 
 
 def _recurring_not_due(goal):
@@ -11755,6 +11702,7 @@ def claim(ctx) -> "Response":  # type: ignore[name-defined]
                     prior_claimer=prior_display, claim_age_hours=claim_age,
                     effective_timeout_hours=effective_timeout,
                     category=goal.get("category"), title=goal.get("title"))
+                _list_displaced_claim(goal, ended="take-back")
                 claim_summary = (f"claim {goal_id} (take-back from "
                                  f"{prior_display})")
             elif existing == agent_name:
@@ -11895,17 +11843,12 @@ def claim(ctx) -> "Response":  # type: ignore[name-defined]
                     # the claim it held; the take-over moment is this record's
                     # own claimed_at, stamped below. Bounded to the most recent
                     # 5 displacements.
-                    _displaced = goal.get("displaced_claims")
-                    if not isinstance(_displaced, list):
-                        _displaced = []
-                    _displaced.append({
-                        "sid": holder_sid,
-                        "claimed_at": goal.get("claimed_at"),
-                    })
-                    goal["displaced_claims"] = _displaced[-5:]
+                    _list_displaced_claim(goal)
                     claim_summary = (f"claim {goal_id} (cross-session "
                                      f"take-over from dormant {holder_sid})")
 
+            held_already = claim_sid and existing == agent_name and goal.get("claimed_by_sid") == claim_sid
+            began = goal.get("claimed_at") if held_already else None
             goal["claimed_by"] = agent_name
             goal["claimed_at"] = datetime.now().strftime("%Y-%m-%dT%H:%M:%S")
             # : stamp the recency clock in the SAME mutation as the
@@ -12063,6 +12006,7 @@ def claim(ctx) -> "Response":  # type: ignore[name-defined]
             # landed meanwhile. last_modified rides the same reading, as at the first stamp.
             goal["claimed_at"] = goal["last_modified"] = datetime.now().strftime(
                 "%Y-%m-%dT%H:%M:%S")
+            _wait_hygiene.carry_over(goal.get("verification"), began, goal["claimed_at"])  # 
             _atomic_write_jsonl(live_path, items)
             changelog.append(base_dir, agent, live_path, "edit",
                              summary=claim_summary,
@@ -13010,6 +12954,10 @@ def add(ctx) -> "Response":  # type: ignore[name-defined]
         )
         if uls_result["warned"]:
             warnings.append(uls_result["message"])
+        limited = _net_backoff.limit_new_waits(  # parity with add_goal ()
+            g.get("verification"), datetime.now(), recurring=bool(g.get("recurring")))
+        if limited:
+            warnings.append(_net_backoff.limit_note(limited))
 
     # Bulk override fan-out (mirrors _override_helpers.apply_override_all).
     # Per-gate headers ALWAYS win — X-Mind-Override-All only fills slots
@@ -13155,16 +13103,19 @@ def add(ctx) -> "Response":  # type: ignore[name-defined]
     _session_mode = _request_session_mode(ctx)
     _cite_check = _owner_cite_check(ctx, source, asp.get("id"))
     _user_ctx = _owner_user_context(ctx, source)
+    _session_dir = _request_session_dir(ctx)
     for g in asp.get("goals", []):
         _apply_owner_provenance(g, _session_mode, cite_check=_cite_check,
-                                user_context=_user_ctx)
+                                user_context=_user_ctx, session_dir=_session_dir)
 
     # Intake routing per goal (; goal-intake-management.md §3) —
-    # AFTER the origin-signal gate, exactly as in _run_add_goal_pipeline.
+    # AFTER the origin-signal gate, exactly as in _run_add_goal_pipeline. These are the
+    # new aspiration's own seeds: its plan, not work somebody noticed.
     intake_cfg = _intake_route_config(ctx.paths.project_root, ctx.paths.world)
     for g in asp.get("goals", []):
-        _intake_route_apply(g, config=intake_cfg, source=source,
-                            agent_name=ctx.paths.agent_name)
+        if _intake_route_apply(g, config=intake_cfg, source=source,
+                               agent_name=ctx.paths.agent_name, seed=True) == "candidate":
+            warnings.append(f"{g.get('title')}: {_intake_parked_notice(g, source)}")
 
     # Goal-source auto-derive (AFTER origin-signal gate — order matters)
     for g in asp.get("goals", []):

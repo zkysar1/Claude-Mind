@@ -179,10 +179,11 @@ class PushFailureTestCase(unittest.TestCase):
         self.assertIn("unwritable", str(cm.exception))
         return pauses
 
-    def _claims_remote(self):
+    def _claims_remote(self, released=True):
         """The remote `claims`, new and empty, for both boxes; box A still has its old claim from origin."""
         self.sa.acquire_runner("client-agent", "tok-old")
-        self.sa.release_runner("client-agent", "tok-old")
+        if released:
+            self.sa.release_runner("client-agent", "tok-old")
         claims = os.path.join(self.tmp, "claims.git")
         subprocess.run(["git", "init", "--bare", "-q", claims], check=True)
         for repo in (self.a, self.b):
@@ -196,6 +197,29 @@ class PushFailureTestCase(unittest.TestCase):
         self.assertTrue(sa.heartbeat("client-agent", "tok-a"))
         with self.assertRaises(RunnerHeld):
             sb.acquire_runner("client-agent", "tok-b")
+
+    def test_a_running_claim_that_only_this_checkout_still_has_is_nobodys_either(self):
+        # The old copy was refused before any push had asked the remote, until its heartbeat went stale (65 minutes).
+        _claims, sa, sb = self._claims_remote(released=False)
+        self.assertTrue(sa.acquire_runner("client-agent", "tok-a"))
+        with self.assertRaises(RunnerHeld):
+            sb.acquire_runner("client-agent", "tok-b")
+
+    def test_a_running_old_copy_is_held_while_the_remote_gives_no_answer(self):
+        claims, sa, _sb = self._claims_remote(released=False)
+        os.rename(claims, claims + ".away")
+        with self.assertRaises(RunnerHeld):
+            sa.acquire_runner("client-agent", "tok-a")
+
+    def test_a_live_claim_is_held_where_it_is_pushed_to_another_address(self):
+        # The address that is read shows no claim, and the copy here is the live one: a push over it would land.
+        claims, _sa, _sb = self._claims_remote()
+        _git(self.a, "config", "remote.origin.pushurl", claims)
+        _git(self.origin, "update-ref", "-d", claim_ref("client-agent", ENV))
+        self.assertTrue(self.sa.acquire_runner("client-agent", "tok-a"))
+        with self.assertRaises(RunnerHeld):
+            self.sa.acquire_runner("client-agent", "tok-a2")
+        self.assertTrue(self.sa.heartbeat("client-agent", "tok-a"))
 
     def test_an_old_copy_and_an_unwritable_remote_are_a_store_error(self):
         _claims, sa, _sb = self._claims_remote()

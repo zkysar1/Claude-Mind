@@ -20,10 +20,6 @@ for it (g-115-5921). A reply with `--reply-to` writes that receipt as a side eff
 writes the receipt itself with `board.py mark-read --kind handled`, the call the moot short-circuit already uses.
 Without it every declined directive would come back on every pass.
 
-Known consequence, not new: `apply_goal_done.disposition_verdict` counts any non-asker session's HANDLED receipt as
-a disposition when the post addresses only a role-shaped name such as `<goal-id>-holder`. A non-holder's decline
-can therefore satisfy that rule where its reply used to; the old reply wrote the same receipt.
-
 ## Why the addressee is resolved this way
 `peer_surface.routing_tag_targets_agent` is what `goal-selector.py` calls for its honor banner, so the two
 enforcement points agree on who a directive is for; it compares component-wise, never by prefix (guard-2860). It
@@ -33,7 +29,7 @@ board in the 96 h to 2026-12-10, 150 carried a holder tag, 48 an agent or anothe
 resolves the holder from the goal record's `claimed_by`, by agent and not by session, because the receipt is keyed
 on the agent. A directive with no `requires_action_by:` tag is acked as before: board-post.sh stamps the author's
 own name into every post's tags, so a bare name says nothing about the addressee (g-115-8827).
-Any other name is read as `apply_goal_done.addressees_of` reads it: case is ignored, a session alias such as
+For any other name, case is ignored, a session alias such as
 `alpha-reducer` is its agent, and a role such as `review-seat` or `independent-reviewer`, which this script cannot
 resolve to one agent, gets the ack. Whether `<name>-seat` is a seat or a role depends on the roster.
 

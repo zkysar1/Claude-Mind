@@ -8,23 +8,17 @@ THE RULE THIS ENFORCES is guard-3208: the two dates BRACKET a window —
 `resolves_no_earlier_than` is when the goal becomes workable, `resolves_by` is
 its deadline. Setting the time gate to the deadline inverts the bracket.
 
-WHY A NEW SIBLING RATHER THAN A CLAUSE ON defer-drift-check.py (guard-3628 —
-"the sweep failed to catch it" and "the sweep decided not to" are different
-findings). defer-drift-check.py requires `deferred_until` to be PAST *and* a
-STRUCTURED defer prefix on `defer_reason`. An inverted window is the opposite
-shape on both axes: the gate is in the FUTURE, and there is usually no
+WHY ITS OWN SWEEP. The gate is in the FUTURE and there is usually no
 `defer_reason` at all — which is exactly what guard-3208's own text predicts
 ("every sweep that looks for a stale defer_reason misses it because there IS no
-defer_reason -- only a deferred_until"). Bolting this predicate onto that sweep
-would break its stated complement relationship with precondition-defer-recheck.py
-rather than extend it.
+defer_reason -- only a deferred_until").
 
 MEASURED BEFORE THIS SWEEP EXISTED (alpha worker Body,
 uname -r 6.8.0-139-generic, 2026-09-10, g-335-1550). Over 2,577 non-terminal
 goals: 26 carried `deferred_until`, 12 carried both window fields, and 9 of
 those 12 were inverted — including one frozen 89 days (g-350-216: window opened
-2026-08-15, gate 2026-11-12) and two frozen since 2026-08-08. Five existing
-sweeps (defer-drift-check, defer-recheck, precondition-defer-recheck,
+2026-08-15, gate 2026-11-12) and two frozen since 2026-08-08. Five
+sweeps (a since retired one, defer-recheck, precondition-defer-recheck,
 audit-deferred-defers, self-blocked-defer-sweep) all read clean over the
 canonical instance in one iteration. This is guard-3208's second and third
 measured cohort; its first (g-250-337) froze 13 days and its second
@@ -54,7 +48,7 @@ DETECTIVE, NOT CORRECTIVE — no `--apply`, no mutation path. The correct re-gat
 date is a judgment (clear the gate outright when the window has opened, or move
 it to `resolves_no_earlier_than`), and a sweep that guesses it would surface
 genuinely-not-ready goals. Detection is the hard part; the report is the
-deliverable. Same contract as defer-drift-check.py.
+deliverable.
 
 COVERAGE, stated honestly (pre-execution.md Step 5): this closes the DETECTION
 gap completely — it reads the goal store, so it sees an inverted window whatever
@@ -68,7 +62,7 @@ guard-614 (structured JSON output), guard-645 (every field read with a default),
 guard-2298 (the unfiltered population is reported beside the filtered count),
 guard-3628 (the advisory bucket is separated, not folded in), guard-2448 (the
 predicate was run against 9 real rows through this exact data path before the
-sweep was written). Detective template: defer-drift-check.py,
+sweep was written). Detective template:
 reason-less-blocked-check.py. Reference: g-335-1550, guard-3208, g-115-4909.
 """
 
@@ -142,7 +136,7 @@ def _read_goals(source):
     guard-383 fatal symmetry (rb-987): a per-source read error in an N>=2 source
     aggregator MUST be fatal — a silent `return []` writes a complete-looking lie
     into the merged aggregate. The single fail-open boundary is the shell
-    wrapper. Mirrors defer-drift-check.py / reason-less-blocked-check.py.
+    wrapper. Mirrors reason-less-blocked-check.py.
     """
     try:
         out = _rt.aspirations_read(source=source, active=True)

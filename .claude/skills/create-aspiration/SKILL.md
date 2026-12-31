@@ -1,6 +1,6 @@
 ---
 name: create-aspiration
-description: "Creates new aspirations from three source modes — from-user (parse user text), from-self (autonomous gap-driven, optionally --plan for research-backed deliberation), and from-followup (fast-path: one aspiration with a single 'Design implementation plan and file sub-goals here' seed goal). USE WHENEVER you catch yourself saying 'I'll note this for later', 'worth investigating', 'deserves its own aspiration', 'follow up on', 'file as an idea', 'circle back', or 'noting for later' DURING goal execution — invoke from-followup IMMEDIATELY with the observation, do not defer to insights.jsonl (those accumulate unprocessed). ALSO USE when the user says 'create an aspiration', 'add a project', 'start a new effort', 'capture this', or 'file for later'. The from-followup path defaults to sprint scope + MEDIUM priority, auto-derives title, and skips introspective-scan + interestingness-filter + priority-review. Writes to aspirations.jsonl via aspirations-add.sh."
+description: "Creates new aspirations, which are multi-goal projects: from-user (parse user text) and from-self (autonomous gap-driven, optionally --plan for research-backed deliberation). Use when the user says 'create an aspiration', 'add a project' or 'start a new effort', or when a loop phase asks for one. NOT for a thought, a finding or a follow-up met while working: that is a note on the goal it is about, or one parked goal (primitive-goal-file.sh idea|investigate), never an aspiration. Writes to aspirations.jsonl via aspirations-add.sh."
 user-invocable: false
 triggers: [aspiration, create-aspiration, aspiration-planning, new-aspiration, aspiration-generation, tactical-aspiration]
 conventions: [aspirations, goal-schemas, tree-retrieval]
@@ -11,12 +11,16 @@ previous_revision_id: null
 
 # /create-aspiration — Self-Driven Aspiration Creation
 
-Creates aspirations aligned with the agent's Self (core purpose). Three modes:
+Creates aspirations aligned with the agent's Self (core purpose). Two modes:
 
 - **from-user**: Parse user's natural language into aspirations + goals
 - **from-self**: Autonomous generation — "Given Self and current state, what's needed?"
   - **`--plan`**: Full planning cycle: introspective scan + Self-grounded web research + structured deliberation
-- **from-followup**: Fast-path capture of in-flight observations that deserve dedicated follow-through. One aspiration with a single exploratory seed goal ("Design implementation plan and file sub-goals under this aspiration"). No introspective scan, no web research, no interestingness filter, no priority-review. Sprint scope, MEDIUM priority. Fires when the agent catches itself saying "I'll note this for later" during goal execution — invoke IMMEDIATELY with the observation text.
+
+An observation met while working is not an aspiration. If it is about a goal that exists, put it
+on that goal (`goal-field-append.sh`). Else it is one parked goal: `primitive-goal-file.sh
+idea|investigate --asp <asp> --trigger <goal> --text "..."`. (A third mode opened an aspiration
+for each one. It was removed on 2026-12-26: its 16 aspirations had grown to 71 goals.)
 
 ## Invocation Patterns
 
@@ -25,7 +29,6 @@ Creates aspirations aligned with the agent's Self (core purpose). Three modes:
 | `from-self` (default) | 5-phase introspective scan (A, A.5, B, C, D). |
 | `from-self --plan` | Full planning cycle: introspective scan + Self-grounded web research + structured deliberation |
 | `from-self` with context params | Context is available — the LLM decides how much introspective scanning to add. No flag needed. |
-| `from-followup "<text>"` | Fast-path: 1 aspiration + 1 exploratory seed goal. Skips Steps 1.5, 1.7, 2–8.6. Sprint scope + MEDIUM priority by default. Optional `--source-goal g-XXX-YY` stamps origin_signal with the goal being executed. Returns in under a second. |
 
 ## Called By
 
@@ -35,10 +38,7 @@ Creates aspirations aligned with the agent's Self (core purpose). Three modes:
 - `/aspirations` Phase 2 alignment check (uses `--plan` when alignment data suggests it)
 - `/aspirations` Phase 2 no-goals fallback (uses `--plan`)
 - `/aspirations` Phase 7 archival (uses `--plan` when aspiration completes)
-- `/aspirations-spark` sq-013 (passes `discovery_context`, auto-detected)
-- `/aspirations-consolidate` (passes `batch_context`, auto-detected)
 - `/respond` directive routing (user says "add aspiration about X")
-- Agent self-observation during goal execution (Phase 4 — "I'll note this for later" / "worth investigating" trigger → `from-followup` fast-path)
 
 ## Step 0: Load Conventions
 
@@ -51,56 +51,6 @@ Read agents/<agent>/self.md → extract Self (body content after front matter)
 IF agents/<agent>/self.md is empty or missing:
     ABORT: "Cannot create aspirations — Self is not defined. Run /start to set up."
 ```
-
-## Step 1.2: Fast-Path — from-followup
-
-**Purpose**: capture in-flight observations that deserve dedicated follow-through, without
-derailing the current goal. No research, no deliberation, sub-500ms round-trip.
-
-```
-IF mode == "from-followup":
-    Execute the fast-path below, then EXIT the skill.
-    SKIP Steps 1.5, 1.7, 2, 3 (other modes), 4, 5, 7, 8.5, 8.6.
-    Self was already read in Step 1 — use it for motivation alignment.
-
-    Inputs:
-      text           : required (positional, free-form observation)
-      --source-goal  : optional (g-XXX-YY of the goal the agent was executing)
-
-    File it in ONE call (it derives title, motivation, description and origin_signal
-    by the fixed rules, files the aspiration with goals [] so the daemon mints the id
-    in-lock (g-328-29), files the seed goal under that id with origin_signal
-    parent_aspiration:<asp-id> and the "2 sub-goals OR archive" outcomes, and appends
-    the evolution-log row):
-      Bash: bash core/scripts/followup-capture.sh --text-file <observation file> \
-              [--source-goal <g-id>] [--category <label>] \
-              [--origin-signal <sig> --supply-evidence-file <caller's supply_evidence>]
-    --category: pass one only when no source goal settles it: a label in use that fits,
-      else leave it out ("uncategorized", never guessed).
-    --origin-signal: ONLY the caller's explicit one (all-blocked B6.7 passes
-      "blocker_pattern:<class>", complete-review "successor:<asp-id>"), with the caller's
-      supply_evidence verbatim: the daemon's aspiration-supply gate refuses those origins
-      without it (Step 5.7). Otherwise the script uses idea:<source-goal>, else
-      user_directive. NEVER pass user_directive for an aspiration derived from your own
-      idle state or another aspiration's completion: that label exempts it from every gate.
-    rc 1 prints the daemon's refusal: fix the field it names and re-run with the
-      CORRECTED input, never the same one. An error that names aspiration_id means it
-      was filed: re-run with --asp-id <it> for the seed goal alone. --override-duplication / --override-signal
-      only for a false positive; they are audited bypasses, not retries.
-    Output: aspiration_id, goal_id, notify_subject, notify_message.
-
-    Notify user (lean — single-line subject, no priority-review):
-      Check world/forged-skills.yaml for a skill whose triggers match
-      "notify the user" and invoke with: subject notify_subject, message notify_message.
-
-    Return: <asp-id> and g-NNN-01. Exit the skill.
-Bash: echo "from-followup fast-path complete — <asp-id>"
-```
-
-**Why the seed goal's verification forces a decision**: `from-followup` captures are
-cheap, which means the queue can fill with them. The "2 sub-goals OR archive" outcome
-ensures every follow-up aspiration either proves its worth by decomposing into real
-work or is honestly retired. Without this, `from-followup` becomes a landfill.
 
 ## Step 1.5: Execution Feedback Review
 
@@ -159,7 +109,7 @@ with no aspiration), Phase A.0b (domain-phase and demand gate via
 `core/scripts/generation_phase_gate.py`, may RETURN), Phase A.evidence (the
 evidence-citation rule over every candidate), then Phases A, A.5, B, C, D, D.5
 and E. Combine results from all seven phases, deduplicate and prioritize, then
-continue at Step 3.7. `from-user` and `from-followup` never read that file.
+continue at Step 3.7. `from-user` never reads that file.
 
 ### Step 3.7: Scope Classification
 
@@ -190,8 +140,7 @@ Log: "Scope: {scope} — because {brief justification}"
 
 ### Context-Aware Routing (no flag needed)
 
-When `follow_up_context`, `discovery_context`, `forge_context`, or `batch_context`
-is passed by a caller, the LLM has specific work that needs an aspiration. It should
+When a caller passes context, the LLM has specific work that needs an aspiration. It should
 use that context directly. The introspective scan (Phases A-D) is typically less
 relevant in this case, but the LLM decides — maybe the context sparks a broader idea
 worth scanning for. Self is still read in Step 1 (alignment with purpose always matters).
@@ -274,27 +223,15 @@ A quick scan, not a formal research step.
 
 ### Step 4a.5: Plan the Plan (project+ scope only)
 
-Before generating individual goals, outline the work lifecycle. This prevents
-the "3 goals and done" pattern by forcing the agent to think about the full arc.
+Before writing goals, outline the work. The outline is a plan, not a list of goals.
 
 ```
 IF scope == "sprint": SKIP — sprint goals don't need lifecycle planning.
 
-For each aspiration, outline:
-  1. RESEARCH phase: What needs to be understood first?
-     (web research, code audits, data analysis, reading existing knowledge)
-  2. BUILD phase: What concrete artifacts will be created or changed?
-     (code changes, scripts, configurations, infrastructure)
-  3. TEST phase: How will each build artifact be verified?
-     (unit tests, integration tests, behavioral verification, regression checks)
-  4. INTEGRATION phase: Do the pieces work together end-to-end?
-     (cross-component verification, live system validation)
-  5. KNOWLEDGE phase: What should be encoded to the knowledge tree?
-     (findings, patterns, lessons learned)
-
-Each phase should map to 1-3 goals. Not every phase applies to every aspiration
-(e.g., pure research aspirations skip BUILD), but the agent must explicitly
-consider each phase and explain why it's included or skipped.
+For each aspiration, outline what has to be understood, what will be built or changed,
+how each change will be proved, whether the pieces work together, and what is worth
+keeping in the knowledge tree. These are the steps of the work. Step 4b turns results
+into goals; the steps become outcomes of those goals.
 
 For INITIATIVE scope — also plan WORK PHASES (temporal):
   - Phase 1 goals (this session + next 1-2): research + initial build
@@ -320,10 +257,14 @@ For INITIATIVE scope — also plan WORK PHASES (temporal):
 
 ### Step 4b: Generate Core Goals
 
-Goal count is determined by aspiration scope (read from `core/config/aspirations.yaml` → `aspiration_scopes`):
-- **sprint**: 2-5 goals (tactical, quick — the only scope that allows < 5 goals)
-- **project**: 5-15 goals (research + build + test lifecycle from Step 4a.5)
-- **initiative**: first 8-12 goals of an eventual 10-30 (Phase 1 only; later phases deferred)
+**One goal is one result somebody can use or check.** Everything it takes to get there is a
+step of that goal and goes into its `verification.outcomes`: understanding the problem, the
+change, its test, the read, the merge, the live check, the lesson. A step is a goal of its own
+only when it must wait for a later date, or needs another agent, a machine or a person.
+
+**File the fewest goals that reach the aspiration's purpose, and only the ones needed now.**
+There is no minimum, at any scope. Later work stays in the aspiration's description until it
+is needed. One fix is one goal, and it belongs in an aspiration that exists.
 
 ```
 Requirements:
@@ -335,14 +276,6 @@ Requirements:
   - Use goal types from core/config/aspirations.yaml → goal_templates as
     patterns, but don't force-fit
   - Primitive (single skill, single session, clear deliverable)
-
-CALIBRATION CHECK (project+ scope — mandatory):
-  After generating goals, verify the list includes:
-  - At least 1 research/understanding goal (understand the space before building)
-  - At least 1 test/verification goal per build/change goal
-  - At least 1 knowledge encoding goal (capture what was learned)
-  If any category is missing: ADD the missing goals. This is structural, not optional.
-  Sprint scope: calibration check is advisory (guidance, not required).
 
 Goal structure (pipe to aspirations-add.sh):
   - id: g-NNN-NN
@@ -390,43 +323,25 @@ For each generated goal, improve delegation quality for multi-agent execution:
 (Informed by CAID finding: delegation quality is the #1 factor in multi-agent success.
 Explicit dependency chains prevent agents from executing work out of order.)
 
-### Step 4c: Verification Reflection
+### Step 4c: How Will I Know It Worked?
 
-After generating core goals, pause and think:
+For each goal that builds, changes or creates something, ask what could go wrong and what
+would catch it if it came back. Write that test into the goal's own `verification.outcomes`,
+never as a second goal: whoever makes the change proves it, while the change is still in hand.
 
-> "I just planned work that will change something in the world. How would I
-> know if it actually worked? What would a senior engineer do to verify this?"
->
-> For each goal that BUILDS, CHANGES, or CREATES something:
-> - What could go wrong?
-> - How would I detect if it went wrong?
-> - What test would catch a regression later?
->
-> If the answer suggests a test goal: add one.
-
-**For sprint scope** — four principles (guidance, not rules):
-
-1. **Research-only aspirations** usually don't need test goals. Knowledge encoding IS the verification.
-2. **Code-change aspirations** should have substantial test goals. "Substantial" means the test exercises the change, not a one-liner checking if a file exists.
-3. **Complex multi-component aspirations** need integration tests. If 3 goals change 3 modules, add a goal verifying they work together.
-4. **Test goals should be blocked_by the goals they verify.**
-
-**For project+ scope** — verification is MANDATORY, not advisory:
-
-1. Every goal that BUILDS, CHANGES, or CREATES something **MUST** have a companion
-   test goal (`blocked_by` the build goal). No exceptions.
-2. "Test" means: exercise the change and verify behavior — not just check a file exists.
-3. If you cannot articulate a test for a build goal, the build goal is under-specified.
-   Revise the build goal's description until a test becomes obvious.
-4. Multi-component aspirations **MUST** have at least one integration test goal that
-   verifies the pieces work together end-to-end.
+- The test exercises the change. A check that a file exists is not a test.
+- If you cannot name the test, the goal is under-specified: rewrite it until you can.
+- When several goals must work together, the last of them carries the end-to-end check as one
+  of its outcomes.
 
 ### Step 4d: Final Shaping
 
 Review the full goal list for:
 - Primitiveness (single skill, single session, clear deliverable)
-- Correct blocked_by chain (tests after builds, analysis after research)
-- Appropriate priority (tests same priority as what they verify)
+- Results, not steps: a goal that only plans, tests, reads, merges or writes up another goal's
+  work goes back into that goal as an outcome
+- Correct blocked_by chain
+- Priority: HIGH only when it is needed now; the rest waits as parked goals (`goal-schemas.md`)
 
 **Fresh-eyes / cold-reader pass (MANDATORY when >3 goals go to independent
 implementers).** The goals will be executed by an agent that was NOT in the
@@ -453,50 +368,27 @@ self-critique before the executor inherits the gap.
 
 ### Step 4.5: Examples
 
-Don't copy these — use them to calibrate scope-based planning.
+Don't copy these. Use them to judge what is a goal and what is a step.
 
-**Sprint: "Diagnose hypothesis accuracy drop in API caching"** (4 goals, scope: sprint)
-1. Audit recent hypothesis outcomes in API caching category (`null`)
-2. Diagnose root cause of accuracy decline (`null`, blocked_by: audit)
-3. Research corrective patterns (`/research-topic`, blocked_by: diagnosis)
-4. Form calibration hypothesis to verify fix (`/review-hypotheses`, blocked_by: research)
-- *Pain-driven and tactical. Diagnosis IS the work. Sprint scope is correct.*
+**"Fix the authentication token refresh bug"**: ONE goal, in the aspiration that owns
+authentication. No new aspiration.
+- Outcomes: the race is named from the failure logs; the fix is merged; a regression test
+  refreshes one token from concurrent requests; the deployed logs show no failed refresh for a
+  day; the pattern is in the knowledge tree if it was not there.
+- *It used to be planned as eight goals: research, audit, analysis, fix, test, live check,
+  integration test, write-up. Seven of them were steps of the first.*
 
-**Project: "Fix authentication token refresh bug"** (8 goals, scope: project)
-1. Research OAuth token refresh best practices (`/research-topic`)
-2. Audit current token refresh flow across all services (`null`)
-3. Analyze failure logs for token refresh race conditions (`null`, blocked_by: audit)
-4. Implement fix for token refresh race condition (`null`, blocked_by: analysis)
-5. **Add regression test for token refresh under concurrent requests** (`null`, blocked_by: fix)
-6. **Verify fix in deployed environment via log analysis** (`null`, blocked_by: fix)
-7. **Integration test: verify token refresh works across all dependent services** (`null`, blocked_by: fix + regression)
-8. Encode token refresh patterns into knowledge tree (`null`)
-- *Project scope: research → build → test → integrate → encode. Each build has a test companion.*
+**Project: "Every record the pipeline drops is noticed"** (3 goals)
+1. The validation runner checks one real pipeline end to end (outcomes: checks chosen from the
+   data as it is; runner merged with its tests; a run against the live pipeline finds a planted
+   bad record)
+2. A failed validation reaches the person who can act on it (blocked_by 1; outcomes include one
+   real alert read by that person)
+3. The remaining pipelines are covered (blocked_by 1)
+- *Three results. Reading what exists, the schema, the tests and the write-up are steps inside them.*
 
-**Project: "Research and catalog cloud-native patterns"** (6 goals, scope: project)
-1. Research cloud-native architecture patterns — containers, serverless, orchestration (`/research-topic`)
-2. Deep-dive: read 3 reference architectures in full, extract patterns (`/research-topic`)
-3. Audit current system against discovered patterns (`null`, blocked_by: research)
-4. Form testable predictions about container vs serverless tradeoffs (`/review-hypotheses`, blocked_by: audit)
-5. Build comparison matrix of approaches with pros/cons (`null`, blocked_by: deep-dive)
-6. Encode findings into knowledge tree with cross-references (`null`, blocked_by: all research)
-- *Even pure research aspirations need depth at project scope — multiple research passes, analysis, hypothesis formation.*
-
-**Initiative: "Build automated data pipeline validation framework"** (Phase 1: 10 goals, scope: initiative)
-*Phase 1 — Research + Foundation (this session + next 2):*
-1. Research existing data validation patterns and frameworks (`/research-topic`)
-2. Research industry testing strategies for data pipelines (`/research-topic`)
-3. Audit current data structure for testable assertions (`null`)
-4. Design validation schema based on research + audit (`null`, blocked_by: research + audit)
-5. Implement core validation runner (`null`, blocked_by: design)
-6. Implement 3 smoke validations (`null`, blocked_by: runner)
-7. **Add automated regression tests for validation runner** (`null`, blocked_by: runner)
-8. **Integration test: run full validation against live environment** (`null`, blocked_by: smoke)
-9. Encode Phase 1 findings and architecture decisions (`null`)
-10. Form hypothesis: "Validation runner catches 80% of data regressions" (`/review-hypotheses`)
-*Phase 2 planned (sessions 3-5): lifecycle validations, edge case coverage, performance benchmarks*
-*Phase 3 planned (sessions 5+): cross-pipeline integration, user review, production deployment*
-- *Initiative scope: phased delivery. Only Phase 1 goals generated now. Testing is ~40% of goals.*
+**Initiative: the same, phased.** Goals for this phase only. Later phases are two lines in the
+description, and become goals when the phase before them has shown what is needed.
 
 ## Step 5: Interestingness Filter + Validate (OMNI-EPIC two-stage)
 
@@ -602,13 +494,15 @@ candidate generation in Phases A-D via interestingness criteria. Stage 2
    blocked_by to the ids read back from each response.
 ```
 
-## Step 5.7: Supply-Gate Pre-flight (from-self and from-followup on a self-generated origin)
+## Step 5.7: Supply-Gate Pre-flight (from-self)
 
 The interestingness filter above is a judgment you grade yourself on; the
 aspiration-supply gate is the script that checks it. Run it on every
 ACCEPTED candidate BEFORE Step 6 so a refusal arrives as structured
 feedback, not a 400 after the record is assembled. Same evaluator the
-daemon runs at write time.
+daemon runs at write time. `user_directive` is for what the user asked: never for an
+aspiration that came from your own idle state or from another aspiration's completion,
+because that label exempts it from every gate.
 
 ```
 FOR EACH accepted candidate:
@@ -727,7 +621,7 @@ Bash: echo "create-aspiration phase documented"
 
 ## Chaining
 
-- **Called by**: `/start`, `/aspirations evolve` (`--plan` for gap analysis), `/aspirations loop` (Phase 0.5/2/7 with `--plan`, no-goals with `--plan`), `/aspirations-spark` (sq-007, sq-c05, sq-013 with context), `/aspirations-consolidate` (with `batch_context`), `/reflect-on-outcome` (with `forge_context`), `/respond`
+- **Called by**: `/start`, `/aspirations evolve` (`--plan` for gap analysis), `/aspirations loop` (Phase 0.5/2/7 with `--plan`, no-goals with `--plan`), `/aspirations-spark` (sq-007, sq-c05), `/respond`
 - **Calls**: `aspirations-add.sh`, `aspirations-complete.sh`, `aspirations-retire.sh`, `aspiration-announce.sh` (Step 7), user notification (Step 8.5), priority-review pending question (Step 8.6)
 - **Reads**: `agents/<agent>/self.md`, `aspirations-read.sh`, `tree-read.sh`, `agents/<agent>/developmental-stage.yaml`, `core/config/aspirations.yaml`
 - **Web research** (`--plan` only): WebSearch for Self-grounded queries (Step 2.5)

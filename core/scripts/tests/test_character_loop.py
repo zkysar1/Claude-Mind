@@ -171,21 +171,33 @@ def test_a_defer_reason_holds_for_the_fleet_timeout_and_not_at_all_with_no_set_t
     """goal-selector.py holds a defer_reason defer_reason_timeout_hours (120) after its set time and
     reads no per-goal timeout, so a goal's own defer_reason_timeout changes nothing here either."""
     for extra in ({}, {"defer_reason_timeout": 2}):
-        g = _goal(defer_reason="precondition_unmet: x", defer_reason_set_at="2026-11-14T11:00:00", **extra)
+        g = _goal(defer_reason="narrative: x", defer_reason_set_at="2026-11-14T11:00:00", **extra)
         assert cl.due_at(g, NOW, set(), "world") == datetime(2026, 11, 14, 11, 0, 0) + timedelta(hours=120)
     # Set this very second (writers stamp whole seconds and _now drops microseconds): hours_since reads age 0 as 0.0,
     # not as absent, so the selector holds the full 120 h, and so does the picker.
-    g = _goal(defer_reason="precondition_unmet: x", defer_reason_set_at="2026-11-14T12:00:00")
+    g = _goal(defer_reason="narrative: x", defer_reason_set_at="2026-11-14T12:00:00")
     assert cl.due_at(g, NOW, set(), "world") == NOW + timedelta(hours=120)
     # No set time, or one still ahead: the selector's hours_since reads neither, so it fails open; so does the picker.
     assert cl.due_at(_goal(defer_reason="narrative, no date"), NOW, set(), "world") == datetime(2026, 11, 14, 8, 0, 0)
-    g = _goal(defer_reason="precondition_unmet: x", defer_reason_set_at="2026-11-14T13:00:00")
-    assert cl.due_at(g, NOW, set(), "world") == datetime(2026, 11, 14, 8, 0, 0)
+    for reason in ("narrative: x", "precondition_unmet: x"):
+        g = _goal(defer_reason=reason, defer_reason_set_at="2026-11-14T13:00:00")
+        assert cl.due_at(g, NOW, set(), "world") == datetime(2026, 11, 14, 8, 0, 0)
+
+
+@pytest.mark.parametrize("reason, ends", [
+    ("precondition_unmet: x", datetime(2026, 11, 15, 11, 0, 0)),
+    ("precondition_unmet: x, net 2026-11-14T17:00", datetime(2026, 11, 14, 17, 0, 0)),
+    ("precondition_unmet: x, net 2026-12-24", datetime(2026, 11, 19, 11, 0, 0)),
+], ids=["the-ladder", "a-moment-it-names", "never-past-the-timeout"])
+def test_a_hold_in_words_ends_when_the_selector_ends_it(reason, ends):
+    """: nothing re-reads a sentence, so its hold is not left to the fleet timeout."""
+    g = _goal(defer_reason=reason, defer_reason_set_at="2026-11-14T11:00:00")
+    assert cl.due_at(g, NOW, set(), "world") == ends
 
 
 def test_a_past_deferred_until_never_clears_a_defer_reason():
     """'s shape: the reason was stamped again, the date went stale. The fleet holds it; so does the picker."""
-    g = _goal(defer_reason="precondition_unmet: x", defer_reason_set_at="2026-11-14T11:00:00",
+    g = _goal(defer_reason="narrative: x", defer_reason_set_at="2026-11-14T11:00:00",
               deferred_until="2026-11-14T10:00:00")
     assert cl.due_at(g, NOW, set(), "world") == datetime(2026, 11, 14, 11, 0, 0) + timedelta(hours=120)
     # A date still ahead holds by itself; the reason is read once it has passed.
@@ -1270,6 +1282,13 @@ def test_first_context_leaves_out_a_goal_its_blocked_by_holds(mind, capsys):
     cl.first_context()
     out = capsys.readouterr().out
     assert "- g-001-02 [MEDIUM] Go first " in out and "g-001-01" not in out
+
+
+def test_the_first_context_shows_where_a_title_is_cut(mind, capsys):
+    """: with nothing to show for the cut, what is left of a title reads like the whole goal."""
+    _queue(mind["world"] / "aspirations.jsonl", [_goal("g-001-01", title="a" * 100), _goal("g-001-02", title="a" * 101)])
+    out = _first(capsys)
+    assert "- g-001-01 [MEDIUM] " + "a" * 100 + " (" in out and "- g-001-02 [MEDIUM] " + "a" * 97 + "... (" in out
 
 
 def test_the_first_context_puts_the_aspire_before_any_listed_goals_skill(mind, capsys):
@@ -2991,9 +3010,9 @@ def _did(mind, minutes_ago, content=WALKED):
 
 
 def _asked(mind):
-    """The keep step's state file, None when there is none."""
+    """The keep step's state file without the goal line's own `handed` (_handed_before), None when there is none."""
     path = mind["agent"] / "session" / cl.LEARN_STATE
-    return json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
+    return {k: v for k, v in json.loads(path.read_text(encoding="utf-8")).items() if k != "handed"} if path.exists() else None
 
 
 @pytest.fixture
@@ -3899,7 +3918,7 @@ def test_every_row_says_first_where_a_waiting_person_hears_the_answer(mind, tmp_
     def first():
         cl.emit({"next": row, "since": "x"})
         got = json.loads(capsys.readouterr().out)
-        assert list(got)[-1] == "since" and got["next"] == row
+        assert list(got)[0] == "next" and list(got)[-1] == "since" and got["next"] == row  # the runtime reads a row by its first key
         return got.get("first")
     monkeypatch.setenv("MIND_SAY_FILE", str(tmp_path / "none"))
     assert first() is None
@@ -3922,7 +3941,7 @@ def test_a_row_that_ends_the_loop_says_nothing_of_who_waits(mind, tmp_path, caps
 
 def test_who_waits_is_a_person_who_typed_or_spoke_to_this_mind(mind, tmp_path, monkeypatch):
     monkeypatch.setattr(cl, "PROJECT_ROOT", str(mind["root"]))
-    for text, waits in (("[Your maker changed your work list]", False), ("/start wren", False), ("  \n", False), ("[sic] hello", True)):
+    for text, waits in (("[Your maker changed your work list]", False), ("/start wren", False), ("/stop wren", False), ("  \n", False), ("[sic] hello", True)):
         _typed(tmp_path, monkeypatch, text)
         assert bool(cl._who_waits()) is waits, text
     monkeypatch.setenv("MIND_SAY_FILE", str(tmp_path / "none"))
@@ -3940,10 +3959,12 @@ def test_who_waits_is_a_person_who_typed_or_spoke_to_this_mind(mind, tmp_path, m
 
 def test_the_two_texts_say_where_the_answer_is_heard():
     for word in ("in this chat", "only there", "safety rules", "word for word", "now or later", "not that somebody wrote",
-                 "no say, whisper, shout or aspire", "say only what they asked for", "character-next.sh"):
+                 "no say, whisper, shout or aspire", "do it now with your body", "say there just what they asked for",
+                 "If none of those rules fits and they ask you",
+                 "then tell them here what you did", "go on with this row"):
         assert word in cl.TYPED_TO_YOU, word
     for word in ("only through your body", "never what you write in this chat", "body.sh say --answers", "safety rules", "word for word",
-                 "Otherwise, if it was not meant for you", "character-next.sh"):
+                 "Otherwise, if it was not meant for you", "go on with this row"):
         assert word in cl.SPOKEN_TO_YOU, word
 
 
@@ -4349,8 +4370,10 @@ def test_first_shows_the_five_newest_kept_lines_newest_first_with_their_date_and
           {"title": "seventh", "created": "2026-11-01"},
           {"title": "second", "created": "2026-11-12T10:00:00", "environment": "mill-2"})
     out = _first(capsys)
-    assert _kept_rows(out) == ["- 2026-11-13, in this world: first", "- 2026-11-12, in world mill-2: second",
-                               "- 2026-11-11: third", "- 2026-11-10: fourth", "- 2026-11-10: fifth"]
+    assert _kept_rows(out) == ["- 2026-11-13, in this world: first (no body-log entry)",
+                               "- 2026-11-12, in world mill-2: second (no body-log entry)",
+                               "- 2026-11-11: third (no body-log entry)", "- 2026-11-10: fourth (no body-log entry)",
+                               "- 2026-11-10: fifth (no body-log entry)"]
     assert out.index("YOUR GOALS") < out.index(KEPT_HEAD) < out.index("YOUR BODY")
 
 
@@ -4381,7 +4404,7 @@ def test_first_prints_nothing_new_when_no_line_of_its_own_is_kept(mind, keep, ca
         _bank(mind, record)
     assert _first(capsys) == plain and KEPT_HEAD not in plain
     _bank(mind, {"title": "its own", "created": "2026-11-13"})  # the control
-    assert _kept_rows(_first(capsys)) == ["- 2026-11-13: its own"]
+    assert _kept_rows(_first(capsys)) == ["- 2026-11-13: its own (no body-log entry)"]
 
 
 def test_a_reasoning_bank_that_cannot_be_read_never_stops_iteration_one(mind, keep, capsys, slept):
@@ -4397,7 +4420,7 @@ def test_what_learn_writes_is_what_first_shows(mind, keep, capsys, tmp_path):
     _bind(tmp_path, "rowan-1", {"environmentKey": "glade-7", "boundAt": "2026-11-14T11:30:00Z"})
     assert cl.learn(LINE, not_an_act=True) == 0
     _bank(mind, {**json.loads(keep.seen[0].text), "created": "2026-11-14T12:00:00"})
-    assert _kept_rows(_first(capsys)) == [f"- 2026-11-14, in this world: {LINE}"]
+    assert _kept_rows(_first(capsys)) == [f"- 2026-11-14, in this world: {LINE} (no body-log entry)"]
 
 
 # --- the line to keep: what it is pinned to ------------------------------------------------------
@@ -5056,7 +5079,7 @@ def test_a_diary_line_that_did_not_land_is_said_and_tried_again(mind, capsys, mo
     monkeypatch.setattr(cl, "_diary", fake)
     assert cl.decide(False) == 0
     assert "the recall_push diary line was not written (exited 1: no agent)" in capsys.readouterr().err
-    assert _asked(mind) is None  # not recorded as written
+    assert "recall_push" not in _asked(mind)  # not recorded as written
     assert cl.decide(False) == 0
     assert len(written) == 2 and _asked(mind)["recall_push"] is True
 
@@ -6778,7 +6801,7 @@ def test_a_promoted_lesson_keeps_its_slot_against_wider_entries_at_an_equal_scor
     alone used to count it as wider knowledge, so a newer convention, guardrail and tree node at the same score took
     all three slots (finding of 2026-12-16, promoting a lesson pushes it out of recall)."""
     line = "Pelts sell for more at the market after rain"
-    kept = [("2026-11-01T09:00:00", line, None, "rb-1")]
+    kept = [("2026-11-01T09:00:00", line, None, "rb-1", False, None)]
     lessons = [("lesson-pelts", {"parent": cl.LESSONS_NODE, "summary": line, "last_updated": "2026-11-02"})]
     wider = [("convention", "market-rules.md", "The market stalls close at night", "2026-12-01T00:00:00"),
              ("guardrail", "guard-1", "the market closes after rain", "2026-12-02T00:00:00"),
@@ -7738,3 +7761,107 @@ def test_the_keep_asks_printed_command_is_taken_by_the_checker(mind, keep, monke
     assert argv[-1] == "<line>"  # the blank for the Mind's own words
     assert cl.main(["learn", *argv[3:-1], "--", LINE]) == 0
     assert json.loads(keep.seen[0].text)["body_entry"] == "rowan-1.a:7"
+
+
+# --- the same goal again with nothing recorded for it () -----------------------------------------
+# Measured on fifteen recorded plays: 118 goal lines repeated the one before, up to 28 in a row, each within three
+# seconds of the call. In 74 of them the Mind had written a line in its diary since, in 37 it had kept a line, and took
+# that for the record; the row it got read like a new task. The row says so now, and names the command.
+
+def _line(capsys, monkeypatch, peek=False, **later):
+    """The row of one decision this long after NOW."""
+    monkeypatch.setattr(cl, "_now", lambda at=NOW + timedelta(**later): at)
+    return _decide(capsys, peek=peek)[1]
+
+
+def _only(mind, *goals, queue="world"):
+    """The queues hold these goals and no other."""
+    for path in (mind["world"], mind["agent"]):
+        (path / "aspirations.jsonl").unlink(missing_ok=True)
+    _queue(mind[queue] / "aspirations.jsonl", list(goals))
+
+
+def test_a_goal_handed_out_again_with_nothing_recorded_says_so_and_names_the_record(mind, capsys, monkeypatch):
+    _only(mind, _goal())
+    first, second, third = (_line(capsys, monkeypatch, seconds=s) for s in (0, 2, 5))
+    assert first["next"] == "goal" and "again" not in first
+    assert "once since 2026-11-14T12:00:00" in second["again"] and "2 times since 2026-11-14T12:00:00" in third["again"]
+    assert "bash core/scripts/character-record.sh --source world g-001-01 done" in second["again"]
+    assert "neither a line in your diary nor one you kept (--learn) is its record" in second["again"] and "do it now and record it" in second["again"]
+    assert first["goal"] == second["goal"] == third["goal"]
+    assert list(second)[:2] == ["next", "again"]  # read before the goal, which looks as it did the first time
+
+
+WEIR = {"phrase": "walk to the weir", "sent_at": "2026-11-14T12:00:01"}
+
+
+@pytest.mark.parametrize("before, after, later", [
+    ({"recurring": True, "interval_hours": 4}, {"lastAchievedAt": "2026-11-14T12:00:05"}, {"hours": 4, "seconds": 5}),
+    ({}, {"deferred_until": "2026-11-14T12:30:00"}, {"minutes": 31}),
+    ({}, {"body_aspire": WEIR}, {"hours": 9}),
+], ids=["done", "failed", "sent"])
+def test_a_goal_that_was_recorded_since_is_a_new_task(mind, capsys, monkeypatch, before, after, later):
+    """Each outcome of the record changes one of the fields compared. The control is the call after it."""
+    _only(mind, _goal(**before))
+    assert _line(capsys, monkeypatch)["next"] == "goal"
+    _only(mind, _goal(**before, **after))
+    row = _line(capsys, monkeypatch, **later)
+    assert row["next"] == "goal" and "again" not in row
+    assert "again" in _line(capsys, monkeypatch, **{**later, "seconds": later.get("seconds", 0) + 3})
+
+
+@pytest.mark.parametrize("other", ["another goal", "another run", "the agent's queue"])
+def test_only_the_goal_handed_out_last_in_this_run_is_handed_out_again(mind, capsys, monkeypatch, other):
+    _only(mind, _goal())
+    assert _line(capsys, monkeypatch)["next"] == "goal"
+    if other == "another goal":
+        _only(mind, _goal("g-001-02"))
+        assert "again" not in _line(capsys, monkeypatch, minutes=1)
+        _only(mind, _goal())
+    elif other == "another run":
+        _next_run(mind)
+    else:
+        _only(mind, _goal(), queue="agent")
+    row = _line(capsys, monkeypatch, minutes=2)
+    assert row["next"] == "goal" and "again" not in row
+    assert "again" in _line(capsys, monkeypatch, minutes=2, seconds=3)
+
+
+def test_a_line_to_keep_in_between_does_not_hide_it(busy, capsys, monkeypatch):
+    """The keep step's writes and the goal line's stand in one file, and neither drops the other's."""
+    _only(busy, _goal())
+    assert _line(capsys, monkeypatch)["next"] == "learn"
+    assert "again" not in _line(capsys, monkeypatch, minutes=1)
+    _did(busy, -5)
+    assert _line(capsys, monkeypatch, minutes=20) == {"next": "learn", "since": "2026-11-14T12:00:00"}
+    assert "once since 2026-11-14T12:01:00" in _line(capsys, monkeypatch, minutes=20, seconds=1)["again"]
+    assert _asked(busy) == {"run": "2026-11-14T11:30:00", "offered_at": "2026-11-14T12:20:00"}
+
+
+def test_peeking_shows_it_and_writes_nothing(mind, capsys, monkeypatch):
+    _only(mind, _goal())
+    assert all("again" not in _line(capsys, monkeypatch, peek=True, seconds=s) for s in (0, 1))
+    _line(capsys, monkeypatch, seconds=2)
+    assert all("once since 2026-11-14T12:00:02" in _line(capsys, monkeypatch, peek=p, seconds=s)["again"]
+               for p, s in ((True, 3), (True, 4), (False, 5)))
+
+
+@pytest.mark.parametrize("handed", [7, {"mark": "g-001-01"}, {"mark": None, "since": None, "times": "2"}])
+def test_an_odd_state_costs_the_words_never_the_goal(mind, capsys, monkeypatch, handed):
+    _only(mind, _goal())
+    run = cl._iso(cl._run_started())
+    (mind["agent"] / "session" / cl.LEARN_STATE).write_text(json.dumps({"run": run, "handed": handed}), encoding="utf-8")
+    row = _line(capsys, monkeypatch)
+    assert row["next"] == "goal" and "again" not in row
+    assert "once since" in _line(capsys, monkeypatch, seconds=3)["again"]  # and it is whole again
+
+
+def test_a_state_that_cannot_be_read_or_written_costs_the_words_never_the_goal(mind, capsys, monkeypatch):
+    _only(mind, _goal())
+    monkeypatch.setattr(cl, "_save_learn_state", lambda state: False)
+    assert all(_line(capsys, monkeypatch, seconds=s).keys() == {"next", "goal"} for s in (0, 3))
+
+    def broken(run):
+        raise OSError("the disk is gone")
+    monkeypatch.setattr(cl, "_learn_state", broken)
+    assert _line(capsys, monkeypatch, seconds=5).keys() == {"next", "goal"}

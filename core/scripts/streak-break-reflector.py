@@ -29,6 +29,9 @@ Filing gate (added 2026-06-07, g-115-1319):
   real drift (continuous activity, cadence still missed) shows NO session gap
   and still files. The durable fix belongs at the writer (rb-1377: a
   reader-side sweep is only as reliable as the writer's filing semantics).
+  In a home (a Mind with a body) a window is judged by the hours its Mind was
+  awake in it (`_slept_through`, g-391-421): a home is switched off between its
+  runs, its Mind may rest inside one, and the diary keeps only its last 8 h.
 
 Auto-resolve sweep (added 2026-05-18, g-115-919):
   After the filing pass, scan open `investigate:streak-break:*` canaries
@@ -232,6 +235,27 @@ def _has_session_gap(start_dt: datetime, end_dt: datetime,
         if (timestamps[i] - timestamps[i - 1]).total_seconds() / 3600.0 >= gap_threshold_h:
             return True
     return False
+
+
+def _slept_through(start_dt: datetime, end_dt: datetime, agent_dir: Path, limit_h: float) -> bool:
+    """True in a home whose Mind was awake for no more than limit_h, the time that
+    makes a goal late, in a window longer than that.
+
+    A home is switched off between its runs, and inside a run its Mind can be kept
+    from thinking (a spent hour, a model that does not answer). No goal can fire in
+    either time, so such a window measures how long the home slept.
+    `_has_session_gap` cannot see it: each close trims the diary to 8 h, what is
+    older counts there as undecidable, and a rest of one hour is below its limit.
+    MEASURED (g-391-421, 2026-12-28): 33 Investigates about slept hours in 21 homes,
+    such as "104.35h vs 4h expected". A window in which the Mind was awake for longer
+    is judged by the diary as before: there the goal really was passed over. The same
+    rule as reason 7 of recurring-starvation-check.py. False for a fleet agent, and
+    where the start of the run cannot be read.
+    """
+    if not body_manners.body_present():
+        return False
+    awake_h = body_manners.awake_hours(agent_dir, start_dt, end_dt)
+    return awake_h is not None and awake_h <= limit_h
 
 
 def _has_window_activity(start_dt: datetime, end_dt: datetime,
@@ -707,9 +731,12 @@ def _auto_resolve_recovered_canaries(dry_run: bool) -> tuple[int, list[str]]:
                     # inactivity between canary filing and recovery, this
                     # was session-inactivity (agent wasn't running), not
                     # real drift. (Bravo 2026-05-20 catch-up cluster.)
-                    if AGENT_DIR is None or not _has_session_gap(
-                            canary_filed, last_achieved, AGENT_DIR,
-                            session_gap_threshold_h):
+                    if AGENT_DIR is None or not (
+                            _slept_through(canary_filed, last_achieved, AGENT_DIR,
+                                           streak_mult * interval_h)
+                            or _has_session_gap(
+                                canary_filed, last_achieved, AGENT_DIR,
+                                session_gap_threshold_h)):
                         continue  # real drift, leave open
                     note = (f"session-inactivity gap ({delta_h:.1f}h) - agent "
                             f"was not running continuously between canary "
@@ -778,6 +805,7 @@ def main() -> int:
     basis_suppressed_count = 0
     standing_count = 0
     session_gap_threshold_h = _load_session_gap_threshold()
+    streak_mult = _load_streak_mult()
     contention_suppress = _load_contention_suppress()
 
     # Pass 1: file Investigate canaries from new signals (existing behavior).
@@ -853,8 +881,10 @@ def main() -> int:
             try:
                 window_end = datetime.fromisoformat(str(ts_raw))
                 window_start = window_end - timedelta(hours=float(elapsed_h))
-                gap = _has_session_gap(window_start, window_end, AGENT_DIR,
-                                       session_gap_threshold_h)
+                limit_h = streak_mult * float(entry.get("expected_interval_hours") or 0)
+                gap = (_slept_through(window_start, window_end, AGENT_DIR, limit_h)
+                       or _has_session_gap(window_start, window_end, AGENT_DIR,
+                                           session_gap_threshold_h))
             except (ValueError, TypeError):
                 gap = False
             if gap:

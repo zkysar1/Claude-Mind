@@ -38,29 +38,29 @@ def test_a_partial_copy_is_named_and_a_whole_one_passes(tmp_path, lacking):
     if lacking:
         assert rc == 2 and "Framework files are missing: %s\n" % " ".join(lacking) in said, said
         assert "SETUP.md, step 3" in said
-    elif " " in str(tmp_path):  # the folder for temporary files can have a space in its path, and that is said too
-        assert rc == 2 and "Framework files are missing" not in said, said
     else:
         assert rc == 0 and "missing" not in said, said
 
 
+BARE = re.sub(r'\\"(\$CLAUDE_PROJECT_DIR)\\"', r"\1", (ROOT / ".claude/settings.json").read_text(encoding="utf-8"))
+
+
 @pytest.mark.parametrize("has_an_agent", [False, True])
-def test_a_project_folder_with_a_space_in_its_path_is_named(tmp_path, has_an_agent):
-    """No hook runs from there. A first start couldn't bind its session and made no stores, and neither said why. Who has
-    got along there until now is told too, but an update may not stop them."""
-    home = tmp_path / "My Projects" / "mind"
+@pytest.mark.parametrize("folder, bare", [("My Projects", False), ("My Projects", True), ("MyProjects", True)])
+def test_a_folder_with_a_space_is_named_only_where_hooks_lack_their_quotes(tmp_path_factory, folder, bare, has_an_agent):
+    """Until 2026-12-26 every hook line lacked them, and any path with a space was refused. A line without them still doesn't
+    run there: a first start is stopped, and who has got along there until now is told, but an update may not stop them."""
+    home = tmp_path_factory.mktemp("home") / folder / "mind"
     for rel in NEEDED + (["agents/alpha/local-paths.conf"] if has_an_agent else []):
         (home / rel).parent.mkdir(parents=True, exist_ok=True)
         (home / rel).write_text('WORLD_PATH="/a/b c"\n', encoding="utf-8")
+    (home / ".claude").mkdir()
+    (home / ".claude/settings.json").write_text(BARE if bare else (ROOT / ".claude/settings.json").read_text(encoding="utf-8"), encoding="utf-8")
+    assert "bash $CLAUDE_PROJECT_DIR/" in BARE
     rc, said = check(home)
-    if has_an_agent:
-        assert rc == 0 and "WARN: this project folder's path has a space in it" in said, said
-        assert "**You renamed this folder" in (ROOT / "SETUP.md").read_text(encoding="utf-8"), "the warning sends there"
-    else:
-        # Only the end of the path: Git Bash writes /c/ for what Python calls C:\\.
-        assert rc == 2 and re.search(r"no space in it \(found: .*/My Projects/mind\)", said) and "Move the project folder" in said, said
-    commands = re.findall(r'"command": "(bash .*?)"[,}\n]', (ROOT / ".claude/settings.json").read_text(encoding="utf-8"))
-    assert [c for c in commands if c.startswith("bash $CLAUDE_PROJECT_DIR/")], "the hooks have quotes now: try them there, then this check can go"
+    named = bare and " " in str(home)  # the folder for temporary files can have a space in its path, too
+    assert rc == (2 if named and not has_an_agent else 0), said
+    assert ("deployment-migrate.sh --apply" in said) == named, said
 
 
 def test_the_setup_guide_asks_for_every_file_the_check_needs():

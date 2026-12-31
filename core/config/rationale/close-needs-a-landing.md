@@ -20,7 +20,7 @@ Every other finding (a dirty file, another goal's commit) is waived by the same 
 
 ## Why the answer is an open goal whose record names the work
 
-"Someone will merge it" is what every stranded pull request had. `carried-by: <goal id>` is accepted only when that goal is open and its record names the closing goal or the commit, because whoever takes it must be able to see that the work waits there. The commit must also be on a remote branch: the goal that carries it runs on another box, where an unpushed commit does not exist.
+"Someone will merge it" is what every stranded pull request had. `carried-by: <goal id>` is accepted only when that goal is pending or in-progress (a parked goal lands nothing) and its record names the closing goal or the commit, because whoever takes it must be able to see that the work waits there. The commit must also be on a remote branch: the goal that carries it runs on another box, where an unpushed commit does not exist.
 
 A queue that cannot be read never refuses. The answer stands, and the audit row says it was not checked.
 

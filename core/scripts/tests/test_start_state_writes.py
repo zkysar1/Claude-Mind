@@ -44,6 +44,8 @@ STUB_NAMES = [
     # --open / --tidy only (item 341): the daemon start, the continuity pull,
     # and _session_telemetry.py (the telemetry open is imported from the stub dir).
     "mind-api-start.sh", "owncloud-pull.sh",
+    # reader/assistant only: the home-files line of a Mind with a body ().
+    "body-manners.sh",
 ]
 
 # The exact invocation sequence the autonomous path must produce.
@@ -60,6 +62,7 @@ AUTONOMOUS_EXPECTED_ORDER = [
 ASSISTANT_EXPECTED_ORDER = [
     "session-mode-set.sh", "session-mode-get.sh",
     "session-persona-set.sh", "session-persona-get.sh",
+    "body-manners.sh",
 ]
 
 
@@ -111,6 +114,7 @@ cat "$AGENT_STATE_FILE" 2>/dev/null || true
         "execution-diary.sh": 'cat > /dev/null; echo "execution-diary.sh $*" >> "$ORDER_FILE"',
         "mind-api-start.sh": 'echo "mind-api-start.sh $*" >> "$ORDER_FILE"',
         "owncloud-pull.sh": 'echo "owncloud-pull.sh $*" >> "$ORDER_FILE"',
+        "body-manners.sh": 'echo "body-manners.sh $*" >> "$ORDER_FILE"; echo "HOME-FILES-LINE"',
     }
     for name, body in simple.items():
         stub_script(name, body)
@@ -195,6 +199,16 @@ def test_assistant_writes_only_mode_and_persona(tmp_path):
     assert "runner-claim.sh" not in text and "session-state-set.sh" not in text
 
 
+@pytest.mark.parametrize("mode", ["assistant", "reader"])
+def test_an_observer_start_prints_the_home_files_line(tmp_path, mode):
+    # A chat with a home's Mind starts on this path and never runs start-handoff.sh ().
+    stub, fake_root, order_file = _make_stubs(tmp_path)
+    r = _run(stub, fake_root, order_file, ["--agent", "fakeagent", "--mode", mode])
+    assert r.returncode == 0, r.stderr
+    assert "body-manners.sh home-files" in order_file.read_text().splitlines()
+    assert "HOME-FILES-LINE" in r.stdout
+
+
 def test_reader_writes_only_mode_and_persona(tmp_path):
     stub, fake_root, order_file = _make_stubs(tmp_path)
     r = _run(stub, fake_root, order_file, ["--agent", "fakeagent", "--mode", "reader"])
@@ -229,6 +243,19 @@ def test_a_bare_start_does_not_finish_in_another_mode(tmp_path, mode):
     assert "run this script with --mode autonomous" in r.stderr
     assert _order(order_file) == []
     r = _run(stub, fake_root, order_file, ["--agent", "fakeagent", "--mode", "autonomous"])
+    assert r.returncode == 0, r.stderr
+
+
+@pytest.mark.parametrize("name,wrong", [
+    ("page-reader", "reader"), ("grove", "reader"), ("pearl-verifier", "assistant")])
+def test_the_three_starts_that_stumbled(tmp_path, name, wrong):
+    """The first starts of 2026-12-27, a name that holds a mode's word among them: the command decides."""
+    stub, fake_root, order_file = _make_stubs(tmp_path)
+    _served_transcript(fake_root, name)
+    r = _run(stub, fake_root, order_file, ["--agent", name, "--mode", wrong])
+    assert r.returncode == 7 and "asked for 'autonomous'" in r.stderr
+    assert _order(order_file) == []
+    r = _run(stub, fake_root, order_file, ["--agent", name, "--mode", "autonomous"])
     assert r.returncode == 0, r.stderr
 
 
@@ -412,7 +439,7 @@ def test_tidy_clears_pulls_and_seeds_after_the_observer_writes(tmp_path, mode):
     r = _run(stub, fake_root, order_file, ["--agent", "fakeagent", "--mode", mode, "--tidy"])
     assert r.returncode == 0, r.stderr
     assert _order(order_file) == ASSISTANT_EXPECTED_ORDER + TIDY_OBSERVER
-    assert _lines(order_file)[4:] == [
+    assert _lines(order_file)[len(ASSISTANT_EXPECTED_ORDER):] == [
         "session-signal-clear.sh stop-requested",
         "session-signal-clear.sh stop-loop",
         "owncloud-pull.sh --agent fakeagent",

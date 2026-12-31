@@ -210,6 +210,12 @@ echo "  Created journal"
 
 # Grooming verdict features: append-only, written only by groom_kit.py readback (training data).
 touch "$AGENT/candidate-grooming-features.jsonl"
+# Decision-rule verdict features: append-only, written only by decision-rules-append.py (item 542).
+touch "$AGENT/decision-rule-features.jsonl"
+# Fresh-eyes signal features: append-only, written only by self-assess-and-decide.sh (item 556).
+touch "$AGENT/fresh-eyes-signal-features.jsonl"
+# Fresh-eyes-code findings features: append-only, written only by fresh-eyes-code-io.py publish (item 587).
+touch "$AGENT/fresh-eyes-code-features.jsonl"
 
 # --- 6. Domain-specific tools ---
 # Note: forged-skills.yaml and skill-relations.yaml are world-level (shared across agents).

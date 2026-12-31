@@ -41,13 +41,14 @@ A row that asserts ABSENCE (removed, deleted, exists: false) is exempt from the
 path check: its paths are meant to be gone (guard-2190, polarity).
 
 A NOT MET row on a completed close must say "deferred to <goal-id>", and the
-goal it names must be live (g-375-162). The residual-work gate asks only that
-SOME carrier in the whole note be live, so one live carrier lifted every row:
-measured 2026-10-08, a note whose outcome 3 deferred to a completed goal passed
-it once outcome 4 named a live one. So each NOT MET row is checked on its own,
-by the residual-work gate's own live set, when the caller passes
-carrier_status. The goal itself never counts as its own carrier. A carrier
-that cannot be looked up is a warning, never a refusal.
+goal it names must be live (g-375-162): still open, in a status of
+CARRIER_STATUSES. A parked goal counts here; gates/residual_work.py refuses a
+close that leaves what the owner asked for with one. That gate asks only that SOME
+carrier in the whole note be live, so one live carrier lifted every row: measured
+2026-10-08, a note whose outcome 3 deferred to a completed goal passed it once
+outcome 4 named a live one. So each NOT MET row is checked on its own when the
+caller passes carrier_status. The goal itself never counts as its own carrier. A
+carrier that cannot be looked up is a warning, never a refusal.
 
 A NOT MET row asserts that something is unmet whichever outcome it names, so a
 row numbered past the goal's declared outcomes gets the same two checks
@@ -65,7 +66,7 @@ refusal, then 3.5 h without the hand-rebuilt note it asked for). A row headed
 "OUTCOME <n> (corrected): ..." that comes LAST for its outcome replaces every
 earlier row for it, so goal-field-append.sh can fix one row and leave the rest
 of the note alone. remedy_lines() prints that command, and the command that
-files a missing carrier as pending.
+files a goal for what is left.
 
 It never decides a close by itself. It returns a verdict. The CLI
 (closure-evidence-gate.py) picks the note that will land, wires the store, and
@@ -116,6 +117,13 @@ CORRECTED_RE = re.compile(r"\(\s*corrected\b", re.IGNORECASE)
 # parent (guard-2414). aspirations.py GOAL_ID_RE admits the child, and the
 # residual-work gate imports this pattern as its own GOAL_ID_RE ().
 CARRIER_ID_RE = re.compile(r"\bg-\d{1,4}-\d+\b(?:-[a-z]\b)?")
+#: An open goal is committed (somebody is due to do it) or parked, and either holds what a finished
+#: goal left open: a parked one is on the record, grooming reads it, and raising it to HIGH commits it.
+#: Until 2026-12-26 only pending and in-progress counted, so every leftover had to be committed work
+#: on the spot: 134 such goals in the 72 h before that date, 69 of them HIGH.
+PARKED = "candidate"
+COMMITTED_STATUSES = ("pending", "in-progress", "blocked")
+CARRIER_STATUSES = COMMITTED_STATUSES + (PARKED,)
 
 EVIDENCE_RE = re.compile(
     r"\d|[/\\]|`|::|\.(?:py|sh|md|ya?ml|jsonl?|java|kts?|ts|js|lua|txt|log|toml)\b",
@@ -234,10 +242,11 @@ def compose_append_entry(goal: dict, row_n: int, outcome_text: str,
     }}
 
 
-def owed_deferral_pairs(goal: dict, note: str) -> List[Tuple[str, Dict]]:
-    """The (carrier_id, append-form entry) pairs the close of `goal` owes: one per
-    NOT MET row that defers to a goal outside itself. The carrier is the id the
-    entry must land under; the entry is {"append": <entry>} — the shape the write
+def owed_deferral_pairs(goal: dict, note: str) -> List[Tuple[List[str], Dict]]:
+    """The (carrier ids, append-form entry) pairs the close of `goal` owes: one per
+    NOT MET row that defers to a goal outside itself. The ids are every goal the row
+    names, in its order; gates.residual_work.hand_over, which has the queue, picks the
+    one the entry lands under. The entry is {"append": <entry>} — the shape the write
     path composes under the carrier's lock.
 
     The enumeration reads the same rows the gate reads (parse_rows: a corrected
@@ -250,7 +259,7 @@ def owed_deferral_pairs(goal: dict, note: str) -> List[Tuple[str, Dict]]:
     it."""
     parsed = parse_rows(note)
     own_id = str(goal.get("id") or "").lower()
-    pairs: List[Tuple[str, Dict]] = []
+    pairs: List[Tuple[List[str], Dict]] = []
     for row in parsed["rows"]:
         if row["status"] != "NOT MET":
             continue
@@ -259,11 +268,7 @@ def owed_deferral_pairs(goal: dict, note: str) -> List[Tuple[str, Dict]]:
             continue
         entry = compose_append_entry(goal, row["n"], row["text"], carriers)
         if entry is not None:
-            # One entry per row, carried by its FIRST carrier id (compose emits a
-            # single append; a row naming several carriers is rare and the first
-            # is the one the row text leads with). A caller needing every carrier
-            # iterates deferred_carriers itself.
-            pairs.append((carriers[0], entry))
+            pairs.append((carriers, entry))
     return pairs
 
 
@@ -275,7 +280,7 @@ def owed_deferrals(goal: dict, note: str) -> List[Dict]:
     Thin view over owed_deferral_pairs() for callers (and the gate's tests) that
     want the entries without the carrier ids. The write path uses
     owed_deferral_pairs() so it can resolve each entry under its carrier's lock."""
-    return [entry for _carrier, entry in owed_deferral_pairs(goal, note)]
+    return [entry for _carriers, entry in owed_deferral_pairs(goal, note)]
 
 
 # ─── parsing ──────────────────────────────────────────────────────────────
@@ -802,10 +807,6 @@ def _check_carriers(body: str, own_id: str,
     """-> (problem or None, warnings) for one NOT MET row's deferral. It refuses
     only when every goal the row defers to was looked up and none is live: a
     lookup that raised leaves the row unknown, and unknown is a warning."""
-    try:
-        from gates.residual_work import ACTIVE_STATUSES  # the live set has one definition
-    except Exception as e:  # our own fault: never a refusal (guard-142)
-        return None, [f"carrier liveness not checked ({str(e)[:80]})"]
     named: List[str] = []
     failed: List[str] = []
     for gid in deferred_carriers(body):
@@ -817,15 +818,15 @@ def _check_carriers(body: str, own_id: str,
         except Exception as e:
             failed.append(f"{gid} ({str(e)[:80]})")
             continue
-        if status in ACTIVE_STATUSES:
+        if status in CARRIER_STATUSES:
             return None, []
         named.append(f"{gid} ({status or 'not found'})")
     if failed:
         return None, [f"carrier lookup failed, so its liveness is unchecked: {'; '.join(failed)}"]
     if not named:
         return None, []
-    return (f"it defers to {', '.join(named)}, and none of them is live (pending or "
-            f"in-progress), so nothing owns this gap. Name a live goal that does"), []
+    return (f"it defers to {', '.join(named)}, and none of them is live (still open; parked "
+            f"counts), so nothing owns this gap. Name a live goal that does"), []
 
 
 def _check_not_met(body: str, own_id: str,
@@ -1046,11 +1047,14 @@ def remedy_lines(goal_id: str, result: dict, *, goal: Optional[dict] = None, not
     source 14 times and took four tries over 85 minutes to file a carrier, and
     3.5 h later still had a 3,021-character note to rebuild by hand. So the
     refusal hands over both commands:
-      - when a NOT MET row has no live carrier, the filing that makes one. Its
-        origin is residual:<goal>, the residual-work gate's own carrier label,
-        which intake fails open to pending, a live status, and which that gate's
-        successor dedup and own-provenance accept path both read (rb-102237: it
-        was decomposition:<goal>, which read every carrier as an HTN child);
+      - when a NOT MET row names no open goal, the filing that makes one, after the
+        two answers that need none: finish it, or cite the goal that has it. Its
+        origin is residual:<goal>, which the residual-work gate's own-provenance
+        path reads (rb-102237: it was decomposition:<goal>, which read every
+        carrier as an HTN child). It parks, and a parked goal holds the rest; what
+        is left of the owner's ask commits by that origin (gates.intake_route). Its
+        priority is never the finished goal's: that copy made 69 of 134 leftovers
+        HIGH in the 72 h to 2026-12-26;
       - when the note is the record's stored one, an append of one row per
         failing outcome. Nothing else in the note changes, so there is nothing to
         rebuild and no shrink for the daemon to refuse.
@@ -1074,16 +1078,18 @@ def remedy_lines(goal_id: str, result: dict, *, goal: Optional[dict] = None, not
                 lines.append(f"    ... and {len(outcomes) - 8} more: aspirations-query.sh --goal-field id {goal_id} --full")
     if any(f.get("needs_carrier") for f in fix) and not released:
         m = re.match(r"^g-(\d+)-", goal_id)
-        body = {"title": f"Residual: <what is missing> (from {goal_id})",
-                "priority": goal.get("priority") or "MEDIUM", "participants": ["agent"],
+        body = {"title": "Residual: <what is missing>",
+                "priority": "MEDIUM", "participants": ["agent"],
                 "category": goal.get("category") or "<category>",
                 "origin_signal": f"residual:{goal_id}",
+                "verification": {"outcomes": [f"<each outcome of {goal_id} it still has to meet>"]},
                 "description": (f"<what is missing>, left open by {goal_id}. Read {goal_id} progress_note "
                                 f"and outcome_note before designing. {CAUTIONS_LABEL} {goal_id}: <copy each "
                                 f"caution, do-not or carry-forward line, or write none found after reading "
                                 f"both>.")}
-        lines += ["  File the carrier first. It lands as pending, so it is live. Put the id it "
-                  "prints in the row:",
+        lines += ["  Finish it here if you can. An open goal holds it? Put its id in the row (not a parked one "
+                  "for the owner's ask). Neither? File it and put its id there. It parks and holds the rest; "
+                  "for the owner's ask it commits:",
                   f"bash core/scripts/aspirations-add-goal.sh --source {source} "
                   f"{'asp-' + m.group(1) if m else '<asp-id>'} <<'GOAL'",
                   json.dumps(body), "GOAL"]

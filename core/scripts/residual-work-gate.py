@@ -2,11 +2,9 @@
 """residual-work-gate.py — the residual-work gate's read-only twin for do_verify's pre-pass ().
 
 The residual-work gate (gates/residual_work.py) refuses a completed close whose outcome_note names undone
-work with no live carrier. It runs inside the status write, so do_verify only learned of a refusal AFTER the
-domain suite (up to 25 min), and the refusing write files a carrier goal as it refuses (Layer D), which is
-why it could not simply be called early: a pre-check that filed one would mint a twin on every attempt.
-Measured: 1261 s paid on one close before the refusal, 1500 s twice on another, 13 m 45 s on the retry of a
-third. This script is the early look. It files nothing and writes nothing.
+work that no open goal holds. It runs inside the status write, so do_verify only learned of a refusal AFTER
+the domain suite (up to 25 min). Measured: 1261 s paid on one close before the refusal, 1500 s twice on
+another, 13 m 45 s on the retry of a third. This script is the early look. It writes nothing.
 
 IT IS THE SAME GATE, FED THE SAME DATA. It calls gates.residual_work.evaluate with the arguments the daemon's
 update_goal gives it (aspirations_write.py, the in-lock completed branch; the CLI twin is
@@ -17,9 +15,9 @@ aspirations.py cmd_update_goal):
                 pointer (aspirations.find_goal_in_aspirations, g-353-65);
   * override    never: a close that passes --override-residual skips this check, because the write
                 applies and audits that override.
-evaluate looks a cited carrier up first-match across the two queues, so a carrier id with two stored rows
-(a re-homed goal leaves a superseded stub) is judged here exactly as the status write judges it: the same
-function, the same rows, the same order. When that lookup changes (g-353-167), this check changes with it.
+evaluate looks a cited carrier up across the two queues itself (a re-homed goal's id has two stored rows, and
+the one that is not superseded answers), so it is judged here exactly as the status write judges it: the same
+function, the same rows.
 
 WHICH NOTE. The note the status write will carry, which is not always the record's:
   1. --outcome-note-file, if given: it rides the status write and REPLACES the record's note, and the
@@ -28,8 +26,8 @@ WHICH NOTE. The note the status write will carry, which is not always the record
 The close's summary is never judged: it lands after the status write. A --narrative-file becomes the note
 only at the staging call, so iteration-close.sh produces it first and passes the staged file as (1).
 
-READ-ONLY, AND WHAT THAT COSTS. It opens each queue file and parses it; it never takes a lock, refreshes a
-mirror or files a goal. It parses the lines itself: _fileops.read_jsonl_with_recovery, which the daemon-side
+READ-ONLY, AND WHAT THAT COSTS. It opens each queue file and parses it; it never takes a lock or refreshes a
+mirror. It parses the lines itself: _fileops.read_jsonl_with_recovery, which the daemon-side
 readers use, can restore a history snapshot over a corrupt file, and a check must not do that. The local
 copy is what it reads. Under own-cloud that is a read-through cache the status write refreshes before its own
 gate, so a carrier that changed in the store since the last sync is judged there, never here.
@@ -58,7 +56,7 @@ sys.path.insert(0, str(SCRIPT_DIR))
 
 # No fallbacks on these imports (guard-391): one that fails crashes the gate with rc 1, which do_verify
 # reports as a fault and proceeds past.
-from gates.residual_work import candidate_carrier_remedy, evaluate  # noqa: E402
+from gates.residual_work import evaluate, reason, remedy  # noqa: E402
 from _paths import WORLD_DIR, agent_dir  # noqa: E402
 from _gate_log import log as _gate_log  # noqa: E402
 
@@ -106,12 +104,10 @@ def judged_note(goal: dict, outcome_note_file, note_source):
         "the record's outcome_note (no --outcome-note-file rides this close)")
 
 
-def refusal_text(goal_id: str, result: dict, note_where: str, source: str) -> str:
-    markers = ", ".join(result.get("matched_markers") or [])
+def refusal_text(goal_id: str, result: dict, note_where: str) -> str:
     lines = [
         f"{GATE_ID}: REFUSED. {goal_id}: the status write would refuse this close, because the note it "
-        f"will carry names undone work (markers: {markers}) with no live carrier cited. Nothing was "
-        f"written, no carrier goal was filed, and the domain suite did not run.",
+        f"will carry {reason(result)}. Nothing was written, and the domain suite did not run.",
         f"  Note judged: {note_where}",
     ]
     clause = " ".join(str(result.get("residual_clause") or "").split())
@@ -122,13 +118,7 @@ def refusal_text(goal_id: str, result: dict, note_where: str, source: str) -> st
         lines.append("  Carriers cited: " + "; ".join(
             f"{c.get('goal_id')} ({c.get('status') or 'not found'}, {'live' if c.get('live') else 'not live'})"
             for c in cited))
-    lines.append(
-        '  To pass, change that note: cite a live carrier ("residual carried by g-NNN-NN"; file the goal '
-        "first if none exists), or record an explicit owner decline. Then re-run this same close. Or "
-        're-run it with --override-residual "<justification>" (audited to residual-work-overrides.jsonl).')
-    remedy = candidate_carrier_remedy(result, source)
-    if remedy:
-        lines.append(f"  {remedy}")
+    lines.append(f"  {remedy(result)}")
     return "\n".join(lines)
 
 
@@ -150,8 +140,7 @@ def check(args) -> dict:
                 "note_source": None}
     note, note_where = judged_note(goal, args.outcome_note_file, args.note_source)
     result = evaluate(goal_id=args.goal, outcome_note=note, override=None, items=items,
-                      other_items=read_queue(other_path), world_dir=None, agent_name=agent_name,
-                      goal_priority=goal.get("priority"), goal_category=goal.get("category"))
+                      other_items=read_queue(other_path), world_dir=None, agent_name=agent_name)
     return {"decision": "block" if result.get("would_block") else "pass", "result": result,
             "note_source": note_where}
 
@@ -181,20 +170,21 @@ def main(argv=None) -> int:
     fields = {"gate": GATE_ID, "decision": decision, "goal_id": args.goal,
               "note_source": verdict.get("note_source"), "reason": verdict.get("reason"),
               "matched_markers": result.get("matched_markers"),
+              "parked_holders": result.get("parked_holders"),
               "residual_clause": result.get("residual_clause"),
               "carrier_refs_found": result.get("carrier_refs_found"),
-              "candidate_carriers": result.get("candidate_carriers"),
               "skipped_reason": result.get("skipped_reason")}
     if decision == "block":
         try:
-            text = refusal_text(args.goal, result, verdict["note_source"], args.source)
+            text = refusal_text(args.goal, result, verdict["note_source"])
         except Exception as e:  # guard-3803: a bug in the message must not cancel the refusal
             text = f"{GATE_ID}: REFUSED. {args.goal}: {result.get('matched_markers')} (message failed: {e})"
         print(text, file=sys.stderr)
         if args.pre_pass:  # a dry run is not a close attempt, so it is not a firing
             try:
                 _gate_log(GATE_ID, "block", caller="iteration-close.sh do_verify --pre-pass",
-                          trigger_matched=",".join(result.get("matched_markers") or []),
+                          trigger_matched=("parked_holder" if result.get("parked_holders")
+                                           else ",".join(result.get("matched_markers") or [])),
                           payload={"goal_id": args.goal})
             except Exception:
                 pass

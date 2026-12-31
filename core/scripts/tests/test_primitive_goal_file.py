@@ -20,7 +20,8 @@ class Runner:
         if script == "aspirations-query.sh":
             return self.query_rc, json.dumps(self.matches.get(args[0], [])), ""
         if script == "aspirations-add-goal.sh":
-            return self.add_rc, json.dumps({"id": "g-001-90"}), "refused"
+            return (self.add_rc, json.dumps({"id": "g-001-90", "status": "candidate"}),
+                    "a check it passed; " * 20 + "the file holds it already" if self.add_rc else "WARN: parked as a candidate\n")
         return 0, "committed abc123", ""
 
     def filed(self):
@@ -52,9 +53,42 @@ def test_idea_from_user_response_uses_user_directive():
     assert r.calls[0][1] == ("asp-002",)
 
 
-def test_title_text_is_cut_to_50():
-    goal = pgf.build_goal("idea", "x" * 80, trigger="g-1")
-    assert goal["title"] == "Idea: " + "x" * 50
+@pytest.mark.parametrize("text", [
+    "the reader in core/scripts/%s.py takes the stub a moved goal left behind for the goal itself",
+    "the flaky test is core/scripts/tests/test_%s_of_the_goal_store.py"])
+def test_two_findings_about_two_files_get_two_titles(text):
+    """The duplication gate refuses a second goal with the same title. compose_title drops the names
+    in a text, and a cut at the end of a word drops a long name whole."""
+    titles = {pgf.build_goal("investigate", text % name, trigger="g-1")["title"] for name in ("groom", "picker")}
+    assert len(titles) == 2
+    for title in titles:
+        assert 60 < len(title) <= pgf.TITLE_MAX and title.startswith("Investigate: the ")
+
+
+@pytest.mark.parametrize("text,kept", [
+    ("t", "t"), ("g-115-20 a.py", "g-115-20 a.py"), ("x" * 200, "x" * 74), ("x" * 73 + " y", "x" * 73)])
+def test_a_title_is_the_text_up_to_the_limit(text, kept):
+    assert pgf.build_goal("idea", text, trigger="g-1")["title"] == "Idea: " + kept
+
+
+def test_the_title_limit_is_the_standards():
+    from _yaml_load import safe_load
+    standard = Path(pgf.__file__).parents[1] / "config" / "goal-titles.yaml"
+    assert pgf.TITLE_MAX == safe_load(standard.read_text(encoding="utf-8"))["max_chars"]
+
+
+def test_a_label_already_in_the_text_is_not_written_twice():
+    goal = pgf.build_goal("idea", "Idea: IDEA:  drop the old pages", trigger="g-1")
+    assert goal["title"] == "Idea: drop the old pages"
+    assert goal["origin_signal"] == "idea:g-1-drop-the-old-pages"
+    with pytest.raises(ValueError):
+        pgf.build_goal("idea", "Idea:", trigger="g-1")
+
+
+def test_the_filer_is_told_that_the_goal_was_parked(capsys):
+    res = pgf.file_primitive("idea", "asp-001", "cache the board read", run=Runner(), trigger="g-1")
+    assert res["filed"] and res["status"] == "candidate"
+    assert capsys.readouterr().err == "WARN: parked as a candidate\n"
 
 
 def test_dedup_match_files_nothing():
@@ -98,9 +132,11 @@ def test_bad_arguments_are_refused(kind, kw):
         pgf.build_goal(kind, "text", **kw)
 
 
-def test_failed_write_raises():
+def test_failed_write_raises_and_shows_the_whole_reason(capsys):
+    """2026-12-27: the error is cut at 200 characters, and the check that refused an idea stood behind them."""
     with pytest.raises(RuntimeError):
         pgf.file_primitive("idea", "asp-001", "t", run=Runner(add_rc=2), trigger="g-1")
+    assert capsys.readouterr().err.endswith("the file holds it already")
 
 
 def test_main_exit_codes(monkeypatch, capsys):

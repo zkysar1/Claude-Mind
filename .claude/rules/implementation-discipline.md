@@ -34,8 +34,8 @@ spark questions, or evolution — those systems are designed to pursue broad imp
 5. **Clean up only your own mess**: If this goal created dead code, unused imports,
    or orphaned files, remove them. If they existed before this goal, leave them
    for a dedicated cleanup goal.
-6. **Scope creep is a new goal**: When you notice adjacent improvements during
-   execution, do not inline them. Create an Idea goal via aspirations-add-goal.sh
-   and continue with the current goal.
+6. **Adjacent improvements stay out**: park one worth having as an Idea goal
+   (`primitive-goal-file.sh idea`) and go on. What this change needs (read,
+   fixes, merge) is done here, never filed.
 
 More examples: `core/config/rule-anti-patterns.md`.

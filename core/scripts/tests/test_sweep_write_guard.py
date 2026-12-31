@@ -385,7 +385,8 @@ def test_the_sweep_note_does_not_assert_that_nobody_acted():
     import inspect
     unblock = _load("unblock-parent-status-sweep", "unblock_swg2")
     src = inspect.getsource(unblock._mark_skipped)
-    assert 'f"parent resolved without action needed "' in src, (
+    assert unblock._NO_ACTION_NOTE_PREFIX == "parent resolved without action needed"
+    assert 'f"{_NO_ACTION_NOTE_PREFIX} "' in src, (
         "the dedup prefix moved — _is_already_swept and _successor_marker_guard "
         "both startswith it")
     assert "cannot see whether an agent fix produced it" in src, (

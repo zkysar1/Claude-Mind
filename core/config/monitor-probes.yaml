@@ -17,33 +17,13 @@
 # Removing an id reverts that probe to a normal queue goal. Presence in the
 # allowlist IS the gate — there is intentionally NO per-probe `enabled:` boolean.
 #
-# Ships inert. Phase-3 (Apply-3) migrates Bucket-A pure-probes first
-# (/03/106/151/831) one id at a time.
-# FIRST PROBE ENABLED 2026-09-16 (echo, ). The registry is no
-# longer inert on this deployment.
-#
-# THE PROMOTION HAZARD IS ACCEPTED IN WRITING, not overlooked ( /
-#  named it and the goal required an explicit decision). This file is
-# a FRAMEWORK path carrying DEPLOYMENT-OWNED state: ZDS prod already has enabled
-# probes whose values cannot back-port, so every plant flags this file prod-ahead
-# and a hand-restore has stood between ZDS and losing its probes across at least
-# three promotions. Adding a row here adds to that recurring cost.
-#
-# ACCEPTED ANYWAY, and the reasoning is specific rather than "monitoring is
-# good": the thing being watched is the least-watched tick in the estate AND the
-# one that mails real customers about money, and its failure mode is silent by
-# construction — the once-only `runReceiptAt` claim is set BEFORE the send and
-# stays set if the send throws, so a broken transport burns the receipt with
-# `ok:true` and `errors:[]` on the way out. Waiting for the world-overlay fix
-# () or seed-manifest preservation () means running that
-# exposure unwatched for however long those take. This row does not create a new
-# hazard CLASS — the file is already prod-ahead and already hand-restored; it
-# adds one row to a cost that is being paid regardless. The standing 2026-08-11
-# user directive ("we need to know asap if there is something wrong") is the tie
-# breaker, and it points at detection.
+# THIS FILE HOLDS THE FRAMEWORK'S OWN PROBES ONLY (): it ships with the framework to every
+# world. A world keeps its own probes in world/config/monitor-probes.yaml, with these two keys and this
+# schema; monitor-tick runs both lists, and an id that both name is the world's row. A probe whose script
+# lives under `world/` or `meta/` belongs there: from here it would reach worlds that never get the script,
+# and each of them would file a "detector dark" goal about it. Pinned by test_monitor_tick.py.
 enabled_probes:
-  - vinheim-settlement-tick
-  - vinheim-lowbalance-markers
+  - own-pr-wait-standing-check
 
 # Probe definitions. A probe is a script that exits 0 when clean and NON-ZERO
 # when it trips; its combined stdout+stderr is captured as the trip evidence.
@@ -89,85 +69,40 @@ enabled_probes:
 #                         goal is filed into (default world)
 #   description           (optional) human note for maintainers
 #
-# Example (commented — NOT enabled, since enabled_probes is empty):
-# probes:
-#   - id: operator-health
-#     script: world/scripts/probe-operator.sh
+# Example of a world's own row, for world/config/monitor-probes.yaml:
+#   - id: widget-feed
+#     script: world/scripts/probe-widget-feed.sh
 #     interval_hours: 6
 #     on_trip: file_goal
 #     target_asp: asp-115
 #     origin_signal_prefix: monitor-probe
-#     title: "Unblock: operator API health probe tripped"
+#     title: "Unblock: widget feed probe tripped"
 #     priority: MEDIUM
 #     category: infrastructure
-#     description: "Demoted from recurring  (operator health)."
+#     description: "Watches the widget feed."
 probes:
-  - id: vinheim-settlement-tick
-    script: world/scripts/probe-vinheim-settlement-tick.sh
-    interval_hours: 1
-    on_trip: file_goal
-    target_asp: asp-369
+  - id: own-pr-wait-standing-check
+    script: core/scripts/own-pr-wait-standing-check.py
+    interval_hours: 24
+    on_trip: post_finding
+    target_asp: asp-370
     origin_signal_prefix: monitor-probe
-    title: "Unblock: Vinheim settlement tick — run-receipt detector tripped"
+    title: "Investigate: a goal parked behind a wait on its own pull request (g-370-12379)"
     priority: HIGH
-    category: product-infrastructure
-    # 0 = clean, 1 = TRIP, 3 = PROBE ERROR (fail-open). 3 is clean-listed on
-    # purpose: "I could not read the log store" must never be filed as "the
-    # settlement tick is broken" — a transport fault about the PROBE would
-    # otherwise page about the TICK, and the resulting noise is how a real trip
-    # gets ignored.
-    clean_exit_codes: [0, 3]
-    # ...and declared an error code too, so rc 3 is recorded as probe_error rather
-    # than "clean": a probe that can no longer read the log store would otherwise
-    # report a healthy detector for ever. Three such runs in a row (at least 3h
-    # at this interval) with no measured verdict file one detector-dark goal.
-    error_exit_codes: [3]
-    # false (the default, stated explicitly because it is load-bearing here): a
-    # probe killed at the timeout boundary is a LOGGED ERROR, not a trip. The
-    # log-store query is bounded server-side and runs in ~1s against a 60s
-    # bound, so a timeout means the probe is sick, not the tick.
+    category: framework-architecture
+    # 0 = clean (the probe's own exit contract: a listing is a report, never a gate).
+    # It posts its own board notice when it flags, so the tick need not file a goal.
+    clean_exit_codes: [0]
     timeout_is_trip: false
     description: >-
-      g-369-342. Watches the main Vinheim gateway settlement tick (10-minute
-      cadence), which mails run receipts to EVERY member. Trips on ok:false,
-      non-empty errors[], runReceiptTransport:false, no tick within 1500s, and —
-      the functional condition a liveness flag cannot provide — receipts DUE with
-      none SENT, or deferral persisting across consecutive ticks. rb-7003:
-      runReceiptTransport:true is never read as evidence receipts are working.
-      guard-4327: reads the tick's OWN emitted fields, never a re-implementation
-      of the send path. All 10 conditions (7 trips, 2 negative controls, 1
-      probe-error) exercised against mutations of a real captured payload,
-      2026-09-16.
-
-  - id: vinheim-lowbalance-markers
-    script: world/scripts/probe-vinheim-lowbalance-markers.py
-    interval_hours: 1
-    on_trip: file_goal
-    # asp-374, not asp-369: asp-369 completed 2026-10-20 and names asp-374 as its follow-on.
-    target_asp: asp-374
-    origin_signal_prefix: monitor-probe
-    title: "Unblock: Vinheim low-balance notice — a PROD crossing left no ledger marker"
-    priority: HIGH
-    category: product-infrastructure
-    # 0 = clean, 1 = TRIP (a miss this agent has not reported), 3 = PROBE ERROR. Same contract as
-    # the row above and for the same reason: "I could not read the gateway configuration or the
-    # accounts table" is a fact about the PROBE, never a finding about the notice.
-    clean_exit_codes: [0, 3]
-    error_exit_codes: [3]
-    # false: a probe killed at the 60 s boundary is a logged error. Its two reads take about 2 s.
-    timeout_is_trip: false
-    description: >-
-      g-374-653. Watches the Vinheim low-balance notice that the settlement tick mails a member
-      when a pass takes the balance across $5 and again across $2. It reads the PROD gateway's
-      deployed scope and sender (classes only, never values) and one projected scan of the
-      accounts table (counts only; no member is contacted), rebuilds each PROD settlement pass from
-      the ledger entries, and trips when a crossing that the gateway's own rule owes a marker
-      (opening >= mark and closing < mark; the lower mark only; none at or under the stop) did
-      not leave it. The goal's literal wording (moved, in band, no marker) would trip on a ledger
-      that merely sits in a band, so the probe asks the gateway's question. A scope narrowed to
-      one owner, or an unset sender, is clean by design, and only passes after the probe first saw
-      the scope open with the sender armed are judged. The state file is per agent, the registry
-      files ONE goal per probe, and a completed twin swallows every later episode, so each new miss
-      and the first live fire of each marker kind also post to the findings channel, read first so
-      the fleet posts each once. The first run on an agent is a baseline. Rides the promotion
-      acceptance written at the top of this file.
+      g-370-12379. Read-side detective for the own-PR-wait deadlock the write-time gate
+      (gates/defer_self_artifact.py) fails open on: when the code host is unreadable at write
+      time, _pr_facts returns {} and the gate allows, so a wait the gate would refuse TODAY can
+      sit in the store. The probe re-runs evaluate_precondition (3 lanes) over every non-terminal
+      goal whose stored precondition is a wait landing_prs() recognises, plus a free-form defer
+      naming a PR it must land, and prints each flagged goal with the census denominator and an
+      UNMEASURED count (an unreadable code host, never clean). Second signal: a named PR absent
+      from dev-sequencer-order.py's order, or present with has_ready false, past a window derived
+      from the live store. Read-only: it never clears. It posts the daily notice itself (the
+      queue-review ask of 2026-12-26: name the goal and the PR once a day), so on_trip is
+      post_finding and it stays out of the goal-filing path.

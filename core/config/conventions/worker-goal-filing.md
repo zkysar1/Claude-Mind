@@ -17,6 +17,11 @@ sentence.
 | **B. New scope, observable by any Body** — a framework defect, a mislabelled field, a stale predicate | the agent-queue claim defect (g-306-238) | **DO NOT FILE. Relay** via `wm-append.sh spark_capture` **with `sq_trigger: "sq-013"`** and a filing-shaped observation (Phase 3.5), and post to the findings board if it is time-sensitive. The reducer's Worker Spark Replay runs the sq-013 handler over sq-013 relays and files the goal at its next iteration (2026-08-16); a relay WITHOUT that trigger reaches only the lesson handlers and never becomes work. The relay can cost the WORK, not just time (below). |
 | **C. New scope, MACHINE-LOCAL** — only observable from this box: its store, filesystem, process table, installed binaries, local git state | the `.history` wiring fix (g-115-644); `unzip` absent on this box (g-335-869) | **FILE.** No reducer and no partner can EVER observe a worker box's local state, so the relay is the ONLY channel and its loss is unrecoverable — nobody can rediscover what only this box can see. |
 
+**A step of the goal you hold is not a remainder, so it is not case A**: the read of an ordinary
+change, the fix of a finding, the re-read, the merge, the read-back, the verdict comment. Do it in
+this goal. When a step must wait for another agent's read, release this goal with `--successor <the
+read goal's id>`: it comes back for the merge, and the merge needs no goal of its own.
+
 A stalled replay costs the WORK, not just time (measured:
 core/config/rationale/worker-loop-contract.md). B/C splits on RECOVERABILITY,
 not delay: any Body can see a B finding again; a dropped machine-local one is

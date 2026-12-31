@@ -492,7 +492,8 @@ bash core/scripts/journal-append.sh --goal encode-session --outcome-class routin
       with the time and puts it where the JSON reads `@ID@`, so a second save on the same
       day never reuses an id (the writer refuses a duplicate). `tree_nodes_related` names
       the notes holding the research, or `[]`. The .md comes first because the writer
-      refuses a `content_path` not on disk. Bash:
+      refuses a `content_path` not on disk, and it carries `type` and `category` so a
+      row can be rebuilt from the file alone. Bash:
 ```
 XI="exp-encode-session-$(date -u +%Y-%m-%d-%H%M%S)-<slug>"
 IFS= read -r XM <<'SAVED_AT_STOP'
@@ -502,11 +503,13 @@ IFS= read -r XJ <<'SAVED_AT_STOP'
 {"id": "@ID@", "type": "chat_session", "category": "<category>", "content_path": "agents/<agent>/experience/@ID@.md", "summary": "<one line>", "tree_nodes_related": ["<node key>"], "tags": ["chat-derived", "at-stop"]}
 SAVED_AT_STOP
 XJ="${XJ//@ID@/$XI}"
-mkdir -p agents/<agent>/experience && printf '%s\n' "$XM" > "agents/<agent>/experience/$XI.md"
+mkdir -p agents/<agent>/experience && printf '%s\n' --- 'type: chat_session' 'category: <category>' --- "$XM" > "agents/<agent>/experience/$XI.md"
 printf '%s\n' "$XJ" | bash core/scripts/experience-add.sh; grep -c "$XI" agents/<agent>/experience.jsonl || true
 ```
       The row landed only when the count reads 1. If the writer answers `no_claim`, keep
-      the .md and file nothing; never retry the add (the refusal is structural).
+      the .md and file nothing; never retry the add: it has relayed the record to the box
+      that holds the claim, which makes the row (`core/config/conventions/experience.md`).
+      Its reply says RELAYED; on NOT RELAYED, say so.
    c. Skill: `encode-session` with args `--quick --at-stop` (its At-Stop Mode, which leaves
       the experience row to step b). Fail-open: a refusal or an error does not stop the
       steps below. When the skill returns, continue with step 2: the stop is not finished.

@@ -72,7 +72,7 @@ SILENT_CONTINUE = re.compile(
     r'continue\s+silently\s+to\s+(?:Phase\s+)?([0-9][0-9A-Za-z.]*?)\.?\s*(?:$|#)')
 
 # In the digest, a section header names ONE phase -- BARE, no colon or title
-# ("## Phase 0.5b.10", unlike SKILL.md's "## Phase 0.5b.10: Title", which the
+# ("## Phase 0.5b.11", unlike SKILL.md's "## Phase 0.5b.11: Title", which the
 # shared PHASE_HDR requires) -- or a COMPOSITE of lanes ("## Phases
 # 0.5b.19-0.5b.21: Three Detective Lanes"), whose two endpoints bound the
 # range of lane ids it owns. Inside a composite, each lane opens with a
@@ -328,14 +328,14 @@ def test_silent_guard_fails_on_a_deliberately_mispointed_branch():
     a branch that was deliberately mis-pointed, before it is trusted. A
     guard whose only evidence is 'zero offenders on live files' is
     indistinguishable from a parser that matches nothing -- the non-vacuity
-    test below pins the parser, THIS pins the verdict. The mutation: 0.5b.10
+    test below pins the parser, THIS pins the verdict. The mutation: 0.5b.11
     (single-phase section, so no lane-marker ambiguity) silently continues to
-    0.5b.12 instead of 0.5b.11 -- skipping 0.5b.11, exactly the original
+    0.5b.13 instead of 0.5b.12 -- skipping 0.5b.12, exactly the original
     defect shape."""
     mutated = Path(tempfile.gettempdir()) / "test_silent_guard_mutated.md"
     text = DIGEST.read_text(encoding="utf-8")
-    good = "continue silently to Phase 0.5b.11"
-    bad = "continue silently to Phase 0.5b.12"
+    good = "continue silently to Phase 0.5b.12"
+    bad = "continue silently to Phase 0.5b.13"
     assert text.count(good) == 1, "mutation anchor drifted"
     mutated.write_text(text.replace(good, bad), encoding="utf-8")
     try:
@@ -343,14 +343,14 @@ def test_silent_guard_fails_on_a_deliberately_mispointed_branch():
         offenders = _silent_offenders(
             [(pid, t, n, "MUTATED digest") for pid, t, n in raw])
         flagged = [o for o in offenders
-                   if "Phase 0.5b.10" in o and "0.5b.12" in o]
+                   if "Phase 0.5b.11" in o and "0.5b.13" in o]
         assert flagged, (
-            "the deliberately mis-pointed silent branch (0.5b.10 -> 0.5b.12) "
+            "the deliberately mis-pointed silent branch (0.5b.11 -> 0.5b.13) "
             "was NOT flagged by the guard's own extractor; the guard cannot "
             "be trusted until it fails on a known bad input. All offenders: "
             + ("\n" + "\n".join(offenders) if offenders else "(none)"))
         for o in flagged:
-            assert "expected Phase 0.5b.11" in o, (
+            assert "expected Phase 0.5b.12" in o, (
                 f"flag cites the wrong expected successor: {o}")
     finally:
         mutated.unlink(missing_ok=True)

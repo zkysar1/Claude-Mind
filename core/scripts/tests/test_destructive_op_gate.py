@@ -261,6 +261,19 @@ DEVICE_REFUSED = [
     "echo 1 > /proc/sys/vm/../kernel/panic",
     "rm -f /proc/sys/vm/drop_caches",
     "truncate -s 0 /proc/sys/vm/compact_memory",
+    # GNU cp, ln, mv and install take a long option shortened to any part that names only one
+    "cp --f /tmp/x /dev/null",
+    "cp --forc /tmp/x /dev/null",
+    "cp --rem /tmp/x /dev/null",
+    "cp --b /tmp/x /dev/null",
+    "cp --bac=numbered /tmp/x /dev/null",
+    "ln -s --forc x /dev/null",
+    "ln -s --b x /dev/null",
+    "cp --target-dir=/dev /tmp/x",
+    "cp --t /dev /tmp/x",
+    "ln -s --target-dir=/dev x",
+    "mv --targ=/dev /tmp/x",
+    "install --t=/dev /tmp/x",
 ]
 
 DEVICE_ALLOWED = [
@@ -299,6 +312,9 @@ DEVICE_ALLOWED = [
     # cp without force: not refused
     "cp /tmp/x /dev/null",
     "cp /tmp/my-file.sh /dev/null",
+    "cp --recursive --no-target-directory /tmp/x /dev/null",
+    "ln --relative -s x /dev/null",
+    "cp /tmp/x --t /tmp/dir",
     # unrelated commands
     "echo hello",
     "ls /dev/null",

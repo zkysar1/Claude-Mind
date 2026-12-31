@@ -97,6 +97,7 @@ def _written_note(mod, goal):
 WORKED = {"id": "g-306-362", "status": "pending",
           "started": "2026-08-24T00:32:40", "executed_by": "alpha",
           "executed_by_sid": SID}
+UNWORKED = {"id": "g-306-362", "status": "pending"}
 
 
 # ---------------------------------------------------------------------------
@@ -138,11 +139,30 @@ def test_an_earlier_no_action_note_is_replaced_not_preserved(mod):
     assert "without action needed" not in note, note
 
 
+def test_a_worked_goal_carries_on_only_what_the_no_action_note_had_kept(mod):
+    """That boilerplate is wrong once the goal was worked; the account it had kept below
+    itself is not."""
+    first = _written_note(mod, dict(UNWORKED, outcome_note=EXECUTOR_NOTE))
+    note = _written_note(mod, dict(WORKED, outcome_note=first))
+    assert "without action needed" not in note, note
+    assert note.startswith(mod._WORKED_NOTE_PREFIX), note
+    assert note.partition(mod._KEPT_NOTE)[2] == EXECUTOR_NOTE, note
+
+
+def test_a_note_on_an_unblock_nobody_claimed_is_kept_too(mod):
+    """A Mind can write its finding on a goal it never claimed, and since  a
+    battery closes false alarms with nobody watching. A retry reuses the note as it is."""
+    first = _written_note(mod, dict(UNWORKED, outcome_note=EXECUTOR_NOTE))
+    assert first.startswith(OLD_PREFIX), first
+    assert first.partition(mod._KEPT_NOTE)[2] == EXECUTOR_NOTE, first
+    assert _written_note(mod, dict(UNWORKED, outcome_note=first)) == first
+
+
 def test_an_unworked_unblock_keeps_the_original_note(mod):
     """CONTROL — must stay green under every mutation above. An Unblock nobody
     ever claimed has no execution history, and the original note is right."""
-    note = _written_note(mod, {"id": "g-306-362", "status": "pending"})
-    assert note.startswith(OLD_PREFIX), note
+    note = _written_note(mod, dict(UNWORKED))
+    assert note.startswith(OLD_PREFIX) and mod._KEPT_NOTE not in note, note
 
 
 def test_the_worked_note_is_a_dedup_key_too(mod):

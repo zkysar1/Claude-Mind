@@ -402,6 +402,13 @@ be released with `--source agent` or it outlives the session.
    release used to clear the claim of the session that had taken the goal over
    (g-335-1718, 2026-10-09). The recovery sweeps are unaffected: none of them
    sends the worker role.
+9. **An ended claim leaves a trace** (`displaced_claims`, g-374-18448): `release`,
+   a recurring close and the take-back of another agent's stale claim list the claim
+   they end (session, `claimed_at`, `ended`; the newest 5 are kept). The merge lets
+   the older of two live claims stand, but not over a record that lists it as ended,
+   so a copy that never saw the end cannot bring the claim back. A new path that ends
+   a claim and leaves the goal open calls `_list_displaced_claim` before it pops the
+   claim fields.
 
 #### Claim Expiry (Straggler Mitigation)
 
@@ -427,10 +434,10 @@ expiry is aimed at dead sessions; a live Body on a 6-17 h goal is not a straggle
 **An assistant session that is still at work keeps its goals too.** No carrier keeps them for it:
 it has none, or an observer's (written when it starts while the agent runs), or the closed one of
 its worker life. Its claims are renewed instead: the hook after each tool call starts
-`seat-claim-renew.py` at most every 30 minutes, which sends the claim endpoint `renew=1` for each
-goal the session holds whose claim is over 60 min old. That form moves `claimed_at` and nothing
-else, and answers 409 `not_holder` to any session but the holder. A session that stops calling
-tools renews nothing, and its claims lapse as above.
+`seat-claim-renew.py` at most every 30 minutes (5 after a pass the store gave no answer to), which
+sends the claim endpoint `renew=1` for each goal the session holds whose claim is over 60 min old.
+That form moves `claimed_at` and nothing else, and answers 409 `not_holder` to any session but the
+holder. A session that stops calling tools renews nothing, and its claims lapse as above.
 
 **The age of a hold is not a condition (g-115-12671).** A live Body keeps its goal however
 long it has held it: a cap that released at 24 h, then 48 h, took g-369-369 from a Body
@@ -735,7 +742,7 @@ appends its Investigate goal directly (`_file_routing_audit_investigate`).
 ## Self-Generated Aspirations: `supply_evidence` and the aspiration-supply gate
 
 An aspiration the agent invents for itself — the all-blocked B2 → create-aspiration
-from-self path, B6.7 blocker-pattern synthesis, complete-review replacement
+from-self path, complete-review replacement
 generation — is the one class of record where the writer had no external signal
 and every incentive to fill an empty queue. The daemon's add endpoint runs
 `core/scripts/gates/aspiration_supply.py` (gate id `aspiration-supply-gate`,

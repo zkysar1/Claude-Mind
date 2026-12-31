@@ -7,6 +7,7 @@ touched. The scope used to be about 100 lines of bash and commentary inside
 aspirations-spark/SKILL.md that every deep goal re-read; the same logic lives here.
 
     bash core/scripts/goal-framework-scope.sh <goal-id> [--started-at ISO] [--json]
+    bash core/scripts/goal-framework-scope.sh --session [--sid SID] [--json]
 
 Text output: the framework files, one per line, then annotation lines. EMPTY stdout
 means the goal touched no framework file, and sq-018 skips. Exit 0 on any answer
@@ -53,6 +54,24 @@ The framework set is core/scripts, core/config, mind_api/src, .claude/skills,
 .claude/rules and .claude/settings.json, capped at 20 files (`truncated` says so).
 world/ and meta/ are NOT covered and no git command can cover them: they are external,
 gitignored paths (rb-5942 has the falsified alternatives).
+
+SESSION MODE (--session; /encode-session Lane 5.1). One call for a chat session's scope,
+which used to be `git status --short`, a by-eye filter to the framework set,
+session-binding-read.sh and `tree-edit-since.py --list`. It prints the working tree's
+framework files (diff vs HEAD plus untracked, through the same set and cap) or
+`FRAMEWORK: none`; then this session's tree nodes, one `TREE <path>` line each, or
+`TREE: none`; then a SCOPE line. Each git read's rc is checked here (the goal mode does
+not): a failed read prints `FRAMEWORK: UNREADABLE (<why>)` and exits 2, never an empty
+list. The tree half reads this session's start from its binding (sid from --sid or
+$MIND_SID) and lists through tree-edit-since.py with MIND_SID set to that sid. No sid
+or no start prints `TREE: BLIND (<why>)`; a call that fails, times out or does not end
+the way tree-edit-since.py documents prints `TREE: UNREADABLE (<why>)`. That script
+exits 1 for "none" and for a refusal alike, so rc 1 reads as none only when its stderr
+holds nothing but its foreign-session note. BLIND and UNREADABLE are never none
+(guard-1947). Two measured facts keep world/ and meta/ out: `git -C "$WORLD_PATH"
+status` resolves to the parent repo, which ignores that path, and returns 0 lines at
+rc 0, a false clean (2026-08-02); and only 6 of 66 conventions carry any front matter,
+so no authorship filter exists for them (g-115-3392). Why: rationale/encode-session.md.
 """
 from __future__ import annotations
 
@@ -71,6 +90,10 @@ FRAMEWORK_ROOTS = ("core/scripts", "core/config", "mind_api/src", ".claude")
 WINDOW_SECONDS = 172800  # 48h
 LOG_LIMIT = 50
 CAP = 20
+SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
+TREE_TIMEOUT = 300
+SESSION_SCOPE = ("SCOPE: tracked framework files and this session's tree nodes; conventions and"
+                 " other world/ and meta/ files are not covered")
 
 
 class ScopeError(Exception):
@@ -79,7 +102,8 @@ class ScopeError(Exception):
 
 def _git(repo, *args):
     try:
-        p = subprocess.run(["git", "-C", repo, *args], capture_output=True, text=True)
+        p = subprocess.run(["git", "-C", repo, *args], capture_output=True, text=True,
+                           encoding="utf-8", errors="replace")
     except FileNotFoundError:  # no git on this box
         return 127, ""
     return p.returncode, p.stdout
@@ -120,16 +144,23 @@ def goal_commits(repo, goal_id, now):
             continue
         if needle not in subject:
             continue
-        _, files = _git(repo, "diff-tree", "--no-commit-id", "--name-only", "-r", sha)
+        # -z: unquoted names, as in worktree_files.
+        _, files = _git(repo, "diff-tree", "--no-commit-id", "--name-only", "-r", "-z", sha)
         commits.append({"sha": sha, "author": author, "date": date, "subject": subject,
-                        "files": [f for f in files.splitlines() if f]})
+                        "files": [f for f in files.split("\0") if f]})
     return commits
 
 
-def worktree_files(repo):
-    _, changed = _git(repo, "diff", "--name-only", "HEAD")
-    _, untracked = _git(repo, "ls-files", "--others", "--exclude-standard")
-    return [f for f in (changed + "\n" + untracked).splitlines() if f]
+def worktree_files(repo, strict=False):
+    # --no-renames: a rename lists both names, so a framework file moved out still shows.
+    # -z: names come unquoted (git quotes a non-ASCII name, which FRAMEWORK_RE then misses).
+    rc, changed = _git(repo, "diff", "--name-only", "--no-renames", "-z", "HEAD")
+    if strict and rc != 0:
+        raise ScopeError(f"git diff --name-only HEAD failed (rc {rc})")
+    rc, untracked = _git(repo, "ls-files", "--others", "--exclude-standard", "-z")
+    if strict and rc != 0:
+        raise ScopeError(f"git ls-files --others failed (rc {rc})")
+    return [f for f in (changed + "\0" + untracked).split("\0") if f]
 
 
 def written_since(repo, started_at):
@@ -186,6 +217,97 @@ def compute(repo, goal_id, started_at=None, now=None):
             "prior_goal": prior}
 
 
+def _child(run, argv, cwd, env=None, timeout=30):
+    """(rc, stdout, stderr); rc is None when the call did not run or did not finish."""
+    try:
+        p = run(argv, capture_output=True, text=True, cwd=cwd, env=env, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        return None, "", f"timed out after {timeout}s"
+    except (OSError, ValueError) as exc:
+        return None, "", str(exc)
+    return p.returncode, p.stdout or "", p.stderr or ""
+
+
+def _first(text):
+    return next((ln.strip() for ln in text.splitlines() if ln.strip()), "no stderr")
+
+
+def session_tree(repo, sid, run=None):
+    """This session's tree nodes: status listed | none | blind | unreadable, never a guess."""
+    run = run or subprocess.run
+    res = {"status": "blind", "nodes": [], "started_at": None, "why": None, "stderr": ""}
+    if not sid:
+        res["why"] = "no SID: pass --sid or set MIND_SID"
+        return res
+    sys.path.insert(0, SCRIPT_DIR)
+    from _runtime_bash import bash_cmd  # resolved here, so the goal mode never needs bash
+    try:
+        rc, out, err = _child(run, bash_cmd(os.path.join(SCRIPT_DIR, "session-binding-read.sh"),
+                                            sid, "--field", "started_at"), repo)
+    except ValueError as exc:  # bash_cmd: a Windows command line too long to pass
+        rc, out, err = None, "", str(exc)
+    if rc not in (0, 1):
+        res.update(status="unreadable", why=f"session-binding-read rc {rc}: {_first(err)}")
+        return res
+    start = out.strip().splitlines()[-1].strip().strip("\"'") if rc == 0 and out.strip() else ""
+    if not start or start == "null":
+        res["why"] = "no session start for this SID"
+        return res
+    res["started_at"] = start
+    rc, out, err = _child(run, [sys.executable, os.path.join(SCRIPT_DIR, "tree-edit-since.py"),
+                                start, "--list"], repo, {**os.environ, "MIND_SID": sid},
+                          TREE_TIMEOUT)
+    nodes = [ln.strip() for ln in out.splitlines() if ln.strip()]
+    # rc 1 is also tree-edit-since's refusal (bad timestamp, no tree dir, a traceback), so
+    # it is "none" only beside no stderr but the foreign-session note it prints on a scan.
+    odd = [ln for ln in err.splitlines()
+           if ln.strip() and "attributed to another session" not in ln]
+    res["stderr"] = err
+    if rc == 0 and nodes:
+        res.update(status="listed", nodes=nodes)
+    elif rc == 1 and not nodes and not odd:
+        res["status"] = "none"
+    else:
+        why = _first("\n".join(odd)) if odd else f"{len(nodes)} line(s) on stdout"
+        res.update(status="unreadable", why=f"tree-edit-since rc {rc}: {why}")
+    return res
+
+
+def compute_session(repo, sid, run=None):
+    res = {"mode": "session", "sid": sid or None, "framework_files": [], "truncated": False,
+           "framework_error": None, "scope": SESSION_SCOPE}
+    rc, top = _git(repo, "rev-parse", "--show-toplevel")
+    if rc != 0:
+        res["framework_error"] = ("no git program" if rc == 127
+                                  else f"not a git work tree: {repo}")
+    else:
+        try:
+            res["framework_files"], res["truncated"] = framework_only(
+                worktree_files(top.strip() or repo, strict=True))
+        except ScopeError as exc:
+            res["framework_error"] = str(exc)
+    res["tree"] = session_tree(repo, sid, run)
+    return res
+
+
+def render_session(res):
+    if res["framework_error"]:
+        lines = [f"FRAMEWORK: UNREADABLE ({res['framework_error']})"]
+    else:
+        lines = list(res["framework_files"]) or ["FRAMEWORK: none"]
+        if res["truncated"]:
+            lines.append(f"TRUNCATED: more than {CAP} framework files; only the first {CAP} are listed")
+    tree = res["tree"]
+    if tree["status"] == "listed":
+        lines += [f"TREE {n}" for n in tree["nodes"]]
+    elif tree["status"] == "none":
+        lines.append("TREE: none")
+    else:
+        lines.append(f"TREE: {tree['status'].upper()} ({tree['why']})")
+    lines.append(res["scope"])
+    return "\n".join(lines) + "\n"
+
+
 def render_text(res):
     if not res["framework_files"]:
         return ""
@@ -201,14 +323,31 @@ def render_text(res):
     return "\n".join(lines) + "\n"
 
 
-def main(argv=None):
+def main(argv=None, run=None):
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("goal_id")
+    ap.add_argument("goal_id", nargs="?")
     ap.add_argument("--started-at", help="the goal record's started_at (labels prior-goal files)")
+    ap.add_argument("--session", action="store_true",
+                    help="this chat session's scope: worktree framework files and its tree nodes")
+    ap.add_argument("--sid", help="with --session: the session id (default $MIND_SID)")
     ap.add_argument("--repo", default=os.getcwd())
     ap.add_argument("--now", type=float, help=argparse.SUPPRESS)
     ap.add_argument("--json", action="store_true")
     a = ap.parse_args(argv)
+    if a.session == bool(a.goal_id) or (a.session and a.started_at) or (a.sid and not a.session):
+        print("goal-framework-scope: give a goal id or --session, not both; --started-at goes"
+              " with a goal id and --sid with --session", file=sys.stderr)
+        return 2
+    if a.session:
+        res = compute_session(a.repo, a.sid or os.environ.get("MIND_SID", "").strip(), run)
+        if res["tree"]["stderr"]:
+            sys.stderr.write(res["tree"]["stderr"])
+        del res["tree"]["stderr"]
+        if a.json:
+            print(json.dumps(res, indent=2))
+        else:
+            sys.stdout.write(render_session(res))
+        return 2 if res["framework_error"] else 0
     try:
         res = compute(a.repo, a.goal_id, a.started_at, a.now)
     except ScopeError as exc:

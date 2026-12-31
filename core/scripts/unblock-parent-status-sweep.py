@@ -87,7 +87,16 @@ Action modes:
         recording the resolution as needing no action (g-306-510). A goal
         whose claim is still LIVE is not written at all (g-115-7410).
         Idempotent: a goal carrying either note AND a terminal status is not
-        rewritten (g-115-5097).
+        rewritten (g-115-5097). An outcome_note that stood there before is
+        kept below this sweep's own, worked or not (guard-4033).
+    --apply-healed: mark ONLY the alarms about a recurring parent that is not
+        late (any more), by the rule of the detector that filed them; every
+        other candidate is reported as without a flag. This is the form a
+        battery may run unattended (g-391-421): such an alarm asks for work on
+        a goal that needs none, and it is ranked as a HIGH Unblock, so while it
+        stands it is chosen before the very goal that it is about. The ones it
+        closed are named in `healed`, never in `candidates`: a candidate is
+        what still waits for somebody.
 
 Single-writer / fail-quiet (rb-428 family):
     - One Python pass over active queues per call
@@ -100,12 +109,14 @@ Exit: 0 always. JSON result:
       "scanned": N,        # total Unblock:-titled goals examined
       "eligible": N,       # passed age + parent_id parse filters
       "candidates": [...], # parent in terminal state (recommend skip)
-      "applied": N,        # Unblocks marked skipped (apply mode only)
+      "healed": [...],     # closed by --apply-healed, same shape (else empty)
+      "applied": N,        # Unblocks marked skipped (either apply mode)
       "details": [...],    # per-goal trace incl. parent status
     }
 
 CLI:
-    unblock-parent-status-sweep.py [--max-age-hours N] [--apply]
+    unblock-parent-status-sweep.py [--max-age-hours N]
+                                   [--apply | --apply-healed]
                                    [--output json|human]
                                    [--metrics-log PATH | --metrics-log ""]
 """
@@ -166,22 +177,6 @@ AGENT_QUALIFIED_STARVED_PATTERN = re.compile(
 # expired+decomposed, bogus archived). Parity enforced by
 # tests/test_terminal_goal_states_parity.py.
 TERMINAL_STATES = {"completed", "skipped", "expired", "decomposed", "superseded"}
-
-#  — recurring parents are gated on cadence freshness, not status.
-# MIRRORS recurring-starvation-check.DEFAULT_MULTIPLIER, which is the SSOT: it
-# is the multiplier that FILED these starvation Unblocks, so resolving them at
-# the same value makes this sweep the exact negation of that detector. Kept as
-# a local literal rather than imported because that module is a hyphenated
-# script requiring importlib gymnastics, and a stale copy here fails visibly
-# (Unblocks resolve at the wrong cadence) rather than silently. If you change
-# it there, change it here.
-#
-# The BASIS is a different story ( Cause B): it is NOT a constant the
-# detector shares — it is measured per goal from its streak-break samples — so
-# _detector_basis_hours below COMPUTES it through the detector's own functions
-# instead of mirroring a literal. A mirrored basis would be the same
-# stale-copy failure mode the multiplier comment warns about, one layer deeper.
-STARVATION_MULTIPLIER = 3.0
 
 #  — close-sequence tolerance for the _provenance_fp_guard.
 #
@@ -498,20 +493,21 @@ def _build_recurrence_index(all_aspirations):
 
 
 def _build_recurring_goal_index(all_aspirations):
-    """{goal_id: goal record} for RECURRING goals only.
+    """{goal_id: (goal record, queue)} for RECURRING goals only.
 
     Companion to _build_recurrence_index: that one keeps the 2-tuple the old
     cadence predicate needed; this keeps the WHOLE record because the detector's
     basis needs the goal's own achievedCount/created_at/lastAchievedAt for its
-    lifetime-average fallback (g-115-14443 Cause B). Membership is the same
-    "is the parent recurring" test.
+    lifetime-average fallback (g-115-14443 Cause B). The queue, "world" or
+    "agent", decides whose late runs that basis is taken from. Membership is the
+    same "is the parent recurring" test.
     """
     idx = {}
-    for asp, _src in all_aspirations:
+    for asp, src in all_aspirations:
         for g in (asp.get("goals") or []):
             gid = g.get("id")
             if gid and g.get("recurring"):
-                idx[gid] = g
+                idx[gid] = (g, src)
     return idx
 
 
@@ -565,9 +561,9 @@ def _recurring_parent_resolved(interval_hours, last_achieved, basis_hours=None):
     question that actually matters is whether the cadence has RESUMED.
 
     THRESHOLD IS BORROWED, NOT INVENTED. recurring-starvation-check.py filed
-    these Unblocks at `age_h > DEFAULT_MULTIPLIER * basis`, so the honest
-    resolution predicate is the negation of the filing predicate at the same
-    multiplier: resolved once the parent is no longer starved by the rule that
+    these Unblocks at `age_h > limit_hours(interval, basis)`, so the honest
+    resolution predicate is the negation of the filing predicate, asked of that
+    same function: resolved once the parent is no longer starved by the rule that
     declared it starved. A stricter threshold would strand Unblocks the
     detector would no longer file; a looser one would close Unblocks it still
     would.
@@ -581,16 +577,24 @@ def _recurring_parent_resolved(interval_hours, last_achieved, basis_hours=None):
     DECLARED interval alone, so a parent whose demonstrated cadence is SLOWER
     than its declared one (g-001-10: declared 2.7h, demonstrated p50 ~16.5h)
     read "still starved" at an age the detector itself would never file
-    (18.2h is under 3 x 16.5h = 49.5h). `basis_hours` carries the detector's
+    (18.2h, little more than one 16.5h cadence). `basis_hours` carries the detector's
     own basis; None (no samples, or the caller did not compute one) falls back
     to the declared interval — the pre-fix behaviour, kept for backward
     compatibility and as the fail-safe direction. The reason string names the
     BASIS, not the declared interval, so a reader is not told "2.7h cadence"
     while the limit used 16.5h.
 
+    A HOME'S SLEEP IS NOT AN OVERDUE (g-391-421). The detector counts a goal past
+    its limit in a home only once its Mind has been awake for that long since the
+    goal last ran, in the present run (its reason 7), so a parent it would not file
+    now is resolved here by the same rule. A goal that really is passed over is
+    filed again when a run lasts past the limit: that run is an episode of its own,
+    so an alarm closed here does not silence it.
+
     Returns None (undecidable) rather than a guess when the fields needed are
-    missing or unparseable — the caller reports and skips, which is the
-    fail-safe direction for a write that closes a goal.
+    missing or unparseable, or the detector cannot be loaded to say its limit —
+    the caller reports and skips, which is the fail-safe direction for a write
+    that closes a goal.
     """
     try:
         interval = float(interval_hours)
@@ -610,11 +614,19 @@ def _recurring_parent_resolved(interval_hours, last_achieved, basis_hours=None):
         basis = interval
     if basis < interval:
         basis = interval
-    limit = STARVATION_MULTIPLIER * basis
+    detector = _load_detector()
+    if detector is None:
+        return None, "recurring-starvation-check.py could not be loaded, so its limit is unknown"
+    limit = detector.limit_hours(interval, basis)
     if age_h <= limit:
         return True, (f"recurring cadence has resumed "
-                      f"(last fired {age_h:.1f}h ago, within "
-                      f"{STARVATION_MULTIPLIER}x{basis:.1f}h={limit:.1f}h)")
+                      f"(last fired {age_h:.1f}h ago, within the {limit:.1f}h "
+                      f"the detector allows a {basis:.1f}h cadence)")
+    awake_h = detector._awake_hours(last_achieved)
+    if awake_h is not None and awake_h <= limit:
+        return True, (f"the detector would not file this now: of the {age_h:.1f}h since it last "
+                      f"fired this home's Mind has been awake for {awake_h:.1f}h in its present "
+                      f"run, and only more than {limit:.1f}h awake counts")
     return False, (f"recurring parent still starved "
                    f"(last fired {age_h:.1f}h ago = {age_h / basis:.2f}x "
                    f"its {basis:.1f}h cadence)")
@@ -627,20 +639,16 @@ _DETECTOR_MOD_FAILED = False
 def _load_detector():
     """Importlib-load recurring-starvation-check.py; None when unavailable.
 
-    THE DETECTOR IS THE SSOT FOR ITS OWN BASIS. The detector files these
-    Unblocks at `multiplier * max(interval, recent p50)`; the sweep resolves
-    them at the same rule, so the basis must be COMPUTED the same way, not
-    guessed. Importing the detector's own functions (_recent_actual_p50,
-    _lifetime_average_hours, _load_break_actuals) guarantees the two agree by
-    construction; a re-implementation here would drift the moment either side
-    changes (the same stale-copy failure mode the STARVATION_MULTIPLIER
-    comment names, one layer deeper).
+    THE DETECTOR IS THE SSOT FOR ITS OWN LIMIT AND BASIS. The detector files
+    these Unblocks at `limit_hours(interval, max(interval, recent p50))`; the
+    sweep resolves them at the same rule, so both must be COMPUTED the same way,
+    not guessed. So this imports the detector's own functions (limit_hours,
+    _recent_actual_p50, _lifetime_average_hours, _load_break_actuals, _awake_hours): a
+    re-implementation here would drift the moment either side changes. Which
+    late runs they are handed is still this file's part (_detector_basis_hours).
 
     Returns None when the module cannot be loaded (import error, missing
-    attrs) — the caller then falls back to the declared-interval basis, which
-    is the pre-fix behaviour and the fail-safe direction (resolving at a LOWER
-    basis resolves MORE Unblocks, i.e. closes only what the detector would
-    itself resolve).
+    attrs) — a recurring parent is then undecidable, and nothing is closed.
     """
     global _DETECTOR_MOD, _DETECTOR_MOD_FAILED
     if _DETECTOR_MOD is not None:
@@ -656,11 +664,11 @@ def _load_detector():
             raise RuntimeError("no spec/loader for recurring-starvation-check.py")
         mod = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(mod)
-    except Exception:  # noqa: BLE001 — degrade to declared-interval basis
+    except Exception:  # noqa: BLE001 — undecidable, never a guess
         _DETECTOR_MOD_FAILED = True
         return None
-    required = ("_recent_actual_p50", "_lifetime_average_hours",
-                "_load_break_actuals")
+    required = ("limit_hours", "_recent_actual_p50", "_lifetime_average_hours",
+                "_load_break_actuals", "_awake_hours")
     if any(not hasattr(mod, name) for name in required):
         _DETECTOR_MOD_FAILED = True
         return None
@@ -668,10 +676,10 @@ def _load_detector():
     return mod
 
 
-def _detector_basis_hours(goal, all_aspirations):
+def _detector_basis_hours(goal, queue):
     """The detector's filing basis for ONE goal: max(interval, p50) or None.
 
-    Mirrors recurring-starvation-check.scan() L649-665: basis = declared
+    Mirrors recurring-starvation-check.scan(): basis = declared
     interval, raised by the recent-actual p50 (median of the last
     BASIS_WINDOW actual_elapsed_hours, None below BASIS_MIN_SAMPLES); when
     there are no break samples the lifetime-average fallback
@@ -679,13 +687,14 @@ def _detector_basis_hours(goal, all_aspirations):
     (guard-4035): never BELOW the declared interval.
 
     Break samples are loaded from every agent's streak-breaks.jsonl
-    (_load_break_actuals), pooled the same way the detector pools WORLD goals.
-    Fail-open throughout: any error returns None and the caller falls back to
-    the declared interval (the pre-fix behaviour), so an unreadable store can
-    never crash the sweep.
+    (_load_break_actuals): pooled for a goal in the "world" queue, the bound
+    agent's own for one in the "agent" queue, because such an id names a
+    different goal in every agent's queue (g-115-8567). Fail-open throughout: an
+    unreadable store can never crash the sweep.
 
-    Returns None when no basis can be MEASURED (no samples, no lifetime data,
-    detector unavailable) — the caller then uses the declared interval.
+    Returns None when no basis can be MEASURED (no samples, no lifetime data):
+    the caller then uses the declared interval. Without the detector it is None
+    too, and _recurring_parent_resolved closes nothing.
     """
     mod = _load_detector()
     if mod is None:
@@ -698,7 +707,11 @@ def _detector_basis_hours(goal, all_aspirations):
     if basis_h <= 0:
         return None
     try:
-        break_actuals = mod._load_break_actuals()
+        by_agent: dict = {}
+        break_actuals = mod._load_break_actuals(by_agent=by_agent)
+        if queue == "agent":
+            break_actuals = by_agent.get(
+                (os.environ.get("MIND_AGENT") or "").strip(), {})
     except Exception:  # noqa: BLE001 — unreadable store: declared-interval basis
         break_actuals = {}
     try:
@@ -1268,9 +1281,12 @@ def _stale_candidate_reason(source, goal_id):
     return _authoritative_verdict(source, goal_id)[1]
 
 
-# : the note for an Unblock an agent WORKED. Both this prefix and
-# "parent resolved without action needed" are dedup keys (`_is_already_swept`).
+# : the note for an Unblock an agent WORKED, and the one for the rest.
+# Both prefixes are dedup keys (`_is_already_swept`).
 _WORKED_NOTE_PREFIX = "parent resolved; this Unblock was worked"
+_NO_ACTION_NOTE_PREFIX = "parent resolved without action needed"
+# What stood in outcome_note before this sweep goes below its own note, after this line.
+_KEPT_NOTE = "\n\nPRESERVED prior outcome_note:\n"
 
 # Execution HISTORY, which survives a release (see `_sweep_write_guard`
 # ACTIVE_CLAIM_FIELDS for the measurement) — so it is still on the record when
@@ -1330,7 +1346,7 @@ def _mark_skipped(source, goal_id, parent_id, parent_status,
     # computing against an interval_hours the agent had corrected 8 minutes
     # before. That mis-records real agent work as unattended, and it errs toward
     # UNDER-counting, which is the direction nobody notices.
-    note = (f"parent resolved without action needed "
+    note = (f"{_NO_ACTION_NOTE_PREFIX} "
             f"(parent_id={parent_id}, parent.status={parent_status})"
             f" [verdict is about the parent's CURRENT state only: this sweep "
             f"cannot see whether an agent fix produced it, so do not read this "
@@ -1345,25 +1361,30 @@ def _mark_skipped(source, goal_id, parent_id, parent_status,
     # lastAchievedAt PREDATED the claim, so ordering would credit nobody.
     worked = [f"{f}={goal[f]}" for f in _EXECUTION_HISTORY_FIELDS if goal.get(f)]
     if worked:
-        prior = (goal.get("outcome_note") or "").strip()
-        if prior.startswith(_WORKED_NOTE_PREFIX):
-            # This sweep's own earlier write, whose status write then failed:
-            # already attributed, and already carrying anything it preserved.
-            note = prior
-        else:
-            note = (f"{_WORKED_NOTE_PREFIX} "
-                    f"(parent_id={parent_id}, parent.status={parent_status}; "
-                    f"{', '.join(worked)}) [credited to that work, NOT recorded "
-                    f"as self-resolved: its claim was released before this "
-                    f"sweep arrived, and the sweep reads only the parent's "
-                    f"CURRENT state, so it cannot rule out that this work "
-                    f"produced it]")
-            # The executor's own account IS the attribution evidence, so it is
-            # kept, never bare-replaced (guard-3626, guard-4033). Measured
-            # 2026-09-26: 3 of the 9 worked-and-released open Unblocks had one.
-            if prior and not prior.startswith(
-                    "parent resolved without action needed"):
-                note += f"\n\nPRESERVED prior outcome_note:\n{prior}"
+        note = (f"{_WORKED_NOTE_PREFIX} "
+                f"(parent_id={parent_id}, parent.status={parent_status}; "
+                f"{', '.join(worked)}) [credited to that work, NOT recorded "
+                f"as self-resolved: its claim was released before this "
+                f"sweep arrived, and the sweep reads only the parent's "
+                f"CURRENT state, so it cannot rule out that this work "
+                f"produced it]")
+    prior = (goal.get("outcome_note") or "").strip()
+    if prior.startswith(_WORKED_NOTE_PREFIX) or (
+            not worked and prior.startswith(_NO_ACTION_NOTE_PREFIX)):
+        # This sweep's own earlier write, whose status write then failed: it
+        # says what happened and already carries anything it preserved.
+        note = prior
+    else:
+        # Any other account that stood there is kept, never bare-replaced
+        # (guard-3626, guard-4033), claimed or not: a Mind can write its finding
+        # on a goal it never claimed. Measured 2026-09-26: 3 of the 9
+        # worked-and-released open Unblocks had one. Of this sweep's own
+        # no-action note, wrong once the goal was worked, only what it had kept
+        # goes on.
+        if prior.startswith(_NO_ACTION_NOTE_PREFIX):
+            prior = prior.partition(_KEPT_NOTE)[2]
+        if prior:
+            note += f"{_KEPT_NOTE}{prior}"
     rc1, _, err1 = _py([str(SCRIPT_DIR / "aspirations.py"),
                         "--source", source, "update-goal",
                         goal_id, "outcome_note", note])
@@ -1416,8 +1437,7 @@ def _is_already_swept(g):
     candidate set, which is the only reason the retry can reach it.
     """
     note = (g.get("outcome_note") or "")
-    if not note.startswith(("parent resolved without action needed",
-                            _WORKED_NOTE_PREFIX)):
+    if not note.startswith((_NO_ACTION_NOTE_PREFIX, _WORKED_NOTE_PREFIX)):
         return False
     return (g.get("status") or "") in TERMINAL_STATES
 
@@ -1428,9 +1448,13 @@ def main():
                     help=("Minimum Unblock age before consideration "
                           "(default 0 — fire immediately when parent state "
                           "becomes terminal)."))
-    ap.add_argument("--apply", action="store_true",
-                    help=("Mark candidates as skipped with parent-resolved "
-                          "outcome_note (default: report only)."))
+    how = ap.add_mutually_exclusive_group()
+    how.add_argument("--apply", action="store_true",
+                     help=("Mark candidates as skipped with parent-resolved "
+                           "outcome_note (default: report only)."))
+    how.add_argument("--apply-healed", action="store_true",
+                     help=("Mark only the alarms about a recurring parent that "
+                           "is not late; report every other candidate."))
     ap.add_argument("--output", choices=["json", "human"], default="json")
     ap.add_argument("--metrics-log", default=None,
                     help=("Path to JSONL metrics log. Default: "
@@ -1446,10 +1470,10 @@ def main():
     recurrence_idx = _build_recurrence_index(all_aspirations)
     completed_ts_idx = _build_completed_ts_index(all_aspirations)
     narrative_idx = _build_parent_narrative_index(all_aspirations)
-    # {gid: goal record} for recurring parents — the detector's basis needs the
-    # goal's OWN achievedCount/created_at/lastAchievedAt for its lifetime
-    # fallback ( Cause B). recurrence_idx keeps only the 2-tuple the
-    # old cadence predicate needed; this keeps the whole record.
+    # {gid: (goal record, queue)} for recurring parents — the detector's basis
+    # needs the goal's OWN achievedCount/created_at/lastAchievedAt for its
+    # lifetime fallback ( Cause B). recurrence_idx keeps only the
+    # 2-tuple the old cadence predicate needed; this keeps the whole record.
     recurring_goal_idx = _build_recurring_goal_index(all_aspirations)
 
     # guard-1890: resolve parent ids against the ARCHIVE too. Without this a
@@ -1469,6 +1493,7 @@ def main():
     eligible = 0
     skipped_age_uncomputable = 0
     candidates = []
+    healed = []
     applied = 0
     details = []
 
@@ -1599,16 +1624,15 @@ def main():
                     })
                     continue
                 # THE BASIS IS THE DETECTOR'S, COMPUTED HERE (
-                # Cause B). The detector files at `3 x max(interval, p50)`;
-                # resolving at the declared interval alone is a predicate
-                # NARROWER than the gate that created the population, so a
+                # Cause B). The detector files at limit_hours(interval,
+                # max(interval, p50)); resolving at the declared interval alone is
+                # a predicate NARROWER than the gate that created the population, so a
                 # parent whose demonstrated cadence is slower than its declared
                 # one reads "still starved" at an age the detector itself would
-                # never file. basis_hours=None (no samples / detector
-                # unavailable) falls back to the declared interval — the
-                # pre-fix behaviour, the fail-safe direction.
-                parent_goal = recurring_goal_idx.get(parent_id) or {}
-                basis = _detector_basis_hours(parent_goal, interval_h)
+                # never file. basis_hours=None (no samples) falls back to the
+                # declared interval — the pre-fix behaviour, the fail-safe direction.
+                parent_goal, parent_queue = recurring_goal_idx.get(parent_id) or ({}, None)
+                basis = _detector_basis_hours(parent_goal, parent_queue)
                 resolved, why = _recurring_parent_resolved(
                     interval_h, last_ach, basis_hours=basis)
                 if resolved is not True:
@@ -1768,13 +1792,14 @@ def main():
                 "title": g.get("title", ""),
                 "action": "would_mark",
             }
-            candidates.append({
+            row = {
                 "goal_id": g.get("id"),
                 "aspiration_id": asp.get("id"),
                 "parent_id": parent_id,
                 "parent_status": parent_status,
-            })
-            if args.apply:
+            }
+            ok = False
+            if args.apply or (args.apply_healed and recurring_resumed):
                 ok = _mark_skipped(source, g.get("id"), parent_id, parent_status,
                                    metrics_path=metrics_path,
                                    aspiration_id=asp.get("id"))
@@ -1793,8 +1818,12 @@ def main():
                         "age_hours_at_mark": round(age_h, 2),
                         "agent": os.environ.get("MIND_AGENT", "") or None,
                     })
+            # A refused or failed close still waits, so it stays a candidate.
+            (healed if args.apply_healed and ok else candidates).append(row)
             details.append(entry)
 
+    mode = ("apply" if args.apply else "apply-healed" if args.apply_healed
+            else "report")
     _append_metric(metrics_path, {
         "type": "run_summary",
         "timestamp": dt.datetime.now().isoformat(timespec="seconds"),
@@ -1802,7 +1831,7 @@ def main():
         "eligible": eligible,
         "candidates": len(candidates),
         "applied": applied,
-        "mode": "apply" if args.apply else "report",
+        "mode": mode,
         "agent": os.environ.get("MIND_AGENT", "") or None,
     })
 
@@ -1810,6 +1839,7 @@ def main():
         "scanned": scanned,
         "eligible": eligible,
         "candidates": candidates,
+        "healed": healed,
         "applied": applied,
         "skipped_age_uncomputable": skipped_age_uncomputable,
         # guard-1890: when the archive read degraded, an "absent" parent is
@@ -1824,10 +1854,13 @@ def main():
     if args.output == "human":
         print(f"unblock-parent-status-sweep: scanned={scanned} "
               f"eligible={eligible} candidates={len(candidates)} "
-              f"applied={applied} mode={'apply' if args.apply else 'report'}")
+              f"applied={applied} mode={mode}")
         print(f"  skipped_age_uncomputable={skipped_age_uncomputable}")
         for c in candidates:
             print(f"  {c['goal_id']} → parent {c['parent_id']} "
+                  f"(status={c['parent_status']})")
+        for c in healed:
+            print(f"  closed {c['goal_id']} → parent {c['parent_id']} "
                   f"(status={c['parent_status']})")
     else:
         print(json.dumps(result, indent=2))

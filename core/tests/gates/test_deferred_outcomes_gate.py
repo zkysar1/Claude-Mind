@@ -291,28 +291,33 @@ OWN = "g-377-16"
 
 
 class TestLiveness:
-    @pytest.mark.parametrize("status", ["pending", "in-progress"])
-    def test_a_live_target_passes(self, status):
+    @pytest.mark.parametrize("status", ["pending", "in-progress", "blocked"])
+    def test_a_committed_target_passes(self, status):
         got = liveness_problems([_redefer("g-377-77")], [], OWN, _statuses({"g-377-77": status}))
         assert got == ([], [])
+
+    def test_an_outcome_handed_on_once_already_is_not_handed_on_to_a_parked_goal(self):
+        problems, notes = liveness_problems([_redefer("g-377-77")], [], OWN, _statuses({"g-377-77": "candidate"}))
+        assert notes == [] and len(problems) == 1
+        assert "g-377-77 is parked, so nobody is due to do it" in problems[0]
+        assert "raising a parked one to HIGH commits it" in problems[0] and "not-met" in problems[0]
 
     def test_a_target_no_goal_has_is_refused_and_named(self):
         problems, notes = liveness_problems([_redefer("g-377-99")], [], OWN, _statuses({}))
         assert notes == [] and len(problems) == 1
         assert "entry 1" in problems[0] and "g-377-99" in problems[0] and "names no goal" in problems[0]
 
-    @pytest.mark.parametrize("status", ["completed", "skipped", "expired", "superseded", "blocked", "decomposed"])
+    @pytest.mark.parametrize("status", ["completed", "skipped", "expired", "superseded", "decomposed"])
     def test_a_target_that_is_not_live_is_refused_with_its_status(self, status):
         problems, notes = liveness_problems([_redefer("g-377-77")], [], OWN, _statuses({"g-377-77": status}))
         assert notes == [] and len(problems) == 1
         assert f"is {status}" in problems[0] and "g-377-77" in problems[0]
 
-    def test_the_live_set_is_the_closing_sides_and_has_one_home(self, monkeypatch):
+    def test_which_goals_are_committed_has_one_home(self):
+        import gates.closure_evidence as closing
+        import gates.deferred_outcomes as here
         import gates.residual_work as rw
-        table = _statuses({"g-377-77": "in-progress"})
-        assert liveness_problems([_redefer("g-377-77")], [], OWN, table)[0] == []
-        monkeypatch.setattr(rw, "ACTIVE_STATUSES", ("pending",))  # the one definition moves, this check follows
-        assert len(liveness_problems([_redefer("g-377-77")], [], OWN, table)[0]) == 1
+        assert here.COMMITTED_STATUSES is closing.COMMITTED_STATUSES is rw.COMMITTED_STATUSES
 
     def test_an_entry_the_record_already_holds_is_not_looked_up_again(self):
         held = _redefer("g-377-77")

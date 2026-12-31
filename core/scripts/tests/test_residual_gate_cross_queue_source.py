@@ -207,7 +207,7 @@ def test_world_source_close_still_sees_agent_queue_carrier():
 
 def test_completed_carrier_in_other_queue_does_not_lift():
     """Loading the other queue must not degrade into 'any id that exists
-    anywhere passes'. Only ACTIVE_STATUSES count."""
+    anywhere passes'. Only an open goal counts (CARRIER_STATUSES)."""
     with tempfile.TemporaryDirectory() as td:
         tmp = Path(td)
         _seed(
@@ -228,13 +228,13 @@ def test_completed_carrier_in_other_queue_does_not_lift():
 # Companion transport (): `update-goal <id> status completed
 # '{"value": "completed", "outcome_note": "<text>"}'` lands note + flip in
 # ONE write. cmd_update_goal applies the companion to the in-memory goal
-# BEFORE the gate (correct — the gate must evaluate the INCOMING note), but
-# on would_block the Layer-D persist (_write_live_under_lock) commits the
-# mutated items WITH the companion already applied: the record lands
-# carrying the very text the gate refused. The refusal strands the caller —
-# there is no pre-call note left to revise against, and every later plain
-# close is refused again for the persisted stale note (guard-3738 carrier
-# pollution).
+# BEFORE the gate (correct — the gate must evaluate the INCOMING note), and
+# a refusal that then wrote the queue committed the companion with it: the
+# record landed carrying the very text the gate refused. The refusal stranded
+# the caller — there was no pre-call note left to revise against, and every
+# later plain close was refused again for the persisted stale note (guard-3738
+# carrier pollution). A refusal writes nothing now, so the queue file is the
+# same before and after it.
 
 REFUSED_NOTE = ("Implementation deferred to the next pass; no product "
                 "code was written this pass.")
@@ -252,13 +252,14 @@ def _goal_note_of(path: Path, gid: str):
 
 def test_residual_refusal_does_not_persist_refused_companion():
     """CLI twin of  (guard-742/guard-2323 daemon-parity): a
-    residual refusal must leave the record's outcome_note exactly as it was
-    BEFORE the call — Layer D files the successor, it must not also commit
-    the refused note. Outcomes pinned:
-      1. after the refusal, persisted outcome_note == the pre-call note
-         (not the refused companion) and status is still pending;
+    residual refusal must leave the queue exactly as it was BEFORE the call.
+    Outcomes pinned:
+      1. after the refusal the queue file is unchanged: outcome_note is the
+         pre-call note (not the refused companion), status is still pending,
+         and no goal was filed for the sentence the gate matched;
       2. a retry riding the same companion shape, with the note revised to
-         cite the filed successor, passes (rc 0) and lands note + flip;
+         cite a goal that holds the rest, passes (rc 0) and lands note + flip.
+         That goal is parked, which is enough;
       3. the refusal text names the companion route (--outcome-note-file)
          so the caller knows where the note it passed went (nowhere).
     """
@@ -270,8 +271,11 @@ def test_residual_refusal_does_not_persist_refused_companion():
             tmp,
             world_goals=[_goal("g-115-01", "pending")],
             agent_goals=[_goal("g-001-01", "pending",
-                               outcome_note=prior_note)],
+                               outcome_note=prior_note),
+                         _goal("g-001-07", "candidate")],
         )
+        queues = [tmp / "agent" / "aspirations.jsonl", tmp / "world" / "aspirations.jsonl"]
+        before = [q.read_bytes() for q in queues]
         # The  companion shape: status write riding a note that
         # names undone work, no carrier cited.
         companion = json.dumps(
@@ -293,8 +297,10 @@ def test_residual_refusal_does_not_persist_refused_companion():
             "subject of this test."))
         blob = (res.stdout or "") + (res.stderr or "")
 
-        # outcome 1 — the record keeps the PRE-CALL note; the refused
-        # companion did not land, and neither did the status flip.
+        # outcome 1 — nothing was written: the record keeps the PRE-CALL
+        # note, the status did not flip, and no goal was added.
+        assert [q.read_bytes() for q in queues] == before, (
+            "a refused close wrote the queue")
         got_note = _goal_note_of(tmp / "agent" / "aspirations.jsonl",
                                  "g-001-01")
         assert got_note == prior_note, (
@@ -311,17 +317,8 @@ def test_residual_refusal_does_not_persist_refused_companion():
             f"output:\n{blob[-1500:]}")
 
         # outcome 2 — retry with the same shape, note revised to cite the
-        # filed successor (the refusal names it: 'Filed successor g-NNN-NN
-        # in asp-001').
-        filed = None
-        for line in blob.splitlines():
-            if "Filed successor" in line:
-                filed = line.split("Filed successor", 1)[1].split()[0]
-                break
-        assert filed, (
-            "no filed successor named in the refusal — Layer D did not "
-            f"file one.\noutput:\n{blob[-1500:]}")
-        revised = f"{REFUSED_NOTE} Residual carried by {filed}."
+        # parked goal that holds the rest.
+        revised = f"{REFUSED_NOTE} Residual carried by g-001-07."
         res2 = subprocess.run(
             [sys.executable, str(ASP_PY), "--source", "agent",
              "update-goal", "g-001-01", "status",
@@ -337,7 +334,7 @@ def test_residual_refusal_does_not_persist_refused_companion():
                  "MIND_AGENT_DIR": str(tmp / "agent")},
             cwd=str(PROJECT_ROOT), timeout=120)
         assert res2.returncode == 0, (
-            f"retry citing the filed carrier must pass: "
+            f"retry citing the parked goal must pass: "
             f"{res2.stderr[-1500:]}")
         assert _status_of(tmp / "agent" / "aspirations.jsonl",
                           "g-001-01") == "completed"

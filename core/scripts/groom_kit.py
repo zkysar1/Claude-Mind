@@ -100,7 +100,7 @@ LEDGER_ONLY = ("keep", "shelve")  # write only their ledger row, so a missing ro
 TO_STATUS = {"promote": "pending", "merge": "superseded", "rb-route": "skipped",
              "close-moot": "skipped", "keep": "candidate", "shelve": "candidate", "demote": "candidate"}
 NOTE_REQUIRED = ("keep", "shelve", "merge", "close-moot", "rb-route")  # a promote row may carry no note (249 of 962)
-NECESSITY = ("blocker", "closing", "defect", "detection", "owner", "supply")
+NECESSITY = tuple(sorted(NECESSITY_CLASSES))
 # A delegate prompt is a whole brief that passes agent-spawn-check unedited (guard-323): the builder prints the
 # Role line and the AGENT CONTEXT banner. 1100 tokens measured 3,599 B against 9,456 B by default (firing 71).
 PRIMER_CATEGORY, PRIMER_MAX_TOKENS = "candidate-grooming", 1100
@@ -245,7 +245,7 @@ def build_entry(bite_row, record, ledger_rows, keep_last=3):
              "aspiration_id": bite_row.get("aspiration_id"), "tier": bite_row.get("tier"),
              "focus_lane": bite_row.get("focus_lane"), "product_outcome": bite_row.get("product_outcome"),
              "moves_on_touch": bite_row.get("moves_on_touch"), "bite_created": bite_row.get("created"),
-             "holds": bite_row.get("holds")}
+             "holds": bite_row.get("holds"), "owes": bite_row.get("owes")}
     for key in RECORD_FIELDS:
         entry[key] = rec.get(key) if rec else bite_row.get(key)
     entry["record_read"] = bool(rec)
@@ -308,11 +308,14 @@ def render_brief(manifest):
         "4. Else name the premise you RE-MEASURED, or the dependency that gates it: the exact command, the exact",
         "   file path and the count it printed.",
         "5. An entry whose holds is set leads the bite because other work waits on it: waited_on_by names the open",
-        "   goals that wait on it, closing_tail the nearly done aspiration it keeps open. A promote of it names",
-        "   necessity blocker (cite a waiter) or closing (cite the aspiration); a keep says why that work waits on.",
+        "   goals that wait on it, needed_by those of them that are HIGH or in progress, closing_tail the nearly",
+        "   done aspiration it keeps open. A promote of it names necessity blocker (cite a needed_by goal) or",
+        "   closing (cite the aspiration); a keep says why that work waits on.",
         "6. Before you propose a close-moot or a merge, list every note on the record (outcome_note, outcome_notes,",
-        "   progress_note), each with the id of the live record that already carries it, or the word none. A record",
-        "   with a none is a shelve, not a close (rb-102223, rb-102212).",
+        "   progress_note) and every deferred_outcomes entry with no disposition (owes in the slice: an outcome",
+        "   another goal handed to this one), each with the id of the live record that already carries it, or the",
+        "   word none. A record with a none is a shelve, not a close (rb-102223, rb-102212). A merge hands the",
+        "   owed outcomes to its survivor by itself.",
         "",
         "## Verdicts you may propose",
         "",
@@ -321,8 +324,12 @@ def render_brief(manifest):
         "back by itself when other work waits on it. Its note says what the goal asks for and what need would",
         "bring it back. Keep only what you expect to promote soon: tier 2 is the work right behind the committed",
         "work, and the owner wants it stable (2026-12-09). Age is never the reason for a shelve (guard-7567).",
-        "promote means complete, ungated, premise still true and executable NOW, and you must name its necessity",
-        "class: %s, and cite the goal, aspiration, board, rb or guard ids that show the need. A read-only" % " | ".join(NECESSITY),
+        "promote means NEEDED NOW. Ask first: IF NOBODY DOES THIS IN THE NEXT TWO WEEKS, IS SOMEBODY OUTSIDE THE",
+        "FLEET HURT, OR CAN A NAMED PIECE OF WORK THAT MATTERS NOT FINISH? If neither, it is a keep or a shelve,",
+        "however true, ready and small it is. Of 111 promotes read again blind on 2026-12-26, 23 passed that",
+        "question, and none of the 43 that touched only the fleet's own tools and records did. A promote is also",
+        "complete, ungated, still true and executable now, and names its necessity",
+        "class: %s, and cites the goal, aspiration, board, rb or guard ids that show the need. A read-only" % " | ".join(NECESSITY),
         "delegate over-proposes promotes: apply the necessity test before you write one (rb-101866). Flag the",
         "strongest promote. Promote slots left this firing: %s of cap %s (HIGH uncapped: %s); when promote-worthy" % (
             budget.get("remaining"), budget.get("cap"), budget.get("high_uncapped")),
@@ -331,8 +338,8 @@ def render_brief(manifest):
         "",
         "Necessity classes (a promote names one; a row that fits none is a keep, rb-101866):",
         *["- %s: %s" % (name, meaning) for name, meaning in NECESSITY_CLASSES.items()],
-        "Price of supply: nothing counts how many goals one park post licenses (unmeasured, the engine sets no",
-        "limit), so a fresh post alone does not justify a promote: give each supply promote its own reason.",
+        "supply fills a gap, never a wish: while the queue is short the engine's cap is the gap, so give the slots",
+        "to the goals that matter most, and give each supply promote its own reason.",
         "",
         "## Rules for what you report",
         "",
@@ -348,6 +355,8 @@ def render_brief(manifest):
         "  restating note is not a keep.",
         "- A keep of a future-dated id quotes its deferred_until in the note. The engine refuses a promote of",
         "  it (exit 8): never propose one.",
+        "- Never print a repository's owner or organisation name, or a full URL: name a repo by its short name",
+        "  only.",
         "",
         "## Bound",
         "",
@@ -970,7 +979,8 @@ def render_show(record, with_description=False):
         record.get("id"), record.get("status"), record.get("priority"), record.get("deferred_until"),
         record.get("resolves_by"), record.get("title"))
     parts = [head]
-    fields = (("description",) if with_description else ()) + ("outcome_note", "outcome_notes", "progress_note")
+    fields = (("description",) if with_description else ()) + ("outcome_note", "outcome_notes", "progress_note",
+                                                               "deferred_outcomes")
     for field in fields:
         val = record.get(field)
         if val in (None, "", []):

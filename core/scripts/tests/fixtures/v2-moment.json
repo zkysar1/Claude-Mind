@@ -1,0 +1,170 @@
+{
+ "now": 1798400000,
+ "me": "You feel lonely: 0.39 of 1, and it was 0.20 five minutes ago.",
+ "events": [
+  {
+   "kind": "goal",
+   "at": 1798399960,
+   "who": "Sable",
+   "thing": null,
+   "text": "done, arrival only",
+   "urgent": false,
+   "word": null
+  },
+  {
+   "kind": "heard",
+   "at": 1798399988,
+   "who": "Sable",
+   "thing": null,
+   "text": "Good evening. What brings you here?",
+   "urgent": true,
+   "word": "w3"
+  }
+ ],
+ "goals": [
+  {
+   "id": "g-1",
+   "goal": "ask Sable what she needs",
+   "to": "Sable",
+   "thing": false,
+   "until": "they answer",
+   "state": null,
+   "began": 1798399700,
+   "minutes": 30,
+   "open": true,
+   "reports": [
+    {
+     "how": "done, arrival only",
+     "at": 1798399960
+    }
+   ],
+   "ended": null,
+   "over": null
+  },
+  {
+   "id": "g-2",
+   "goal": "look at the well",
+   "to": "well",
+   "thing": true,
+   "until": "there",
+   "state": null,
+   "began": 1798398500,
+   "minutes": 10,
+   "open": false,
+   "reports": [
+    {
+     "how": "stuck",
+     "at": 1798398600
+    }
+   ],
+   "ended": "its time is over",
+   "over": 1798399100
+  }
+ ],
+ "people": [
+  {
+   "name": "Sable",
+   "key": "sable",
+   "player": false,
+   "away": 6.5,
+   "in_view": true,
+   "seen_at": 1798399997,
+   "hears": "yes",
+   "feels": "friendly",
+   "faces_me": true,
+   "told": [
+    {
+     "text": "She keeps bees.",
+     "at": null,
+     "from": "notes"
+    }
+   ]
+  },
+  {
+   "name": "rosa_07",
+   "key": "Player_7",
+   "player": true,
+   "away": null,
+   "in_view": true,
+   "seen_at": 1798399997,
+   "hears": "yes",
+   "feels": null,
+   "faces_me": null,
+   "told": []
+  }
+ ],
+ "words": [
+  {
+   "id": "w1",
+   "who": "I",
+   "player": false,
+   "to": "Sable",
+   "how": "say",
+   "text": "Hello Sable. What do you need today?",
+   "at": 1798399100,
+   "asks": true,
+   "to_me": null,
+   "guess": false,
+   "answers": null,
+   "reached": 2
+  },
+  {
+   "id": "w2",
+   "who": "rosa_07",
+   "player": true,
+   "to": "all",
+   "how": "say",
+   "text": "is anybody here",
+   "at": 1798399800,
+   "asks": false,
+   "to_me": null,
+   "guess": false,
+   "answers": null,
+   "reached": null
+  },
+  {
+   "id": "w3",
+   "who": "Sable",
+   "player": false,
+   "to": "me",
+   "how": "say",
+   "text": "Good evening. What brings you here?",
+   "at": 1798399988,
+   "asks": true,
+   "to_me": true,
+   "guess": false,
+   "answers": "w1",
+   "reached": null
+  }
+ ],
+ "lessons": [
+  {
+   "id": "l-1",
+   "text": "Walk over before you ask: from afar nobody answered."
+  }
+ ],
+ "things": [
+  {
+   "name": "well",
+   "text": "30 away",
+   "at": 1798399940
+  }
+ ],
+ "found": [],
+ "later": [
+  {
+   "what": "bring rosa_07 the map",
+   "at": null,
+   "when_near": "rosa_07"
+  }
+ ],
+ "can": {
+  "say_left": 5,
+  "note": true,
+  "states": [
+   "heldTool"
+  ],
+  "ask_again_after": null
+ },
+ "unread": []
+}

@@ -3,16 +3,17 @@
 
 world/conventions/goal-intake-management.md §3a. Measures how many days of work
 the WORLD queue holds at the fleet's measured completion rate and publishes one
-shared reading. Two consumers act on it, and only while it is fresh:
+shared reading. groom.py acts on it, and only while it is fresh:
 
-  * gates/intake_route.py — while the state is `pressured`, a NEW goal whose
-    origin head is in `park_origins` files as `candidate`, unless it is HIGH
-    priority, names the user, or is a resolve goal;
-  * groom.py — while `pressured`, a grooming promote of a non-HIGH candidate is
-    capped at `promote_cap_under_pressure` per firing; a HIGH one is never capped,
-    and neither is a candidate of a relieved focus lane (FOCUS-LANE RELIEF, below).
+  * while the queue holds target_depth_days of ready work (`pressured`), a grooming
+    promote of a non-HIGH candidate is refused; a HIGH one never is, and neither is a
+    candidate of a relieved focus lane (FOCUS-LANE RELIEF, below);
+  * below the target, the goals the queue is short of are what the groomers may
+    promote (groom.py flow_cap).
 
-The §4 starvation fail-safe and the §9 kill-switch drain never read it (I1).
+The door does not read it (gates/intake_route.py): a new goal that nothing shows is
+needed now is parked whatever the depth. The §4 starvation fail-safe, a parked
+worker's own pull and the §9 kill-switch drain never read it either (I1).
 
 THE MEASURE (active aspirations of the world queue):
 
@@ -30,26 +31,28 @@ completed inside it can have been evicted yet: the count is uncensored by
 construction (guard-7232). The archive adds the goals of an aspiration that
 closed inside the window, which a live read no longer holds (guard-1555).
 
-THE STATE (hysteresis):
-
-  depth >= enter_depth_days  ->  pressured
-  depth <= exit_depth_days   ->  normal
-  otherwise                  ->  the previous fresh reading's state (normal if none)
+THE STATE: depth >= target_depth_days -> pressured, else normal. One number since
+2026-12-26. Until then the queue had to reach 14 days to be pressured and fall to 10
+to be let off, numbers set when it held 14 to 60 days of work. In December it was
+nowhere near them: from 22 to 26 December it grew from 601 to 936 ready goals while
+its depth FELL from 3.8 to 2.9 days, because the fleet finished twice as many goals a
+day. Days of work is still the right unit, since it follows the fleet's speed; the
+target just has to sit near the work the fleet can use.
 
 FOCUS-LANE RELIEF (owner directive 2026-10-29, g-115-13618). The measure above is the
 WHOLE world queue, and the framework pile dominates it, so while it read `pressured` it
 held the candidates of the lanes the owner boosts exactly as it held everything else.
 For a candidate of a focus lane (an aspiration the standing directive names) groom.py
 asks focus_verdicts() instead. An OPEN lane is held by its OWN queue, on the same
-definitions and the same enter_depth_days as the world's, and only once it also holds
+definitions and the same target_depth_days as the world's, and only once it also holds
 lane_floor executable goals: a lane that completes nothing while it is starved is not
 overloaded. A CLOSING lane (a non-empty closing_set) relieves its closing work and nothing
 else. Every other candidate stays under the queue-wide brake. A relieved promote still
 meets the firing's own cap. Off unless candidate_tier.pressure.focus_lane_relief.enabled
 is literally true; it changes no reading, only what groom.py does with one.
 
-FAIL OPEN (I1). current_state() answers `normal`, which is routing exactly as
-it was before this module, when pressure is off or the reading is absent,
+FAIL OPEN (I1). current_state() answers `normal`, which leaves groom.py its
+per-firing floor and nothing else, when pressure is off or the reading is absent,
 unreadable, of another schema, failed its controls, was computed under other
 thresholds, is dated in the future, or is older than stale_after_hours. It
 never raises.
@@ -119,7 +122,7 @@ SKEW_TOLERANCE_HOURS = 5.0 / 60.0
 # completion count is a guess, and a guessed rate must not park anything.
 UNDATED_SHARE_MAX = 0.10
 
-OFF = {"enabled": False, "park_origins": frozenset()}
+OFF = {"enabled": False}
 
 
 def _warn(msg):
@@ -164,27 +167,15 @@ def parse_config(tier, eviction):
     if not isinstance(block, dict) or block.get("enabled") is not True:
         return dict(OFF)
     try:
-        park = block["park_origins"]
-        if not isinstance(park, list):
-            raise ValueError("park_origins is not a list")
-        enter = _positive(block, "enter_depth_days")
-        exit_ = _positive(block, "exit_depth_days")
-        if not exit_ < enter:
-            raise ValueError("exit_depth_days must be below enter_depth_days")
-        cap = block["promote_cap_under_pressure"]
-        if isinstance(cap, bool) or not isinstance(cap, int) or cap < 0:
-            raise ValueError(f"promote_cap_under_pressure must be a non-negative integer, got {cap!r}")
+        target = _positive(block, "target_depth_days")
         age_days = eviction.get("age_days") if isinstance(eviction, dict) else None
         if isinstance(age_days, bool) or not isinstance(age_days, (int, float)) or not age_days > 0:
             raise ValueError("aspirations_eviction.age_days, the window, is not a positive number")
         return {
             "enabled": True,
-            "park_origins": frozenset(str(x) for x in park),
-            "enter_depth_days": enter,
-            "exit_depth_days": exit_,
+            "target_depth_days": target,
             "recompute_hours": _positive(block, "recompute_hours"),
             "stale_after_hours": _positive(block, "stale_after_hours"),
-            "promote_cap_under_pressure": cap,
             "window_hours": float(age_days) * 24.0,
             "focus_lane_relief": parse_relief(block.get("focus_lane_relief")),
         }
@@ -220,21 +211,17 @@ def meaning(cfg):
     """The thresholds that change what a reading's state MEANS. The two cadences only
     change when a reading expires, so they are absent: a cadence edit must not
     orphan a good reading."""
-    return {"enter_depth_days": cfg["enter_depth_days"],
-            "exit_depth_days": cfg["exit_depth_days"],
+    return {"target_depth_days": cfg["target_depth_days"],
             "window_hours": cfg["window_hours"]}
 
 
 # --- the measurement (pure) -------------------------------------------------
 
-def next_state(depth_days, previous, cfg):
-    """Hysteresis. A depth of None is unbounded: work waits and nothing completes."""
+def state_of(depth_days, cfg):
+    """PRESSURED while the queue holds its target of ready work, else NORMAL. A depth of None
+    is unbounded: work waits and nothing completes."""
     depth = math.inf if depth_days is None else depth_days
-    if depth >= cfg["enter_depth_days"]:
-        return PRESSURED
-    if depth <= cfg["exit_depth_days"]:
-        return NORMAL
-    return previous if previous in (PRESSURED, NORMAL) else NORMAL
+    return PRESSURED if depth >= cfg["target_depth_days"] else NORMAL
 
 
 def _executable(goals, completed_ids, now, ready):
@@ -303,7 +290,7 @@ def _worker_claimable_count(goals, completed_ids, now, claimable, roster):
     return n
 
 
-def measure(live, archive, *, now, cfg, previous, ready, active, terminal_dt, agent=None,
+def measure(live, archive, *, now, cfg, ready, active, terminal_dt, agent=None,
             worker_claimable=None, roster=None):
     """The reading for one read of the world queue. Pure: the reads and the
     three predicates (precheck-eval's _ready and _active_aspirations, the
@@ -336,8 +323,7 @@ def measure(live, archive, *, now, cfg, previous, ready, active, terminal_dt, ag
         "completed_in_window": len(done),
         "completions_per_day": round(rate, 2),
         "depth_days": None if depth is None else round(depth, 1),
-        "previous_state": previous,
-        "state": next_state(depth, previous, cfg),
+        "state": state_of(depth, cfg),
         "controls": controls,
         "controls_pass": all(controls.values()),
         "detail": {"active_aspirations": len(act), "goals_read": len(goals),
@@ -387,7 +373,7 @@ def focus_verdicts(lanes, live, *, now, cfg, ready, active, terminal_dt, scope=N
                dependency may live in another lane. Relieved while the lane holds fewer
                than lane_floor executable goals (starved: depth is unbounded at a zero
                rate, and a lane that completes nothing is not overloaded) or while its
-               depth is under enter_depth_days. Held only when it is full AND deep.
+               depth is under target_depth_days. Held only when it is full AND deep.
 
     The live read is a lane's whole completion record while the aspiration is active (the
     window is the eviction horizon), so no archive is read."""
@@ -399,7 +385,7 @@ def focus_verdicts(lanes, live, *, now, cfg, ready, active, terminal_dt, scope=N
     completed_ids = {g.get("id") for a in act for g in (a.get("goals") or [])
                      if isinstance(g, dict) and g.get("status") == "completed"}
     since = now - dt.timedelta(hours=cfg["window_hours"])
-    floor, enter = relief["lane_floor"], cfg["enter_depth_days"]
+    floor, target = relief["lane_floor"], cfg["target_depth_days"]
     out = {}
     for lane in sorted(set(lanes)):
         asp = by_id.get(lane)
@@ -427,11 +413,11 @@ def focus_verdicts(lanes, live, *, now, cfg, ready, active, terminal_dt, scope=N
         shown = "unbounded" if depth is None else f"{depth:.1f} days"
         if executable < floor:
             relieved, why = True, f"starved: {executable} executable goals, under lane_floor {floor}"
-        elif depth is not None and depth < enter:
-            relieved, why = True, f"its own queue is {shown} deep, under {enter:g} days"
+        elif depth is not None and depth < target:
+            relieved, why = True, f"its own queue is {shown} deep, under {target:g} days"
         else:
             relieved, why = False, (f"its own queue is deep: {executable} executable goals, "
-                                    f"{shown} (lane_floor {floor}, threshold {enter:g} days)")
+                                    f"{shown} (lane_floor {floor}, target {target:g} days)")
         out[lane] = {"lane": lane, "kind": "open", "relieved": relieved,
                      "executable": executable,
                      "depth_days": depth, "lane_floor": floor, "why": why}
@@ -527,7 +513,8 @@ def current_state(world_dir, cfg, now=None):
             return {"state": NORMAL, "reason": f"reading {verdict.lower()}: {why}"}
         return {"state": doc["state"], "reason": why + (f"; {problem}" if problem else ""),
                 "depth_days": doc.get("depth_days"), "computed_at": doc.get("computed_at"),
-                "completions_per_day": doc.get("completions_per_day")}
+                "completions_per_day": doc.get("completions_per_day"),
+                "executable": doc.get("executable")}
     except Exception as e:  # noqa: BLE001 - a consumer must never fail on this (I1)
         return {"state": NORMAL, "reason": f"pressure read raised {type(e).__name__}"}
 
@@ -813,15 +800,11 @@ def ensure(project_root, world_dir, *, force=False, dry_run=False, now=None,
             return {"outcome": "REUSED", "reason": why, "state": doc["state"],
                     "depth_days": doc.get("depth_days"),
                     "computed_at": doc.get("computed_at")}, 0
-    previous = NORMAL
-    if doc is not None and reading_state(doc, now, cfg, cfg["stale_after_hours"])[0] == "VALID":
-        previous = doc["state"]
     try:
         live, archive = fetch()
         ready, active, terminal_dt = borrow()
         claimable, roster = _borrow_worker_claimable()
-        reading = measure(live, archive, now=now, cfg=cfg, previous=previous, ready=ready,
-                          active=active, terminal_dt=terminal_dt, agent=agent,
+        reading = measure(live, archive, now=now, cfg=cfg, ready=ready, active=active, terminal_dt=terminal_dt, agent=agent,
                           worker_claimable=claimable, roster=roster)
     except (Exception, SystemExit) as e:  # noqa: BLE001 - a crash is not a zero: nothing is published
         return {"outcome": "ERROR", "reason": f"{type(e).__name__}: {str(e)[:200]}"}, 2

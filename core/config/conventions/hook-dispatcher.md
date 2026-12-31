@@ -145,9 +145,15 @@ Same shape as `settings.json`'s `hooks` object plus a schema marker, read from
   `^(?!Bash$)` would still select it for the alias `bash`. Both presence-tick
   blocks also carry a 60 s `min_interval_s` (Throttle, below).
 - A command is `bash $CLAUDE_PROJECT_DIR/<path> [simple args]`. Claude Code runs
-  the string through a shell; the Zak-Code harness substitutes
-  `$CLAUDE_PROJECT_DIR` textually and splits it into argv. Only this shape runs
-  the same way in both, so `check` reports any other.
+  the string through a shell; the Zak-Code harness and the dispatcher split it into
+  argv and then fill in `$CLAUDE_PROJECT_DIR`. Only this shape runs the same way in
+  both, so `check` reports any other.
+- In a settings.json the variable has double quotes around it:
+  `bash "$CLAUDE_PROJECT_DIR"/<path>`. Without them the shell cuts the path at the
+  first space, and in a project folder such as `My Projects` no hook ran at all
+  (found 2026-12-25, repaired 2026-12-26). The registry's commands never pass a shell
+  and work either way, so they stay bare: `hook_inprocess.py` and `hook_silent.py`
+  hold those exact strings. `test_hooks_in_a_folder_with_a_space.py` pins both.
 - Give every hook an explicit `timeout`. One without it is sized at each
   harness's own default (600 s Claude Code, 10 s Zak-Code). The live Post list
   has one such hook (`retrieval-pulse-hook.sh`), which is why its slot comes out
@@ -234,9 +240,10 @@ same words in an edit's body are not a path.
   Read side: `read-path-resolve-hook.sh` (g-115-8127) declares `(^|/)(world|meta)/`. That is a
   necessary condition and not the decision: the configured world root has a `world/` segment
   too, and the hook leaves that path alone. A Read of any other path never starts it.
-  The Grep and Glob entries (g-378-17410) declare `(^|/)world(/|$)` and `(^|/)meta(/|$)` on
-  `tool_input.path`: those two tools take a directory, so the bare root (`world`, `meta`) is a path
-  they carry (g-378-17922).
+  The Grep, Glob and LS entries (g-378-17410, g-391-424) declare `(^|/)world(/|$)` and
+  `(^|/)meta(/|$)` on `tool_input.path`: those tools take a directory, so the bare root (`world`,
+  `meta`) is a path they carry (g-378-17922). `can_fire` reads `path` only for a call it is told is
+  one of the three, so both semantics hand it the tool's name.
 - What it will not decide. An empty or unreadable list; a payload that is not JSON; no
   `tool_input.file_path`, or one that is not a non-empty string; a path over `PATH_LIMIT` (4096
   characters, which bounds the backtracking of a `.*`); a lone surrogate. The child then runs. A hook
@@ -1065,7 +1072,10 @@ release. Each step is idempotent and reports one row: `current`, `changed`, `pen
 - **The other events.** `core/config/settings-hooks-required.json` lists the hooks the release needs
   on `SessionStart`, `UserPromptSubmit`, `UserPromptExpansion`, `Stop`, `StopFailure` and
   `PreCompact`. Each is added when absent, and a timeout below the listed one is raised, never
-  lowered: the file is the release's floor (SessionStart 300 s). `test_deployment_migrate.py` keeps
+  lowered: the file is the release's floor (SessionStart 300 s). A command counts as present however it
+  is quoted (`hook_registry.command_key`), and a release hook written without quotes around the project
+  folder gets them, so an update neither doubles a hook nor leaves it unquoted. A deployment's own hooks
+  keep their spelling. `test_deployment_migrate.py` keeps
   it equal to the release's own settings, so edit both together.
 - **The `env` block is the deployment's.** The migration adds no key to it, so `MALLOC_ARENA_MAX`
   and `OWNCLOUD_COMPOSITE_GC` stay wherever the deployment sets them. The one key it removes is

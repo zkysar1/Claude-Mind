@@ -586,10 +586,11 @@ def test_the_call_sits_in_the_same_phase_after_the_eviction_tick():
 # below fails SILENTLY when it breaks: a missing post reads as a quiet pass, a repeated post as
 # a busy one, and a post remembered after it failed as one that was delivered.
 
-def runner_line(verdict, anomalies=(), deleted=(), apply=False, pruned=()):
+def runner_line(verdict, anomalies=(), deleted=(), apply=False, pruned=(), lost_names=()):
     """The runner's own final line for a result of this shape, built with its functions and not typed by hand."""
     res = R._new_result(apply, 1_760_000_000.0)
     res.update(verdict=verdict, anomalies=list(anomalies), deleted=list(deleted), run_id="run-1" if deleted else None)
+    res["lost_names"] = sorted(lost_names)
     if pruned:
         res["prune"] = {"verdict": "applied", "pruned": list(pruned)}
     res["post"] = R.build_post(res)
@@ -610,7 +611,7 @@ def refused_line(reason):
 
     res = R._new_result(True, 1_760_000_000.0)
     R._collect(Refusing(), Path("/x/world/aspirations.jsonl"), res, {}, True, apply=True, now=1_760_000_000.0,
-               grace_s=comp.GC_GRACE_S, max_delete=comp.GC_MAX_DELETE, sleep=lambda s: None)
+               grace_s=comp.GC_GRACE_S, max_delete=comp.GC_MAX_DELETE)
     res["post"] = R.build_post(res)
     return json.dumps(R.summary(res), sort_keys=True)
 
@@ -714,6 +715,30 @@ def test_a_different_condition_is_posted_again(tmp_path, second):
     _again(box, runner_line("observed", ANOMALY), 1)
     _again(box, runner_line(second[0], second[1]), 1)
     assert len(box.posts()) == 2
+
+
+LOST_ANOMALY = "the head names segments the store has lost: %d, first %s; a read of the store fails on a box that does not hold them"
+
+
+def test_a_second_different_lost_segment_is_posted_inside_the_repost_window(tmp_path):
+    """ note 1: two different losses share one lead phrase, so the lost-name SET is a key component.
+
+    Without it the second pass deduplicated against the first and the new loss was never announced.
+    """
+    box = Box(tmp_path)
+    _again(box, runner_line("observed", [LOST_ANOMALY % (1, "aaa")], lost_names=["aaa"]), 1)
+    _again(box, runner_line("observed", [LOST_ANOMALY % (2, "aaa, bbb")], lost_names=["aaa", "bbb"]), 1)
+    bodies = [body for _, body in box.posts()]
+    assert len(bodies) == 2, box.log_text()
+    assert "aaa, bbb" in bodies[1]
+
+
+def test_the_same_lost_segment_set_is_deduplicated_and_is_not_split_by_a_count(tmp_path):
+    """The set is the key, not its wording: the same names, however the prose counts them, are one condition."""
+    box = Box(tmp_path)
+    _again(box, runner_line("observed", [LOST_ANOMALY % (1, "aaa")], lost_names=["aaa"]), 1)
+    _again(box, runner_line("observed", [LOST_ANOMALY % (1, "aaa")], lost_names=["aaa"]), 1)
+    assert len(box.posts()) == 1, box.log_text()
 
 
 def test_a_changing_count_id_or_error_text_is_the_same_condition(tmp_path):

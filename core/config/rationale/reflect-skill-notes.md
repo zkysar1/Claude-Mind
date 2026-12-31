@@ -3,8 +3,17 @@
 Referenced from `.claude/skills/reflect/SKILL.md`. /reflect loads on every reflection, so the
 origin story behind Step 0.36 and two reference sections the model does not act on in a run
 (the Integration Points map and the decay-formula note) moved here word for word, by
-LLM-reduction inventory item 479; nothing was reworded. The skill keeps every step's
+LLM-reduction inventory item 479; Step 0.35's origin paragraph followed, by item 546;
+nothing was reworded. The skill keeps every step's
 instructions and points here.
+
+## Step 0.35: why the trigger is automated (rb-356 origin)
+
+Originated from the PreCompact-gate release-scope bug: tests passed 15/15 while
+the release predicate was a strict subset of the acquire predicate. The bug
+was only caught by adversarial self-review with verification questions. This
+step automates the trigger so the protocol fires without the user having to
+ask for it.
 
 ## Step 0.36: why the two passes stay separate (rb-8720 origin)
 

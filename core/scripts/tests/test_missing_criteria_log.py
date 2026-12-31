@@ -6,7 +6,7 @@ tests pin the pure validator (`build_record`) and the locked append
 (`append_record`) against a tmp_path — no META resolution, no daemon, so the
 suite stays hermetic.
 
-Pattern: same importlib + sys.path shape as test_defer_drift_check.py (the
+Pattern: same importlib + sys.path shape as test_reason_less_blocked_check.py (the
 script name has hyphens, so it cannot be a plain `import`).
 """
 

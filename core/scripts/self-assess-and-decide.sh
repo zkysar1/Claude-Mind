@@ -74,6 +74,13 @@
 # Bias: conservative. Editing world/program.md or <agent>/self.md without
 # strong signal is worse than missing a marginal edit. act_later is the
 # safe escape valve — it files an Idea goal that the loop scores normally.
+#
+# Training log (item 556): a call with --target (the Phase 5.5 calls; the program
+# pre-pass passes none and carries no model scores) appends one row to
+# agents/<agent>/fresh-eyes-signal-features.jsonl: the scores as given, what was
+# derived, the decision, program.verdict and the staged briefing they were read
+# from (core/scripts/_fresh_eyes_features.py). Fail-open: a failed log is one
+# stderr line and changes neither the JSON on stdout nor the exit code.
 
 set -euo pipefail
 
@@ -391,4 +398,20 @@ out = {
 }
 json.dump(out, sys.stdout)
 sys.stdout.write("\n")
+
+# Item 556: the scores are the model's judgment; log them with the briefing they were read from. Only a
+# targeted call carries them. Fail-open: the decision printed above and the exit code stand. Flushed first, so
+# the decision is out even if the append is killed while it waits for the lock.
+sys.stdout.flush()
+if target:
+    try:
+        sys.path.insert(0, os.environ["SCRIPT_DIR"])
+        import _fresh_eyes_features
+        problem = _fresh_eyes_features.log(signals, out, review_type, target, os.environ.get("TARGET_FILE", ""), {
+            "evo_count": evo_count, "confirming_count": confirming_count,
+            "effective_evo_count": effective_evo_count, "stale_days": stale_days, "age_source": age["source"]})
+    except (Exception, SystemExit) as exc:  # noqa: BLE001 - a missing or broken module never changes the decision
+        problem = f"{type(exc).__name__}: {str(exc)[:200]}"
+    if problem:
+        sys.stderr.write(f"[self-assess-and-decide] features NOT LOGGED ({problem}); the decision above stands\n")
 PYEOF

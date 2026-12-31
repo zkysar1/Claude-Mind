@@ -98,10 +98,9 @@ def test_a_failing_or_raising_appender_never_raises(monkeypatch, appender, capsy
 
 # ── which goal a duplicate refusal names ────────────────────────────────────
 
-def _refusal(*matches, extra_checks=()):
+def _refusal(*matches):
     return {"error": "goal_duplication_blocked",
-            "gate_output": {"checks": [{"name": "pending_queue", "passed": False, "matches": list(matches)},
-                                       *extra_checks]}}
+            "gate_output": {"checks": [{"name": "pending_queue", "passed": False, "matches": list(matches)}]}}
 
 
 def _m(goal_id, strategy="title_exact", source="world", **kw):
@@ -119,8 +118,8 @@ def test_the_filers_own_queue_is_writable_and_another_agents_is_not():
     assert NG.duplicate_target(_refusal(_m("g-1-06", source="agent:other")), "me") is None
 
 
-def test_a_detector_repeat_is_left_to_its_filers_own_fold():
-    r = _refusal(_m("g-1-07"), extra_checks=[{"name": "detector_repeat", "passed": False}])
+def test_a_refusal_on_another_check_alone_names_no_goal():
+    r = {"gate_output": {"checks": [{"name": "target_state", "passed": False}]}}
     assert NG.duplicate_target(r, "me") is None
 
 

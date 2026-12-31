@@ -175,15 +175,6 @@ def cmd_post(args):
                       file=sys.stderr)
         except Exception:
             pass
-        # : WARN (do NOT block) on an addressed post the sweep will drop as untyped
-        # (requires_action_by with no action_type). Fail-open. Twin: board_write.py.
-        try:
-            from peer_surface import untyped_ask_message, untyped_ask_target
-            _ask = untyped_ask_target([t.strip() for t in args.tags.split(",")] if args.tags else [])
-            if _ask:
-                print(f"[board-post] WARN: {untyped_ask_message(_ask)}", file=sys.stderr)
-        except Exception:
-            pass
         # : WARN (do NOT block) on a review ask posted under another --type, which
         # board triage does not read as one. Fail-open. Twin: board_write.py.
         try:
@@ -191,24 +182,6 @@ def cmd_post(args):
             _mistyped = mistyped_review_ask(msg_type, text)
             if _mistyped:
                 print(f"[board-post] WARN: {_mistyped}", file=sys.stderr)
-        except Exception:
-            pass
-        # : WARN (do NOT block) on an ask that names NO carrier goal — a post alone
-        # reaches no queue, so the work is unaccounted for until a sweep notices it. Narrow
-        # predicate (measured ~0.25% fire rate, not the broad 11.5% is_ask set). Fail-open.
-        # Twin: board_write.py daemon post handler.
-        #  (F5): strip each tag here too — the daemon handler strips and this
-        # call site did not, so a space after a comma made the CLI fire / the daemon
-        # silent on the same post. (F6): pass the author as intended_agent so the remedy
-        # names an addressee.
-        try:
-            from peer_surface import carrier_goal_advisory
-            _carrier = carrier_goal_advisory(
-                msg_type, text,
-                [t.strip() for t in args.tags.split(",")] if args.tags else [],
-                intended_agent=author)
-            if _carrier:
-                print(f"[board-post] WARN: {_carrier}", file=sys.stderr)
         except Exception:
             pass
         return {

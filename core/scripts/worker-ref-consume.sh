@@ -544,6 +544,18 @@ if [ -n "$MERGE_REF" ]; then
     merge_label="$MERGE_REF at the audited tip ${merge_what:0:12}"
     [ "$merge_what" = "$merge_now" ] || log "$MERGE_REF has moved on to ${merge_now:0:12}: only the audited tip is merged, the later commits stay outstanding"
   fi
+  # A ref that changes a path this checkout keeps untracked and ignored (it was cut before an untrack) would
+  # write its copy over the live file through a modify/delete conflict (guard-7503, ). Refuse first.
+  _head_id="$(git -C "$REPO" rev-parse --verify -q HEAD)"
+  _over=()
+  while IFS= read -r -d '' _p; do
+    { [ -e "$REPO/$_p" ] || [ -L "$REPO/$_p" ]; } && ! git -C "$REPO" cat-file -e "$_head_id:$_p" 2>/dev/null && _over+=("$_p")
+  done < <(git -C "$REPO" diff -z --no-renames --name-only --diff-filter=d "HEAD...$merge_what" 2>/dev/null \
+           | git -C "$REPO" check-ignore --no-index -z --stdin 2>/dev/null)
+  if [ "${#_over[@]}" -gt 0 ]; then
+    log "MERGE REFUSED on $MERGE_REF: it changes ${#_over[@]} path(s) this checkout keeps untracked and ignored (first: ${_over[0]}), and git would write the ref's copy over the live file (guard-7503). Nothing was merged. Merge it by hand: copy those files aside, merge, git rm --cached them, put the copies back, and compare each" >&2
+    exit 1
+  fi
   log "merging $merge_label into $(git -C "$REPO" rev-parse --abbrev-ref HEAD)"
   if git -C "$REPO" merge --no-edit "$merge_what"; then
     # : post-merge assert — no tracked path may be covered by an agents/ ignore rule.

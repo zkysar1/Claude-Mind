@@ -5,12 +5,20 @@ import subprocess
 from datetime import datetime
 from pathlib import Path
 
+import pytest
+
 SCRIPT = Path(__file__).resolve().parents[1] / "completion-report.py"
 spec = importlib.util.spec_from_file_location("completion_report", SCRIPT)
 cr = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(cr)
 
 NOW = datetime(2026, 12, 19, 16, 40, 0)
+
+
+@pytest.fixture(autouse=True)
+def _not_a_home(monkeypatch):
+    """The close asks whether this Mind has a body: pinned, so the answer is not the box's."""
+    monkeypatch.setattr(cr.body_manners, "body_present", lambda root=None: False)
 
 
 def test_window_chain_order(tmp_path):
@@ -108,6 +116,19 @@ def test_an_open_notice_from_an_earlier_report_is_not_filed_twice(tmp_path):
         assert close(goals)[0]["fallback_needed"], goals
     skill = (SCRIPT.parents[2] / ".claude/skills/agent-completion-report/SKILL.md").read_text()
     assert cr.NOTICE_TITLE in skill and "`fallback_needed: true`" in skill
+
+
+def test_in_a_home_no_goal_stands_in_for_the_mail(tmp_path, monkeypatch):
+    """A home has no transport and nobody there reads a goal as a notice: 17 were filed in eight days ()."""
+    monkeypatch.setattr(cr.body_manners, "body_present", lambda root=None: True)
+    r = Runner(tmp_path, notify_rc=5)
+    out = cr.close("a", "lifetime", "2026-12-19T16:40:00", run=r, session=tmp_path)
+    assert out["notify_rc"] == 5 and not out["fallback_needed"]
+    assert "in a home" in out["meaning"] and "file none" in out["meaning"] and out["digest"]["md"] in out["meaning"]
+    assert [c[0] for c in r.calls] == ["completion-digest.sh", "notify-user.sh"]  # no look for an open notice
+    for rc in (0, 4):  # only the missing transport is answered differently there
+        out = cr.close("a", "lifetime", "2026-12-19T16:40:00", run=Runner(tmp_path, notify_rc=rc), session=tmp_path)
+        assert out["meaning"] == cr.MEANING[rc] and not out["fallback_needed"]
 
 
 def test_bad_args(tmp_path):
@@ -308,3 +329,23 @@ def test_the_skill_makes_one_gather_call_and_keeps_each_steps_line():
     assert "2,106,400 bytes" not in skill and "2,106,400 bytes" in SCRIPT.read_text()  # step 7's why moved
     assert "Do NOT reintroduce a line count" in phase
     assert "## Return Protocol" in skill
+
+
+def test_gather_writes_its_index_to_the_run_folder(tmp_path):
+    out, _ = _gather(tmp_path)
+    run_dir = Path(out["dir"]) if Path(out["dir"]).is_absolute() else Path(cr.PROJECT_ROOT) / out["dir"]
+    assert json.loads((run_dir / "index.json").read_text(encoding="utf-8")) == out and "index_error" not in out
+
+
+def test_a_failed_index_write_is_named_and_changes_nothing_else(tmp_path, monkeypatch):
+    real = Path.write_text
+
+    def refuse(self, text, *a, **kw):
+        if self.name == "index.json":
+            raise OSError("disk full")
+        return real(self, text, *a, **kw)
+
+    monkeypatch.setattr(Path, "write_text", refuse)
+    out, _ = _gather(tmp_path)
+    assert out["index_error"] == "index.json not written: disk full"
+    assert out["failed"] == [] and len(out["steps"]) == 18

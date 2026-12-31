@@ -35,11 +35,10 @@ error, a read failure aborts BEFORE any filing (cannot file blindly), and a
 cross-box duplicate does not self-heal, so skip-on-uncertainty is correct
 (guard-487).
 
-AN OPEN AUDIT COVERS A FLAGGED GOAL IFF IT NAMES IT (the shared
-naming-surface rule, audit_open_coverage, used by both precheck filing
-lanes). The old dedup skipped a fresh filing while ANY open class-keyed
+AN OPEN AUDIT COVERS A FLAGGED GOAL IFF IT NAMES IT (the naming-surface
+rule, audit_open_coverage). The old dedup skipped a fresh filing while ANY open class-keyed
 audit existed — even one that named none of the goals currently flagged, the
-same fold that latched the defer-drift lane (g-115-5132, 55 days, 0 re-gates).
+fold that latched a sibling lane for 55 days (g-115-5132).
 Now: a flagged id any open audit names (title or description) is NOT
 re-filed — that audit owns its members; a flagged id no open audit names is
 UNCOVERED and gets a fresh filing naming exactly the uncovered ids (at most
@@ -75,8 +74,7 @@ JSON output:
   }
 
 Sibling pattern (rb-428 self-contained-apply family): blocker-recheck.py,
-handoff-aging-check.py, inbox-alert-age-check.py. Detective template:
-defer-drift-check.py. Guards honored: guard-383 (fatal per-source read error;
+handoff-aging-check.py, inbox-alert-age-check.py. Guards honored: guard-383 (fatal per-source read error;
 the single fail-open boundary is the shell wrapper), guard-420 (tolerant
 datetime — n/a, no arithmetic), guard-487 (dedup fail-closed), guard-510
 (measured severity — a WARN, not "CRITICAL"), guard-614 (structured JSON
@@ -98,8 +96,7 @@ if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 import _rt  # canonical Python -> daemon client (post-cutover; see _rt.py)
 
-# : the per-member open-audit coverage rule, shared with the
-# defer-drift lane (same naming-surface semantics, one implementation).
+# : the per-member open-audit coverage rule.
 from audit_open_coverage import OPEN_STATUSES, uncovered_ids  # noqa: E402
 from gates.goal_title import compose_title  # noqa: E402  (goal-title standard)
 
@@ -149,7 +146,7 @@ def _read_goals(source):
     complete-looking lie into the merged aggregate (a schema violation hidden
     behind "0 reason-less"). The single fail-open boundary is the shell
     wrapper's `|| echo WARN`, never inside this aggregator. Mirrors
-    defer-drift-check.py / precondition-defer-recheck.py.
+    precondition-defer-recheck.py.
     """
     try:
         out = _rt.aspirations_read(source=source, active=True)
@@ -183,8 +180,8 @@ def _find_open_audit(all_goals):
     exists", for the JSON + human output). The FILING predicate is the
     per-member rule (audit_open_coverage.uncovered_ids): an open audit
     suppresses a fresh filing for a flagged id only if it NAMES that id.
-    The old behavior — any open audit suppresses every filing — was the
-    same class-keyed latch as the defer-drift lane (g-115-5132).
+    The old behavior — any open audit suppresses every filing — latched
+    the whole class (g-115-5132).
     """
     for g in all_goals:
         if (g.get("origin_signal") == AUDIT_ORIGIN_SIGNAL

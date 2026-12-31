@@ -329,10 +329,8 @@ def read_cache(root: Optional[Path] = None) -> Optional[dict]:
 # Fleet side: what the probe and `fleet` read out of the carriers.
 # ─────────────────────────────────────────────────────────────────────────────
 
-#: One sanctioned head for every goal this family files. `drift_detected:` is
-#: the detection lane the candidate tier exempts (an `investigate:` head is
-#: parked as a candidate the selector never offers -- StoreOvercapProbe's
-#: measurement, 2026-10-02).
+#: One sanctioned head for every goal this family files: its dedup key. The probe
+#: files HIGH, and that is what puts the goal in the queue.
 SIGNAL_PREFIX = "drift_detected:capability-off-"
 #: A box whose newest carrier is younger than this is live.
 LIVE_S = 3600

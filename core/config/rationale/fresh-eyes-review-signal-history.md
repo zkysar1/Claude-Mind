@@ -1,6 +1,6 @@
 # Rationale — fresh-eyes-review signal history
 
-Moved word for word from `.claude/skills/fresh-eyes-review/SKILL.md` (Phases 2 and 5.6) on 2026-12-18 (LLM-reduction item 92), so the incidents and history behind steps 2.2b, 2.3, 2.3b and 2.6b and the Phase 5.6 board-id lesson are read when those steps change, not on every review. The skill keeps each imperative and points here. The Phase 5.6 receipt and all-channel paragraphs and the skill's two reference sections (Relationship to Existing Mechanisms, Restricted Operations) followed on 2026-12-22 (LLM-reduction item 462); the skill keeps their instructions in shorter form.
+Moved word for word from `.claude/skills/fresh-eyes-review/SKILL.md` (Phases 2 and 5.6) on 2026-12-18 (LLM-reduction item 92), so the incidents and history behind steps 2.2b, 2.3, 2.3b and 2.6b and the Phase 5.6 board-id lesson are read when those steps change, not on every review. The skill keeps each imperative and points here. The Phase 5.6 receipt and all-channel paragraphs and the skill's two reference sections (Relationship to Existing Mechanisms, Restricted Operations) followed on 2026-12-22 (LLM-reduction item 462); the skill keeps their instructions in shorter form. The same section of fresh-eyes-program and of fresh-eyes-tree followed on 2026-12-27 (LLM-reduction item 573), each behind a pointer line in that skill's Chaining list.
 
 ## 2.2b — canonical incident (bravo, 2026-07-25)
 
@@ -140,6 +140,19 @@ Moved word for word from `.claude/skills/fresh-eyes-program/SKILL.md` Phase 2.6b
 # to this filter without confirming a WRITER emits it recreates the same zero.
 ```
 
+Moved word for word from the same step on 2026-12-26 (LLM-reduction item 563), when its read joined `fresh-eyes-briefing-reads.sh --program`; the step keeps a one-line summary.
+
+```text
+# --unread-only (g-115-2490, parity with g-115-2486's fresh-eyes-review fix):
+# count only UNACTIONED drift signals. A signal ACTIONED via `board.py mark-read`
+# (consumed into concrete work, or retired with a resolution note) drops out so
+# it stops re-counting as net-divergent residue every review within the 60d
+# window. Orthogonal to the deliberate no-agent-scoping below (SCOPE note):
+# --unread-only filters by the REVIEWING agent's read-state, NOT by who the
+# signal is about — program-wide drift is still read program-wide, it just stops
+# counting once the reviewing agent has actioned (marked-read) it.
+```
+
 ## Phase 5.6 case — g-115-4405, the board id that existed
 
 ```text
@@ -197,6 +210,53 @@ the above: sq-012 still catches per-goal purpose drift (updating Self per
 guard-380), strategic-scan watches category concentration, evolution runs gap
 analysis, priority-review stays the user's pull. It produces a local briefing
 artifact and board post; the user reviews via git log and tracked signals.
+```
+
+## fresh-eyes-program: Relationship to Existing Mechanisms
+
+Moved 2026-12-27 (item 573) from `.claude/skills/fresh-eyes-program/SKILL.md`'s section "Relationship to Existing Mechanisms"; the skill's Chaining list keeps a pointer line.
+
+```text
+| Mechanism | Scope | Trigger | User-facing? |
+|-----------|-------|---------|--------------|
+| `sq-012` | Per-agent single-outcome self-purpose check | Post-goal | Only for material changes |
+| `aspirations-strategic-scan` S3b | Portfolio category coverage | Autonomous cadence (5 goals / 4h) | No |
+| `aspirations-evolve` | Portfolio gap + dev-stage tuning | Autonomous cadence (15 goals / 12h) | No |
+| `/priority-review` | Portfolio ranking | User pull | Yes, but pull-only |
+| `/fresh-eyes-review` | **Per-agent Self + portfolio** | **25 goals cadence** | **No — local audit** |
+| `/fresh-eyes-program` | **World shared purpose + team alignment** | **100 goals cadence** | **No — local audit** |
+
+Fresh-eyes-program is the periodic self-audit at the world-purpose scope.
+It does NOT replace any of the above. sq-012 catches per-goal purpose
+drift, fresh-eyes-review catches per-agent Self drift every 25 goals,
+strategic-scan watches category concentration autonomously, evolution runs
+gap analysis, priority-review is the user's anytime portfolio pull.
+Fresh-eyes-program is the less-frequent "step back and examine the shared
+purpose" that the per-agent rituals never surface because their scope is
+Self, not Program. The user reviews all changes via git log and tracked
+signals.
+```
+
+## fresh-eyes-tree: Relationship to Existing Mechanisms
+
+Moved 2026-12-27 (item 573) from `.claude/skills/fresh-eyes-tree/SKILL.md`'s section "Relationship to Existing Mechanisms"; the skill's Chaining list keeps a pointer line.
+
+```text
+| Mechanism | Scope | Trigger | User-facing? |
+|-----------|-------|---------|--------------|
+| `/tree maintain` | Per-node structural ops (decompose, distill, etc.) | Autonomous + manual | No |
+| `/reflect` Step 7 Tree Health Lint | Per-node staleness + cross-ref + width | Reflection cadence | No |
+| `l1-skew-check.py` (S1) | Per-L1 distribution measurement | Aspirations-precheck Phase 0.5g (50 goals) | Board post on skew |
+| `/fresh-eyes-tree` | **L1 taxonomy itself — is the cut right?** | **200 goals cadence + user demand** | **No — local audit** |
+| `l1-domain-rename.sh` / `l1-domain-add.sh` (S8) | Apply approved L1 changes | User invocation | Direct invocation |
+
+Fresh-eyes-tree is the periodic self-audit at the L1-taxonomy scope. It
+does NOT replace any of the above. `/tree maintain` keeps node-level
+structure healthy; `/reflect` Step 7 lints individual node health; S1
+surfaces quantitative skew evidence; S8 applies approved changes (invoked
+by the user manually). This skill is the deliberate, low-frequency "step
+back and examine the top-level cuts" that none of the others surface. The
+user reviews via git log and tracked signals.
 ```
 
 ## Restricted Operations

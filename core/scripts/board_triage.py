@@ -70,11 +70,15 @@ reply can arrive in the gap before its next pass, so a goal claim lists the
 unhandled replies to the asks the goal's own record names (aspirations-claim.sh
 prints it on stderr). A reply the record already names is read and is not listed.
 
-Review asks (g-378-18961): a ``review-request`` asks the other agents for a read,
-and one asked only on the board had no owner. ``scan`` lists it to every agent
-but its author unless one of its bare tags names another agent (a goal id or a
-topic tag is no address); every other type keeps the older rule, under which any
-bare tag narrows the post. The goal a GOAL disposition files from it names the
+Topic tags are no address (g-378-18961, widened 2026-12-26). ``scan`` lists an ask
+to every agent but its author unless one of its bare tags names another agent: a
+goal id, a PR number or a topic tag names nobody. The rule was a review-request's
+only until 2026-12-26; under the older rule, any bare tag narrows, 102 asks in 7
+days (69 requests, 20 escalations, 13 questions) reached no agent at all, and
+posters were told to file a goal beside the post instead. A ``directive`` keeps the
+older rule, because Phase 2.07 reads directives by type, whatever their tags.
+
+Review asks: the goal a GOAL disposition files from a ``review-request`` names the
 asker in ``not_by``, so the claim gate (gates/independent_read.py) keeps the
 asker off its own review. A peer deployment's asker (``alpha@<peer-env>``) is
 left out: it is not this world's agent of the same name.
@@ -105,11 +109,13 @@ sys.path.insert(0, str(_SCRIPT_DIR))
 
 from generation_phase_gate import (  # noqa: E402
     DEFAULT_ACTIONABLE_TYPES,
+    _first_line_addresses,
     _tag_addressee,
     addressed_reason,
 )
 from peer_surface import split_author  # noqa: E402
 from _runtime_bash import bash_cmd  # noqa: E402  (guard-580: never a bare "bash" argv0)
+from gates.intake_route import way_back  # noqa: E402
 import board_ask_aging  # noqa: E402
 import unit_claim  # noqa: E402
 
@@ -142,6 +148,10 @@ TOUCHES_RECORDS = "records"
 # in the id equals the post's author field on every one.
 _MSG_ID_RE = re.compile(
     r"msg-\d{8}-\d{6}-([A-Za-z0-9_]+(?:-[A-Za-z0-9_]+)*?)-\d+(?![A-Za-z0-9_])")
+
+# A first line with one of these words names somebody and leaves the ask open to
+# others ("zeta, or bravo if zeta is full"). A false match only shows it to more readers.
+_OPEN_ASK_RE = re.compile(r"\b(?:or|any|anyone|anybody|another)\b", re.IGNORECASE)
 
 # The most replies the claim-time banner lists, newest kept. The goal's own text
 # names the asks, so the list is short; a longer one says how many it left out.
@@ -378,13 +388,16 @@ def scan(posts, me, my_post_ids=None, *, roster=None):
     predicate (reusing generation_phase_gate.addressed_reason) plus the
     "everyone with no routing tag" rule.
 
-    A review-request's bare tags narrow it only when one names an agent other
-    than its author (g-378-18961): a goal id or topic tag is no address, and
-    an author's own name is no request to that author. An agent is a name in
+    An ask's bare tags narrow it only when one names an agent other than its
+    author (g-378-18961): a goal id or topic tag is no address, and an
+    author's own name is no request to that author. An agent is a name in
     *roster* (default: the local roster) or an author of a post in *posts*.
     An agent tag naming no one in either reads as a topic and the ask reaches
-    every other agent, the safe direction for an ask nobody owns. Other types
-    keep the older rule, any bare tag narrows.
+    every other agent, the safe direction for an ask nobody owns. A first line
+    that addresses another agent ("@other, ...") narrows a tagged ask the same
+    way, unless it leaves the ask open ("@other, or whoever is free"). A
+    directive keeps the older rule, any bare tag narrows: its own lane reads it
+    by type.
     """
     if my_post_ids is None:
         my_post_ids = set()
@@ -392,7 +405,7 @@ def scan(posts, me, my_post_ids=None, *, roster=None):
     if not me_lower:
         return []
 
-    known = None  # agent names, read once and only for a tagged review-request
+    known = None  # agent names, read once and only for a tagged ask
     results = []
     for p in posts:
         if not isinstance(p, dict):
@@ -421,7 +434,7 @@ def scan(posts, me, my_post_ids=None, *, roster=None):
                 and " " not in str(t) and str(t).strip()
             ]
             if (bare_addressees
-                    and str(p.get("type", "")).strip().lower() == "review-request"):
+                    and str(p.get("type", "")).strip().lower() != "directive"):
                 if known is None:
                     names = _get_local_roster() if roster is None else roster
                     known = {str(n).strip().lower() for n in names}
@@ -432,6 +445,11 @@ def scan(posts, me, my_post_ids=None, *, roster=None):
                     if _tag_addressee(t) in known
                     and _tag_addressee(t) != author_agent
                 ]
+                first_line = str(p.get("text") or "").split("\n", 1)[0]
+                if not bare_addressees and not _OPEN_ASK_RE.search(first_line):
+                    bare_addressees = [
+                        n for n in known - {me_lower, author_agent, ""}
+                        if _first_line_addresses(first_line, n)]
             if not bare_addressees:
                 results.append((p, "everyone-no-tag"))
 
@@ -672,6 +690,14 @@ def _note_action(noted_text, landed, goal_id, msg_id, agent):
     return noted_text
 
 
+def _parked_line(io, goal_id):
+    """What the reply adds when the goal it names is parked, else "": only the asker
+    knows whether work under way waits for it."""
+    if io["goal_status"](goal_id) != "candidate":
+        return ""
+    return "\n{} is parked, not queued. {}".format(goal_id, way_back(goal_id))
+
+
 def dispose(post, disposition, io, channel="coordination", reply_text="",
             goal_body=None, covers=None, note_goal=None, note_text="",
             reason="", agent=None):
@@ -683,13 +709,15 @@ def dispose(post, disposition, io, channel="coordination", reply_text="",
         post_reply(channel, reply_to_id, text)
         file_goal(goal_body_dict) -> goal id, or None when it was not filed
         find_goal(origin_signal)  -> id of an existing goal with it, or None
+        goal_status(goal_id)      -> its status, or None when no copy is live
         note_goal(goal_id, msg_id, text)      # idempotent per (goal, msg id)
 
     FYI: receipt only. DO_NOW: a goal note (*note_goal* + *note_text*) and/or a
     reply, at least one. GOAL: *covers* an existing goal (note, optional reply),
     or *goal_body* a new goal (reused when one for the same post
     exists) always followed by a reply naming the goal (``{goal}`` in
-    *reply_text* is replaced by its id, else "Tracked as <id>." is appended).
+    *reply_text* is replaced by its id, else "Tracked as <id>." is appended). A
+    parked goal is said to be parked, also when *covers* names it with no reply.
     NOTED_NOT_FILING: needs *reason*. Raises DisposeError, with the post left
     unhandled, when a step cannot be carried out.
     """
@@ -724,9 +752,10 @@ def dispose(post, disposition, io, channel="coordination", reply_text="",
                                      "Board post {} is covered by this goal.".format(msg_id))
             actions.append(_note_action("noted covering goal {}".format(covers),
                                         landed, covers, msg_id, agent))
-            if reply_text:
-                io["post_reply"](channel, msg_id,
-                                 reply_text.replace("{goal}", covers))
+            parked = _parked_line(io, covers)
+            if reply_text or parked:
+                text = reply_text.replace("{goal}", covers) or "Tracked as {}.".format(covers)
+                io["post_reply"](channel, msg_id, text + parked)
                 actions.append("posted reply")
         else:
             if not goal_body:
@@ -753,7 +782,7 @@ def dispose(post, disposition, io, channel="coordination", reply_text="",
             else:
                 text = (reply_text + "\n" if reply_text else "") + \
                     "Tracked as {}.".format(goal_id)
-            io["post_reply"](channel, msg_id, text)
+            io["post_reply"](channel, msg_id, text + _parked_line(io, goal_id))
             actions.append("posted reply naming {}".format(goal_id))
     elif disp == "NOTED_NOT_FILING":
         if not reason.strip():
@@ -868,14 +897,13 @@ def _real_post_reply(channel, reply_to_id, text, doer=None, takeover=False):
     subprocess.run(cmd, input=text, check=True, capture_output=True, text=True)
 
 
-def _real_find_goal(origin):
-    """Id of an existing goal, in ANY status, carrying this origin_signal."""
+def _query_goals(field, value):
+    """The live store's goals whose *field* is *value*, in any status; asked by id, an archived goal
+    too. The status list this passed until 2026-12-27 left `candidate` out, so a second run on a post
+    did not see its parked goal."""
     import subprocess
     cmd = bash_cmd(str(_SCRIPT_DIR / "aspirations-query.sh"),
-                   "--goal-status",
-                   "pending,in-progress,completed,blocked,skipped,expired,"
-                   "decomposed,superseded",
-                   "--goal-field", "origin_signal", origin, "--full")
+                   "--goal-field", field, value, "--full")
     proc = subprocess.run(cmd, capture_output=True, text=True)
     if proc.returncode != 0:
         raise DisposeError("aspirations-query.sh failed (rc={}): {}".format(
@@ -884,9 +912,23 @@ def _real_find_goal(origin):
         rows = json.loads(proc.stdout or "[]")
     except ValueError:
         raise DisposeError("aspirations-query.sh output was not JSON")
-    for g in (rows if isinstance(rows, list) else []):
+    return rows if isinstance(rows, list) else []
+
+
+def _real_find_goal(origin):
+    """Id of an existing goal, in ANY status, carrying this origin_signal."""
+    for g in _query_goals("origin_signal", origin):
         if str(g.get("origin_signal", "")) == origin and g.get("id"):
             return str(g["id"])
+    return None
+
+
+def _real_goal_status(goal_id):
+    """The status of a world goal, from the copy that is not superseded: a goal moved to
+    another aspiration leaves a superseded stub under the same id."""
+    for g in _query_goals("id", goal_id):
+        if g.get("source") == "world" and g.get("status") != "superseded":
+            return g.get("status")
     return None
 
 
@@ -895,7 +937,7 @@ def _real_file_goal(body):
 
     Returns the new goal's id, or None when the wrapper refused or its output
     carried no id (guard-1677: a refusal is valid JSON too; the caller must not
-    re-run blindly, it queries by origin_signal first)."""
+    re-run blindly, it queries by origin_signal first). Passes the wrapper's warnings on."""
     import re
     import subprocess
     send_body = {k: v for k, v in body.items() if k != "aspiration"}
@@ -910,6 +952,7 @@ def _real_file_goal(body):
             proc.returncode, proc.stdout.strip()[:300],
             proc.stderr.strip()[:300]), file=sys.stderr)
         return None
+    sys.stderr.write(proc.stderr)
     try:
         gid = json.loads(proc.stdout).get("id")
     except (ValueError, AttributeError):
@@ -967,6 +1010,7 @@ def _real_io(agent=None):
         "post_reply": post_reply,
         "file_goal": _real_file_goal,
         "find_goal": _real_find_goal,
+        "goal_status": _real_goal_status,
         "note_goal": note_goal,
     }
 

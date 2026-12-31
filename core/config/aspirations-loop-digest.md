@@ -29,23 +29,12 @@ routine_streaks                     (dict[goal_id → int])  — per-goal anti-d
 
 ### Who writes `loop_state`
 
-Bash gates are the single writers of these fields, on both paths (Phase 4.1
-Blocks A-D included). The LLM applies none of them by hand and puts none in a
-LOOP_CONTINUE write; its one exception is the all-blocked overlay below. The
+Bash gates are the single writers of `loop_state`, on both paths (Phase 4.1
+Blocks A-D included). The LLM writes no field of it by hand, on any path, and
+puts none in a LOOP_CONTINUE write: a write from a snapshot held since the start
+of the iteration undoes what the gates wrote since. The
 writer table, and why signal mutation is bash-owned on both paths:
 `core/config/rationale/aspirations-loop-digest-phase-notes.md` § Iteration state and its writers.
-
-### LLM-owned fields (the only loop_state writes the LLM still makes)
-
-One narrow, slot-specific read-merge-write remains — NOT a full-slot mirror:
-
-- `idle_fallback_created` + `signals.consecutive_blocked_sleeps` — overlaid by
-  aspirations-all-blocked (B2.5 idle_fallback / B7 backoff). Reached only on the
-  all-blocked path.
-
-Read loop_state fresh from WM, overlay ONLY those keys, and write back. NEVER
-write loop_state from a stale snapshot held since the start of the iteration,
-and NEVER overlay a bash-owned field.
 
 ## Phase Ordering (skip rules inline)
 
@@ -82,11 +71,11 @@ and NEVER overlay a bash-owned field.
                   # branches: aspirations-all-blocked/SKILL.md, Step B6.5; g-303-28)
               IF goal is None:
                   Bash: execution-diary.sh phase-end phase-2-select
-                  # §4 idle ladder (B3 g-353-66): generation is the LAST rung.
-                  Bash: precheck-eval.sh pipeline-depth --apply → IF candidate_tier=="on" AND groomable_count>0:
-                      LOOP_CONTINUE if promoted, else ONE grooming bite (g-353-65) then LOOP_CONTINUE
-                  /create-aspiration from-self --plan; fallback /research-topic + /reflect
-                  # Dry-idle terminal (g-115-2084-c): if generation produced nothing
+                  # §4 idle ladder (g-353-66): parked goals before generation.
+                  Bash: precheck-eval.sh pipeline-depth --apply → LOOP_CONTINUE if promoted
+                  IF candidate_tier=="on" AND groomable_count>0: ONE grooming bite (g-353-65); LOOP_CONTINUE if it promoted
+                  ELSE: /create-aspiration from-self --plan; fallback /research-topic + /reflect
+                  # Dry-idle terminal (g-115-2084-c): if that gave nothing
                   # executable, do NOT hot re-enter — the synchronous Skill re-entry
                   # beats the deadman 600s wakeup every cycle and IS the dry spin
                   # (g-115-2084). Re-check, then sleep on the Layer-2 curve.
@@ -162,40 +151,14 @@ and NEVER overlay a bash-owned field.
               Bash: phase-close.sh --phase phase-4-execute --goal {goal.id}; LOOP_CONTINUE.
               Bash: phase-close.sh --phase phase-4-execute --goal {goal.id} --checkpoint execute --close-digest
   Phase 4.1.  SIGNAL MUTATION (anti-drift) — FULLY BASH-OWNED on BOTH paths
-              (g-115-1785). The LLM does NOT apply this manually anymore; the
-              Block A/B/C/D pseudocode below is REFERENCE for what the two bash
-              writers do. Persisting these fields from the LLM would violate the
-              LOOP_CONTINUE contract (no loop_state mirror) and double-count.
-               # RECURRING and NON-RECURRING paths: see "Signal mutation is FULLY bash-owned on
-               # BOTH paths" above. A deep non-recurring close RESETS routine_streak_global via bash.
+              (g-115-1785). The LLM applies none of it; the writers are
+              `recurring-loop-state-mutate.py` and `loop-state-bump-counters.py`
+              (Blocks A-D: rationale/signal-mutation.md § Reference). Persisting
+              these fields from the LLM would violate the LOOP_CONTINUE contract
+              (no loop_state mirror) and double-count.
+               # RECURRING and NON-RECURRING paths: both bash-owned; see "Iteration State Variables"
+               # above. A deep non-recurring close RESETS routine_streak_global via bash.
                # Rationale (WHY): core/config/rationale/signal-mutation.md
-              # Block A — per-goal streak:
-              IF outcome_class == routine:
-                routine_streaks[goal.id] += 1
-                IF routine_streaks[goal.id] ≥ 5:
-                    outcome_class = deep    # FLIP — Block B sees this
-                    routine_streaks[goal.id] = 0
-              ELIF outcome_class == deep:
-                routine_streaks[goal.id] = 0
-              # Block B — session signals (re-reads outcome_class after Block A):
-              IF outcome_class == routine:
-                session_signals.routine_streak_global += 1
-                session_signals.routine_count_total += 1
-                session_signals.productive_streak = 0
-              ELSE:
-                session_signals.routine_streak_global = 0
-                session_signals.productive_streak += 1
-                # Rationale (WHY these resets): core/config/rationale/signal-mutation.md
-                session_signals.consecutive_blocked_sleeps = 0
-                # consecutive_goal_failures = 0 (if goal.id != last_failed): Phase 5.3 script
-              # Block C — global + ratio anti-drift (may flip again):
-              IF routine_streak_global ≥ recurring.routine_streak_global_ceiling
-                 (default 5; was 8 before 2026-05-12):
-                  outcome_class=deep; routine_streak_global=0
-              IF outcome_class==routine AND goals_completed ≥6
-                 AND (routine_count_total / goals_completed) > 0.80: outcome_class=deep
-              # Block D — count productive only AFTER all reclassification:
-              IF outcome_class == deep: productive_goals_this_session += 1
   Phase 4.55. Reasoning snapshot write (pre-verify flush).
   Phase 4.7.  Read Phase 4's close_digest path, if any. "failed", or no close_digest
               key in context: Bash: load-iteration-close-digest.sh → IF path
@@ -248,7 +211,7 @@ and NEVER overlay a bash-owned field.
               # The post-flip outcome on recurring-close.sh stdout is authoritative
               # (Block A/C may have flipped routine→deep — the imperative reflects
               # the FINAL classification).
-  Phase 7-7.6 Completion review — aspiration_fully_complete → /aspirations-complete-review;
+  Phase 7-7.7 Completion review — aspiration_fully_complete → /aspirations-complete-review;
               recurring-only leftovers → /aspirations-complete-review functionally_complete=true.
   Phase 8.    Bash: iteration-close.sh --phase state-update …
               # state-update internally chains (in order): meta last_updated,
@@ -307,9 +270,7 @@ LOOP_CONTINUE:
 2. `loop_state` counters + accumulators are bash-gate-owned (no full-slot
    LLM mirror). The bash gates write the iteration state variables including
    `routine_streaks` and — as of g-115-1561 — `evolutions` / `last_evolution_at`
-   / `alignment_check_at` / `touched`. The ONLY remaining LLM writes are the two
-   narrow slot-specific read-merge-writes named in "LLM-owned fields" above
-   (learning-gate circuit-breaker pair; all-blocked idle_fallback/backoff). If a
+   / `alignment_check_at` / `touched`. If a
    bash-owned counter silently corrupts, that's a bash-gate bug to fix in the
    writer, not by reviving a full LLM mirror.
 3. NEVER substitute inline text or a plain comment for the `Skill()` call.

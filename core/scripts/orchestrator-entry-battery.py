@@ -68,7 +68,8 @@ sys.path.insert(0, str(SCRIPT_DIR))
 # Registry: file-presence checks + WM-slot checks, in orchestrator entry order.
 # kind: "file" (path relative to agent_state_dir), "wm_slot" (non-null =
 # actionable), "init_markers" (any tier's .initialized ABSENT = actionable), or
-# "persona" (RUNNING + autonomous + persona-active not "true", no stop in flight), or "body"
+# "persona" (RUNNING + autonomous + persona-active not "true", no stop in flight), or "notice"
+# (a "file" whose text is the payload; an empty one is silent), or "body"
 # (body_manners.entry_payload: a Mind that has a body and something due; ).
 ENTRY_CHECKS = [
     # FIRST, because nothing below it means anything in a world that was never
@@ -131,6 +132,24 @@ ENTRY_CHECKS = [
             "`bash core/scripts/session-persona-set.sh true` NOW — the step was "
             "skipped on this RUNNING autonomous loop; the loop runs without it, "
             "but a vessel reads persona for readiness and never reports ready"
+        ),
+    },
+    # /prime's one-shot (): session/recovery-notice holds one line about this start (what the recovery gate
+    # did, or a fact whoever starts the vessel left there), and prime step 5.4 shows it and deletes it. Only a start
+    # that follows /start into /boot into /prime reaches that step. MEASURED over a week of starts on boxes with a
+    # vessel (2026-12-20 to 27): 272 starts reached the selector, 29 of them had read the notice, 182 had run this
+    # battery. So the row shows it where a start does pass. The dispatch is step 5.4's own command, and it states a
+    # fact, never an order: what comes first stays the reader's choice.
+    {
+        "name": "recovery_notice",
+        "kind": "notice",
+        "rel": "recovery-notice",
+        "phase": "prime 5.4",
+        "skill_section": (
+            "prime/SKILL.md Phase 2 step 5.4 (this start has not read its notice; the payload is its text): run "
+            "`cat agents/$MIND_AGENT/session/recovery-notice && rm -f agents/$MIND_AGENT/session/recovery-notice` "
+            "NOW, before the selector. It states a fact about this start and sets no order: what it means for the "
+            "next goal is yours to judge"
         ),
     },
     # LLM-reduction item 463: the -0.5a / -0.5c bodies moved out of the always-loaded loop
@@ -561,6 +580,12 @@ def run(agent_override: str | None, wm_path_override: str | None, as_json: bool)
                 payload = entry_payload(state_dir.parent)
                 if payload is None:
                     continue
+            elif spec["kind"] == "notice":
+                p = state_dir / spec["rel"]
+                text = p.read_text(encoding="utf-8", errors="replace").strip() if p.is_file() else ""
+                if not text:
+                    continue
+                payload = {"notice": text}
             elif spec["kind"] == "file":
                 p = state_dir / spec["rel"]
                 if p.exists():

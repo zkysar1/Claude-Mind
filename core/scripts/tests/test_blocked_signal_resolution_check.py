@@ -22,7 +22,7 @@ produced two false `dangling_ref` verdicts (see the guard-980 section at the
 bottom). Tests that pass an EMPTY pq index still exercise the dangling MECHANISM;
 they are not claims about live data.
 
-Pattern: same importlib + sys.path shape as test_defer_drift_check.py (the
+Pattern: same importlib + sys.path shape as test_reason_less_blocked_check.py (the
 script name has hyphens, so it cannot be a plain `import`).
 """
 

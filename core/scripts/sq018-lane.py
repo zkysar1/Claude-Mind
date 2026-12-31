@@ -102,7 +102,7 @@ from _runtime_bash import bash_cmd  # noqa: E402  (guard-580/581: never bare "ba
 
 THRESHOLD = 15
 RECENT_HOURS = 48
-OPEN_STATUSES = ("pending", "in-progress")
+OPEN_STATUSES = ("pending", "in-progress", "candidate")  # a check, or a drain, parks at birth
 
 # (a) The branching predicate: an explicit add/new verb before the phrase, IN THE TITLE.
 PROPOSES = re.compile(r"\b(add|new)\b[^.]{0,40}?/?verify-learning\s+check", re.I)
@@ -113,7 +113,7 @@ DRAIN_PREFIXES = ("maintain:drain-verify-learning-check-lane",
 # (c) Date-stamped, never depth-stamped.
 ORIGIN_SIGNAL_PREFIX = "maintain:drain-verify-learning-check-lane"
 
-SELECTION_RULE = ("lane_depth counts open goals whose TITLE proposes ADDING a verify-learning "
+SELECTION_RULE = ("lane_depth counts open or parked goals whose TITLE proposes ADDING a verify-learning "
                   "check; lane_wide (any mention, title or description) and lane_narrow "
                   "(origin_signal ^= maintain:sq-018) are diagnostics, never a branch")
 

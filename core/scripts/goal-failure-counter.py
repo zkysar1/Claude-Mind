@@ -14,8 +14,9 @@ Subcommands
       Phase 5.3. V != completed: same goal as last_failed_goal_id adds one
       (consecutive_goal_failures += 1), a new goal starts the count at 1.
       V == completed with --outcome deep and G != last_failed_goal_id resets
-      the count to 0 (the digest's Phase 4.1 Block B reset, which neither
-      bash streak writer carried). Any other completed close leaves it alone.
+      the count to 0 (the Block B reset in rationale/signal-mutation.md
+      § Reference, which neither bash streak writer carried). Any other
+      completed close leaves it alone.
   reset
       Phase 5.5, after the escalation is posted: consecutive_goal_failures = 0.
   read

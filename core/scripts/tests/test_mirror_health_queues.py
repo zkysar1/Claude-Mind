@@ -213,8 +213,9 @@ def test_a_failing_observation_does_not_stop_the_probe_and_a_queue_wedge_escalat
                                         {"filed": True, "goal_id": "g-test-1", "error": None})
     events = []
     with patch.dict(sys.modules, {"mirror_health": FakeMH}):
-        for _ in range(wd.MirrorWedgeProbe.WEDGED_TICKS_TO_FILE):
-            events += probe.check()
+        events += probe.check()
+        probe.wedged_since -= wd.MirrorWedgeProbe.WEDGED_HOURS_TO_FILE * 3600
+        events += probe.check()
     assert len(filed) == 1 and [e.event for e in events] == ["mirror_wedged"], events
     assert events[0].payload["queue_files"] == QWEDGE["queue_files"]
     assert "queue observation error" in capsys.readouterr().err

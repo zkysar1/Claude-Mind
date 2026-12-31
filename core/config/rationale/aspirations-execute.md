@@ -74,7 +74,7 @@ Moved word for word from the Phase 4.25 block of
 `core/config/execute-protocol-digest.md` (LLM-reduction item 372), which keeps
 a pointer here and the operating rules: the record only for a goal this Body
 holds, rc 3 otherwise; hypothesis resolution reducer-only; `no_claim` means
-relay, never retry.
+the add relayed it, never retry.
 
 ```text
 ── WORKER BODY: THIS STEP IS YOURS FOR YOUR OWN GOAL (g-306-418) ──────
@@ -120,9 +120,9 @@ unit that shipped it, and both easy to misread from the ALLOWED line alone:
    reducer's own box holds it and the write lands. A CROSS-BOX worker does
    not, and the store returns {"error":"no_claim"} — structural, not a
    race, so do not retry or refresh. Measured: alpha worker on box A with
-   the claim live on box B. The correct response is the one the error
-   itself prescribes — relay the payload to the coordination board for the
-   claim-holder to execute.
+   the claim live on box B. The correct response is to stop: the add relays the
+   record to the claim holder, which registers it (conventions/experience.md,
+   "Registering a Relayed Record", g-399-08).
    Note what this means for testing: a hermetic test that stubs the store
    CANNOT see fence 2, so a green suite over this gate says nothing about
    whether a cross-box worker's record actually lands (rb-9476 shape — a

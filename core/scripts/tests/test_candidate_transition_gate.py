@@ -1258,7 +1258,8 @@ def test_the_gates_vocabulary_is_the_groomers():
     assert groom.CITE_RE.pattern == ct.CITE_RE.pattern
     goal = {"id": "g-995-61", "priority": "MEDIUM", "status": "candidate"}
     asps = [{"id": "asp-995", "status": "active",
-             "goals": [{"id": "g-995-62", "status": "pending"}, goal]}]
+             "goals": [{"id": "g-995-62", "status": "pending", "priority": "HIGH",
+                        "blocked_by": ["g-995-61"]}, goal]}]
     line = groom.check_necessity(goal, "blocker", "g-995-62", asps)
     block = groom.note_block("promote", "alpha", "2026-11-29T18:00:00", f"{line}. why now")
     assert ct.promote_check(goal, {}, block, False) == ({}, None), block

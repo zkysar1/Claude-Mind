@@ -43,6 +43,7 @@ class Store:
     def __init__(self, project_root, add_mode="ok", read_mode="ok"):
         self.root, self.rows, self.calls = project_root, [], []
         self.add_mode, self.read_mode = add_mode, read_mode
+        self.refusal = '{"error": "no_claim: this box does not hold the live runner claim"}'
 
     def run(self, script, args, stdin=None):
         self.calls.append((script, list(args)))
@@ -51,7 +52,7 @@ class Store:
             self.sent = rec
             self.md_on_disk_at_add = (self.root / rec["content_path"]).exists()
             if self.add_mode == "no_claim":
-                return 1, "", '{"error": "no_claim: this box does not hold the live runner claim"}'
+                return 1, "", self.refusal
             if self.add_mode == "silent_refusal":
                 return 0, "", ""
             if any(r["id"] == rec["id"] for r in self.rows):
@@ -150,6 +151,16 @@ def test_no_claim_exits_4_keeps_the_md_and_never_retries(tmp_path, capsys):
     assert out["status"] == "no_claim" and out["md_kept"] is True
     assert (agent / "experience" / f"{out['id']}.md").exists()
     assert [c[0] for c in store.calls] == ["experience-add.sh"]
+    assert "no_claim: this box does not hold" in out["detail"]  # no detail field: raw text
+
+
+def test_no_claim_detail_says_whether_the_record_was_relayed(tmp_path, capsys):
+    _agent(tmp_path)
+    store = Store(tmp_path, add_mode="no_claim")
+    store.refusal = ('[runtime] a warning line\n{"error": "no_claim", "detail": "RELAYED to '
+                     'world/experience-relay/agent-a/exp-x.json: the holder registers it"}')
+    assert _main(tmp_path, store, CORRECTION) == 4
+    assert "RELAYED to world/experience-relay/agent-a/exp-x.json" in _out(capsys)["detail"]
 
 
 def test_a_landed_row_that_quotes_no_claim_is_not_a_refusal(tmp_path, capsys):
@@ -299,7 +310,8 @@ def test_the_wrapper_follows_the_repo_pattern():
 
 
 SITES = {
-    ".claude/skills/respond/SKILL.md": "user_correction",
+    ".claude/skills/respond/SKILL.md": "user_correction",  # Step 6 item 1's pointer
+    "core/config/respond-reference-digest.md": "user_correction",  # Step 6.1f, the call itself
     "core/config/respond-interaction-learning-digest.md": "user_interaction",
     ".claude/skills/research-topic/SKILL.md": "research",
     ".claude/skills/encode-session/SKILL.md": "chat_session",

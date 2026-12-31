@@ -375,7 +375,7 @@ files:
     required_when_running: false
 
   - file: character-learn.json
-    purpose: the keep-ask clock — the run it belongs to, when this Mind was last asked for a line to keep (offered_at) and the last reaction already offered; one clock whichever loop runs
+    purpose: the keep-ask clock — the run it belongs to, when this Mind was last asked for a line to keep (offered_at) and the last reaction already offered; one clock whichever loop runs; from the small loop also the goal it handed out last (handed)
     writer: body_manners.py (character-loop.py until the small loop is deleted)
     recovery_action: preserve
     sync_tier: machine_local
@@ -573,7 +573,7 @@ files:
     required_when_running: false
 
   - file: recovery-notice
-    purpose: one-line cause string written by recovery-gate.sh during crashed-runner auto-recovery; surfaced by /prime on next session, then deleted
+    purpose: one-line cause string written by recovery-gate.sh during crashed-runner auto-recovery; surfaced by /prime on next session (by the loop's entry battery where a start skipped /prime), then deleted
     writer: recovery-gate.sh
     recovery_action: preserve
     sync_tier: machine_local
@@ -996,8 +996,8 @@ files:
   # Surfaced by the Phase-2 fresh-eyes review + an exhaustive session-file-writer
   # grep: written to <agent>/session/ but missing from this manifest. Under
   # sync-by-default, the data-extension ones (context-reads.txt,
-  # precheck-budget-state.json, obligation-audit.jsonl, insight-actions.jsonl,
-  # overflow-queue.yaml) would have synced WITHOUT classification — now explicit.
+  # precheck-budget-state.json, obligation-audit.jsonl, overflow-queue.yaml)
+  # would have synced WITHOUT classification — now explicit.
   - file: context-reads.txt
     purpose: per-session context-read dedup manifest (PreToolUse[Read] gate records reads to prevent redundant re-reads between compaction cycles)
     writer: context-reads-record.sh (PostToolUse[Read] hook)
@@ -1041,14 +1041,6 @@ files:
   - file: obligation-audit.jsonl
     purpose: append-only log of obligation-audit claim verdicts (per-session verification audit)
     writer: obligation-audit.py / abbreviated-obligation-audit.py
-    recovery_action: clear
-    sync_tier: ephemeral
-    required_when_idle: false
-    required_when_running: false
-
-  - file: insight-actions.jsonl
-    purpose: append-only log of insight-trigger-gate actions (insights emitted this session)
-    writer: insight-trigger-gate.py
     recovery_action: clear
     sync_tier: ephemeral
     required_when_idle: false
@@ -1739,6 +1731,55 @@ files:
     writer: orphan_carrier_repair.py
     recovery_action: preserve
     sync_tier: machine_local
+    required_when_idle: false
+    required_when_running: false
+
+  # ── v2, the cheaper engine (v2-run.sh; it writes nothing while its switch V2_ENABLED is off) ──
+  - file: v2-state.jsonl
+    purpose: what no store of the framework holds for v2, one line per change and never one changed in place — the words said and heard, the goals the body was sent on, what the Mind said it would do, whom it knows, how it was at the last question
+    writer: _v2_state.py (v2-run.sh)
+    recovery_action: preserve
+    sync_tier: continuity
+    required_when_idle: false
+    required_when_running: false
+
+  - file: v2-round.json
+    purpose: what a killed call of v2-run.sh leaves to the next one — the events that nobody has answered yet and the question that was open. Of one run on one machine; elsewhere it would tell old news again
+    writer: _v2_run.py (v2-run.sh)
+    recovery_action: preserve
+    sync_tier: machine_local
+    required_when_idle: false
+    required_when_running: false
+
+  - file: v2-round.lock
+    purpose: one round of v2 at a time (an OS lock on an empty file; the file stays)
+    writer: _v2_run.py (v2-run.sh)
+    recovery_action: preserve
+    sync_tier: machine_local
+    required_when_idle: false
+    required_when_running: false
+
+  - file: v2-round.wanted
+    purpose: a newer call of v2-run.sh waits for the round, so the older one ends at its next look
+    writer: _v2_run.py (v2-run.sh)
+    recovery_action: clear
+    sync_tier: machine_local
+    required_when_idle: false
+    required_when_running: false
+
+  - file: v2-today
+    purpose: v2 has given this run to today's loop (loop-profile-get.sh reads it); it holds until the next start writes agent-state anew
+    writer: v2-run.sh
+    recovery_action: preserve
+    sync_tier: machine_local
+    required_when_idle: false
+    required_when_running: false
+
+  - file: v2-questions.jsonl
+    purpose: the record of v2 — each question with its page, its answer, what came of it, its tokens and its price (append-only, but only the numbers stay when somebody asks to be forgotten)
+    writer: _v2_run.py (v2-run.sh)
+    recovery_action: preserve
+    sync_tier: ephemeral
     required_when_idle: false
     required_when_running: false
 

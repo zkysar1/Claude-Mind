@@ -13,7 +13,7 @@ and the two false-positive fixes the first live run forced:
      commit validated by cat-file, on no remote). None-status tokens (not a real
      commit anywhere) are dropped, not flagged — they are the date/env-id noise.
 
-Pattern: same importlib + sys.path shape as test_defer_drift_check.py (the script
+Pattern: same importlib + sys.path shape as test_reason_less_blocked_check.py (the script
 name has hyphens, so it cannot be a plain `import`). classify_goal takes an
 INJECTED sha_status map, so the full ladder is unit-testable with zero git/daemon.
 """

@@ -30,13 +30,14 @@ record `ref` names is the audit trail, not the proof. The proof is where the mar
 written, write_refusal(): from an interactive session (assistant or reader mode, the owner
 at the keyboard), or from any session whose `cite` is a prompt:<id> naming the owner's own
 typed message in THAT session's owner-prompt log (_owner_prompt, written only by the
-UserPromptSubmit hook), at most a day old and containing `quote`. Add-goal drops a caller's
-marker and a whole-aspiration rewrite keeps the stored one, as for owner_ask_provenance.
+UserPromptSubmit hook), at most a day old, containing `quote` and sent by a person. Add-goal
+drops a caller's marker and a whole-aspiration rewrite keeps the stored one, as for
+owner_ask_provenance.
 """
 from __future__ import annotations
 
 import re
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 
 import _owner_prompt
 
@@ -135,17 +136,10 @@ def _prompt_miss(session_dir, pid, quote, now):
     rec = _owner_prompt.find(session_dir, pid)
     if rec is None:
         return "no owner prompt with that id in this session"
-    try:
-        at = datetime.strptime(str(rec.get("ts") or ""), _owner_prompt.TS_FORMAT)
-    except ValueError:
-        return "the prompt record has no readable time"
-    when = now or datetime.now(timezone.utc)
-    when = when.replace(tzinfo=timezone.utc) if when.tzinfo is None else when
-    if when - at.replace(tzinfo=timezone.utc) > _owner_prompt.MAX_AGE:
-        return f"the prompt is older than {int(_owner_prompt.MAX_AGE.total_seconds() // 3600)} h"
     if norm(quote) not in norm(rec.get("text")):
         return "the owner's message does not contain the quote"
-    return None
+    return (_owner_prompt.age_miss(rec, now)
+            or _owner_prompt.sender_miss([rec], lambda said: norm(quote) in norm(said), now))
 
 
 def write_refusal(value, interactive, session_dir=None, now=None):

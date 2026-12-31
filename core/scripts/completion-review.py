@@ -23,9 +23,7 @@ and what new goals to write.
                                          outstanding-work findings with the
                                          proposed title, priority and
                                          origin_signal, live-store dedup
-                                         hits, the motivation or needle, and
-                                         the maturity verdict for the case
-                                         where the review adds no goal
+                                         hits, and the motivation or needle
   emit-learning  after an intent-satisfied closure, build the
                  reasoning-bank entry from the archived record (evidence and
                  superseded counts, categories, scope ratio) and add it.
@@ -53,20 +51,19 @@ from _runtime_bash import BASH  # noqa: E402  guard-580
 TERMINAL = {"completed", "skipped", "expired", "decomposed", "superseded"}
 ABANDONED = {"skipped", "expired"}
 CONFIG = PROJECT_ROOT / "core" / "config" / "aspirations.yaml"
-MIN_SESSIONS = {"sprint": 1, "project": 2, "initiative": 4}
 FOLLOWUP_CAP = 10          # Step 7.5.2b: follow-ups only below 10 completed goals
-VELOCITY_DEEPEN = 0.5      # Phase 7.6: still producing learning above this
 
 PARTIAL_RE = re.compile(r"\b(not yet|partial(?:ly)?|remaining|deferred|TODO)\b", re.I)
 # Step 7.5.2 signal families: (name, pattern, resolution words that cancel it
-# when they appear in the same sentence, priority, title shape).
+# when they appear in the same sentence, title head). A word match says nothing about
+# what is needed now, so every one is proposed MEDIUM, which intake parks.
 SIGNALS = (
-    ("unresolved_root_cause", r"\b(root cause|caused by|due to)\b", r"\b(fixed|resolved|applied)\b", "HIGH", "unblock"),
-    ("unfixed_bug", r"\b(bug|defect|mismatch|incorrect)\b", r"\b(fixed|resolved|patched)\b", "HIGH", "unblock"),
-    ("proposed_change", r"(should be changed|needs to be|replace with|\bTODO\b)", r"\b(done|completed)\b", "MEDIUM", "idea"),
-    ("explicit_followup", r"\b(follow-up|next step|remaining|outstanding|deferred)\b", None, "MEDIUM", "idea"),
-    ("unacted_idea", r"\b(could also|might benefit|worth exploring|opportunity)\b", None, "MEDIUM", "idea"),
-    ("unimplemented_action", r"\b(needs|requires|must)\s+(to be|updating|fixing)\b", r"\b(done|completed)\b", "MEDIUM", "idea"),
+    ("unresolved_root_cause", r"\b(root cause|caused by|due to)\b", r"\b(fixed|resolved|applied)\b", "Investigate"),
+    ("unfixed_bug", r"\b(bug|defect|mismatch|incorrect)\b", r"\b(fixed|resolved|patched)\b", "Investigate"),
+    ("proposed_change", r"(should be changed|needs to be|replace with|\bTODO\b)", r"\b(done|completed)\b", "Idea"),
+    ("explicit_followup", r"\b(follow-up|next step|remaining|outstanding|deferred)\b", None, "Idea"),
+    ("unacted_idea", r"\b(could also|might benefit|worth exploring|opportunity)\b", None, "Idea"),
+    ("unimplemented_action", r"\b(needs|requires|must)\s+(to be|updating|fixing)\b", r"\b(done|completed)\b", "Idea"),
 )
 SENTENCE_SPLIT = re.compile(r"(?<=[.;!?])\s+|\n+")
 
@@ -189,29 +186,26 @@ def signals_in(text):
     """Step 7.5.2: signal hits whose sentence carries no resolution word."""
     hits = []
     for sentence in SENTENCE_SPLIT.split(text or ""):
-        for name, pat, neg, prio, shape in SIGNALS:
+        for name, pat, neg, head in SIGNALS:
             m = re.search(pat, sentence, re.I)
             if not m:
                 continue
             if neg and re.search(neg, sentence, re.I):
                 continue
-            hits.append({"signal": name, "match": sentence.strip()[:200], "priority": prio, "shape": shape})
+            hits.append({"signal": name, "match": sentence.strip()[:200], "head": head})
     return hits
 
 
 def _propose(f, asp_id):
     """Steps 7.5.4-7.5.5: the title, priority and origin_signal mapping."""
     if f["type"] == "abandoned_goal":
-        return dict(f, proposed_title=f["title"], priority=f.get("priority") or "HIGH",
+        return dict(f, proposed_title=f["title"], priority="MEDIUM",  # it was dropped: no longer HIGH
                     origin_signal=f"parent_aspiration:{asp_id}")
     if f["type"] == "partial_completion":
         return dict(f, proposed_title=f"Idea: Complete {f['title']}", priority="MEDIUM",
                     origin_signal=f"idea:completion-review-{asp_id}")
-    if f.get("shape") == "unblock":
-        return dict(f, proposed_title=f"Unblock: Fix {f['match']}", priority="HIGH",
-                    origin_signal=f"unblock:completion-review-{asp_id}")
-    return dict(f, proposed_title=f"Idea: {f['match']}", priority="MEDIUM",
-                origin_signal=f"idea:completion-review-{asp_id}")
+    return dict(f, proposed_title=f"{f['head']}: {f['match']}", priority="MEDIUM",
+                origin_signal=f"{f['head'].lower()}:completion-review-{asp_id}")
 
 
 def findings_for(asp, failures):
@@ -224,7 +218,7 @@ def findings_for(asp, failures):
         if g.get("status") in ABANDONED:
             out.append({"type": "abandoned_goal", "goal_id": gid, "title": title,
                         "description": g.get("description"), "match": title,
-                        "priority": g.get("priority") or "HIGH", "category": g.get("category")})
+                        "priority": g.get("priority"), "category": g.get("category")})
             continue
         if g.get("status") != "completed":
             continue
@@ -276,25 +270,6 @@ def dedup(findings, failures):
     return findings
 
 
-def maturity(asp, trajectory):
-    """Phase 7.6, for the case where the review adds no goal."""
-    scope = asp.get("scope") or "project"
-    sessions = asp.get("sessions_active") or 0
-    vel = (trajectory or {}).get("current_velocity")
-    if isinstance(vel, (int, float)) and vel > VELOCITY_DEEPEN and scope != "sprint":
-        verdict = "deepen_velocity"
-    elif sessions < MIN_SESSIONS.get(scope, 2) and scope != "sprint":
-        verdict = "deepen_sessions"
-    elif (trajectory or {}).get("plateau_detected"):
-        verdict = "plateau_archive"
-    else:
-        verdict = "archive"
-    return {"verdict": verdict, "scope": scope, "sessions_active": sessions,
-            "min_sessions": MIN_SESSIONS.get(scope, 2), "current_velocity": vel,
-            "plateau_detected": bool((trajectory or {}).get("plateau_detected")),
-            "inflection_points": (trajectory or {}).get("inflection_points") or []}
-
-
 def scan(asp_id, source="world", now=None, cfg=None):
     now = now or _dt.datetime.now(_dt.timezone.utc).replace(tzinfo=None)
     failures = []
@@ -307,18 +282,13 @@ def scan(asp_id, source="world", now=None, cfg=None):
         completed = [g for g in asp.get("goals") or [] if isinstance(g, dict) and g.get("status") == "completed"]
         needle = (asp.get("supply_evidence") or {}).get("needle")
         found = dedup(findings_for(asp, failures), failures)
-        rc, raw, terr = _run("aspiration-trajectory.sh", asp_id)
-        traj = _json(rc, raw)
-        if traj is None:
-            failures.append(f"aspiration-trajectory.sh {asp_id}: rc={rc} {terr.strip()[:200]}")
         res.update(
             motivation=asp.get("motivation"), needle=needle,
             completed_count=len(completed), followups_allowed=len(completed) < FOLLOWUP_CAP,
             completed_goals=[_goal_view(g) for g in completed],
             findings=[f for f in found if not f["duplicate"]],
             duplicates=[{"goal_id": f["goal_id"], "proposed_title": f["proposed_title"],
-                         "dedup_hits": f["dedup_hits"]} for f in found if f["duplicate"]],
-            maturity_if_no_new_goals=maturity(asp, traj) if traj is not None else None)
+                         "dedup_hits": f["dedup_hits"]} for f in found if f["duplicate"]])
     res["failures"] = failures
     return res
 

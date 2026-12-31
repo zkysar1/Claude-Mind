@@ -1,4 +1,4 @@
-"""test_owncloud_pull_agent_scheduled.py — .
+"""test_owncloud_pull_agent_scheduled.py — , .
 
 The scheduled, timer-driven sibling of pull_agent_stores: a no-clobber pull of
 agents/<name>/** onto every machine that does not hold <name>'s runner claim.
@@ -19,13 +19,15 @@ that is an older git version does not replace the local copy (store_behind_git_s
 History that cannot be read (shallow clone) withholds instead (history_unknown_skip).
 
 Each rule has a test that FAILS when the rule is removed (mutation-proven): the rule's
-counter goes to 0 and the guarded behavior is absent. The switch is pinned off-by-default
-(the sibling switch goal turns it on), and the dry-run report is pinned to name
-would-pull and the skip counters.
+counter goes to 0 and the guarded behavior is absent. The switch is pinned ON by default
+(g-399-08), and the dry-run report is pinned to name would-pull and the skip counters.
+The g-399-08 untracking is covered as git history: a moved path, a merge-only or
+side-branch version, the timer's store-channel-only mode, the delivery pass over the
+agents this machine does not hold, and the skill-ledger fold for the ones it does.
 
 WHAT THIS FILE DOES NOT COVER, stated rather than left implicit: a real bucket listing
-(the FakeBackend doubles model it) and the daemon's periodic wiring (the sibling switch
-goal owns turning the tick on)."""
+(the FakeBackend doubles model it) and the sweep thread in mind_api/src/__main__.py
+that calls the two passes."""
 
 from __future__ import annotations
 
@@ -103,16 +105,19 @@ def _git(cwd, *args):
     subprocess.run(["git", *args], cwd=str(cwd), check=True, capture_output=True)
 
 
-# --- the switch: off by default --------------------------------------------
+# --- the switch: on by default ---------------------------------------------
 
-def test_the_pull_is_off_by_default_and_names_the_switch(env, monkeypatch):
+@pytest.mark.parametrize("off", ["0", "off", "False", "no"])
+def test_the_pull_is_on_by_default_and_the_switch_turns_it_off(env, monkeypatch, off):
     monkeypatch.delenv(SWITCH, raising=False)
     be = _IsolatedFakeBackend([(env.agents, "agents")])
     _put(be, env, FOUR)
+    assert _mod.pull_agent_scheduled(be, "alpha")["pulled"] == 4
+    monkeypatch.setenv(SWITCH, off)
     stats = _mod.pull_agent_scheduled(be, "alpha")
-    assert "skipped" in stats and "OFF by default" in stats["skipped"]
+    assert SWITCH in stats["skipped"]
     assert stats["pulled"] == 0 and stats["listed"] == 0
-    assert not env.agent.exists()
+    assert "skipped" in _mod.pull_agents_not_held(be)
 
 
 def test_a_truthy_switch_turns_it_on(env):
@@ -458,3 +463,195 @@ def test_a_git_version_the_baseline_gate_keeps_is_not_counted_as_replaced(env):
     assert stats["local_ahead_skipped"] == 1
     assert stats["git_replaced"] == 0 and stats["pulled"] == 0
     assert (env.agent / rel).read_bytes() == b"v2 from git\n"
+
+
+# --- the  untracking: a path that moved from git to the store -------
+
+def _untrack(env, top, *rels):
+    """The switch: ignore the store path, drop it from the index, keep the file."""
+    (env.agents / ".gitignore").write_text(f"/*/{top}/\n", encoding="utf-8")
+    for rel in rels:
+        _git(env.root, "rm", "-q", "--cached", f"agents/alpha/{rel}")
+    _commit(env.root, "untrack the store files")
+
+
+def test_a_moved_path_with_a_stale_baseline_is_replaced(env):
+    """MUTATION PROOF: keep the recorded baseline for a moved path and git's own
+    newer version reads as unpushed local work (local_ahead_skipped 1, pulled 0)."""
+    rel = "journal/x.jsonl"
+    _git(env.root, "init", "-q")
+    _write(env, "self.md", b"identity\n")
+    _commit(env.root)  # a history to read; with none, absent files stay absent
+    be = _IsolatedFakeBackend([(env.agents, "agents")])
+    _put(be, env, {rel: b"v1\n"})
+    _mod.pull_agent_scheduled(be, "alpha")  # pull + baseline at v1
+    _commit(env.root, "v1")
+    _write(env, rel, b"v2\n")
+    _commit(env.root, "v2")
+    _untrack(env, "journal", rel)
+    _put(be, env, {rel: b"v3\n"})
+    stats = _mod.pull_agent_scheduled(be, "alpha")
+    assert stats["git_replaced"] == 1 and stats["pulled"] == 1
+    assert stats["local_ahead_skipped"] == 0
+    assert (env.agent / rel).read_bytes() == b"v3\n"
+
+
+def _merge(env, branch, rel, data):
+    """A merge commit whose result for rel is data, conflict or not."""
+    subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t",
+                    "merge", "--no-commit", "--no-ff", branch],
+                   cwd=str(env.root), capture_output=True)
+    _write(env, rel, data)
+    _commit(env.root, f"merge {branch}")
+    _git(env.root, "rev-parse", "-q", "--verify", "HEAD^2")
+
+
+def _merged_history(env, rel):
+    """Two versions a default log walk misses: one a merge discarded with its
+    side branch, and one that exists only as a merge result."""
+    _git(env.root, "init", "-q")
+    _write(env, rel, b"a\n")
+    _commit(env.root)
+    _git(env.root, "checkout", "-q", "-B", "main")
+    _git(env.root, "checkout", "-q", "-b", "drop")
+    _write(env, rel, b"a\ndropped\n")
+    _commit(env.root, "drop")
+    _git(env.root, "checkout", "-q", "main")
+    _git(env.root, "-c", "user.name=t", "-c", "user.email=t@t",
+         "merge", "-q", "-s", "ours", "drop")
+    _git(env.root, "checkout", "-q", "-b", "side")
+    _write(env, rel, b"a\nc\n")
+    _commit(env.root, "c")
+    _git(env.root, "checkout", "-q", "main")
+    _write(env, rel, b"a\nb\n")
+    _commit(env.root, "b")
+    _git(env.root, "branch", "-q", "side2")
+    _merge(env, "side", rel, b"a\nb\nc\n")
+    _git(env.root, "checkout", "-q", "side2")
+    _write(env, rel, b"a\nd\n")
+    _commit(env.root, "d")
+    _git(env.root, "checkout", "-q", "main")
+    _merge(env, "side2", rel, b"a\nb\nc\nd\n")
+
+
+@pytest.mark.parametrize("local", [b"a\nb\nc\n", b"a\ndropped\n"],
+                         ids=["merge-result-only", "dropped-side"])
+def test_a_copy_git_held_only_in_a_merge_or_a_dropped_side_is_replaced(env, local):
+    """MUTATION PROOF: drop -c (the first row) or --full-history (the second)
+    from the history walk and the copy reads as local work (pulled 0)."""
+    rel = "journal/x.jsonl"
+    _merged_history(env, rel)
+    _untrack(env, "journal", rel)
+    _write(env, rel, local)
+    be = _IsolatedFakeBackend([(env.agents, "agents")])
+    _put(be, env, {rel: b"a\nb\nc\nd\ne\n"})
+    stats = _mod.pull_agent_scheduled(be, "alpha")
+    assert stats["git_replaced"] == 1 and stats["local_change_skipped"] == 0
+    assert (env.agent / rel).read_bytes() == b"a\nb\nc\nd\ne\n"
+
+
+def test_a_moved_path_is_not_rolled_back_by_an_older_store_copy(env):
+    rel = "journal/x.jsonl"
+    _git(env.root, "init", "-q")
+    _write(env, rel, b"v1\n")
+    _commit(env.root)
+    _write(env, rel, b"v2\n")
+    _commit(env.root, "v2")
+    _untrack(env, "journal", rel)
+    be = _IsolatedFakeBackend([(env.agents, "agents")])
+    _put(be, env, {rel: b"v1\n"})
+    stats = _mod.pull_agent_scheduled(be, "alpha")
+    assert stats["store_behind_git_skip"] == 1 and stats["pulled"] == 0
+    assert (env.agent / rel).read_bytes() == b"v2\n"
+
+
+# --- the timer's mode and the delivery pass --------------------------------
+
+def test_the_timer_mode_pulls_only_what_git_leaves_to_the_store(env):
+    """MUTATION PROOF: drop the store-channel filter and the tracked files are
+    rewritten (pulled 3), dirtying the tree a later integrate has to merge."""
+    _git(env.root, "init", "-q")
+    _write(env, "journal/tracked.jsonl", b"tracked\n")
+    _write(env, "BACKLOG.md", b"backlog\n")
+    _commit(env.root)
+    (env.agents / ".gitignore").write_text("/*/journal/\n", encoding="utf-8")
+    _commit(env.root, "ignore rules")
+    be = _IsolatedFakeBackend([(env.agents, "agents")])
+    _put(be, env, {"journal/tracked.jsonl": b"tracked, newer\n",
+                   "BACKLOG.md": b"backlog, newer\n",
+                   "journal/new.jsonl": b"new\n"})
+    stats = _mod.pull_agent_scheduled(be, "alpha", store_channel_only=True)
+    assert stats["pulled_files"] == ["journal/new.jsonl"]
+    assert stats["git_channel_skip"] == 2
+    assert (env.agent / "journal/tracked.jsonl").read_bytes() == b"tracked\n"
+    assert (env.agent / "BACKLOG.md").read_bytes() == b"backlog\n"
+
+
+def test_the_timer_mode_pulls_nothing_when_git_cannot_say(env):
+    be = _IsolatedFakeBackend([(env.agents, "agents")])
+    _put(be, env, FOUR)
+    stats = _mod.pull_agent_scheduled(be, "alpha", store_channel_only=True)
+    assert "cannot say" in stats["error"]
+    assert stats["pulled"] == 0 and not env.agent.exists()
+
+
+def _delivery_tree(env, *names):
+    _git(env.root, "init", "-q")
+    for name in names:
+        (env.agents / name).mkdir(parents=True, exist_ok=True)
+        (env.agents / name / "self.md").write_bytes(b"identity\n")
+    (env.agents / ".gitignore").write_text("/*/journal/\n", encoding="utf-8")
+    _commit(env.root)
+
+
+def _claims(monkeypatch, owned, provenance="live-claims"):
+    monkeypatch.setattr(_mod, "_owned_agents_with_provenance",
+                        lambda be=None: (owned, provenance))
+
+
+def test_the_delivery_pass_pulls_only_agents_this_machine_does_not_hold(env, monkeypatch):
+    """budget_s=0 is one agent per pass; "next" resumes where the last stopped."""
+    _delivery_tree(env, "alpha", "bravo", "echo")
+    _claims(monkeypatch, {"alpha"})
+    be = _IsolatedFakeBackend([(env.agents, "agents")])
+    for name in ("alpha", "bravo", "echo"):
+        _put(be, env, {"journal/x.jsonl": name.encode() + b"\n"}, agent=name)
+    first = _mod.pull_agents_not_held(be, budget_s=0)
+    assert first["agents"] == ["bravo"] and first["next"] == 1
+    assert first["pulled"] == 1 and first["errors"] == 0
+    second = _mod.pull_agents_not_held(be, budget_s=0, start=first["next"])
+    assert second["agents"] == ["echo"] and second["next"] == 0
+    assert (env.agents / "bravo/journal/x.jsonl").read_bytes() == b"bravo\n"
+    assert (env.agents / "echo/journal/x.jsonl").read_bytes() == b"echo\n"
+    assert not (env.agents / "alpha/journal").exists(), "the held agent is never pulled"
+
+
+@pytest.mark.parametrize("provenance", ["transient-error", "unknown-machine", "local-backend"])
+def test_without_a_live_claim_read_nothing_is_delivered_or_folded(env, monkeypatch, provenance):
+    _delivery_tree(env, "bravo")
+    _claims(monkeypatch, set(), provenance)
+    be = _IsolatedFakeBackend([(env.agents, "agents"), (env.root / "world", "world")])
+    _put(be, env, {"journal/x.jsonl": b"store\n"}, agent="bravo")
+    pulled = _mod.pull_agents_not_held(be)
+    assert pulled["agents"] == [] and pulled["pulled"] == 0 and "skipped" in pulled
+    folded = _mod.fold_skill_ledgers_held(be)
+    assert folded["agents"] == [] and "skipped" in folded
+    assert not (env.agents / "bravo/journal").exists()
+
+
+def test_the_fold_collects_shards_for_a_held_agent_and_keeps_local_rows(env, monkeypatch):
+    """The hooks append to the local ledger, so it can hold rows the sweep has
+    not pushed; a rewrite from the store copy alone would drop them."""
+    pushed, local_only, remote = [json.dumps({"ts": f"2026-12-19T10:00:0{i}", "skill": s})
+                                  for i, s in enumerate(("seed", "local", "remote"), 1)]
+    env.agent.mkdir()
+    (env.agent / "self.md").write_bytes(b"identity\n")
+    ledger = env.agent / "skill-invocations.jsonl"
+    ledger.write_text(pushed + "\n" + local_only + "\n", encoding="utf-8")
+    world = env.root / "world"
+    be = _IsolatedFakeBackend([(env.agents, "agents"), (world, "world")])
+    be.s3[str(ledger)] = (pushed + "\n").encode()
+    be.s3[str(world / "skill-ledgers/alpha/s1/box.jsonl")] = (remote + "\n").encode()
+    _claims(monkeypatch, {"alpha"})
+    assert _mod.fold_skill_ledgers_held(be) == {"agents": ["alpha"], "added": 1}
+    assert be.s3[str(ledger)].decode().splitlines() == [pushed, local_only, remote]

@@ -40,8 +40,6 @@ def _eval(note, *, items=None):
         other_items=None,
         world_dir=None,
         agent_name="alpha",
-        goal_priority=None,
-        goal_category=None,
     )
 
 
@@ -134,7 +132,6 @@ class TestNoCodeWrittenOutsideTheRowsOfATable:
         r = _eval(note)
         assert r["matched_markers"] == []
         assert r["would_block"] is False
-        assert r["successor_title"] is None
 
     def test_a_decision_sentence_beside_a_table_files_no_carrier(self):
         r = _eval(G383_09_NOTE)
@@ -168,7 +165,6 @@ class TestNoCodeWrittenOutsideTheRowsOfATable:
     def test_a_hit_inside_a_row_still_fires(self, row):
         r = _eval(row)
         assert r["matched_markers"] == ["no_code_written"]
-        assert r["marker_in_outcome_row"] is True
         assert r["would_block"] is True
 
     def test_a_hit_inside_a_row_still_fires_when_other_rows_hold_a_table(self):
@@ -176,7 +172,6 @@ class TestNoCodeWrittenOutsideTheRowsOfATable:
         unit" still counts, because the row is where the note says what is undone."""
         r = _eval(ROW + "\nOUTCOME 2: NOT MET — no code was written for this unit.")
         assert r["matched_markers"] == ["no_code_written"]
-        assert r["marker_in_outcome_row"] is True
 
     @pytest.mark.parametrize("scope", ["the retry path", "the second half", "lack of time", "a week"])
     def test_an_absence_scoped_to_a_part_of_the_deliverable_still_fires(self, scope):
@@ -202,7 +197,6 @@ class TestNoCodeWrittenOutsideTheRowsOfATable:
                 "OUTCOME 2: NOT MET — no code was written for the migration.")
         r = _eval(note)
         assert r["matched_markers"] == ["no_code_written"]
-        assert r["marker_in_outcome_row"] is True
 
     def test_a_scoped_absence_after_a_unit_statement_still_fires(self):
         note = ROW + "\n\nNo code was written for this unit. No code was written for the retry path."
@@ -216,7 +210,6 @@ class TestNoCodeWrittenOutsideTheRowsOfATable:
     def test_the_line_under_a_row_header_is_inside_the_row(self):
         r = _eval("OUTCOME 1: MET — the plan is recorded.\nNo code was written for this unit.")
         assert r["matched_markers"] == ["no_code_written"]
-        assert r["marker_in_outcome_row"] is True
 
     @pytest.mark.parametrize("sep", ["\n\n", " "], ids=["own-line", "same-line"])
     def test_a_row_in_the_middle_of_a_line_is_a_row(self, sep):
@@ -224,7 +217,6 @@ class TestNoCodeWrittenOutsideTheRowsOfATable:
         note = "The plan is recorded. OUTCOME 1: MET — 3 files." + sep + "OUTCOME 2: MET — a draft, no code written."
         r = _eval(note)
         assert r["matched_markers"] == ["no_code_written"]
-        assert r["marker_in_outcome_row"] is True
 
     def test_the_line_after_a_blank_line_is_outside_the_row(self):
         r = _eval("OUTCOME 1: MET — the plan is recorded.\n\nNo code was written for this unit.")

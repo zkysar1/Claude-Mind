@@ -1,0 +1,253 @@
+{
+ "type": "object",
+ "properties": {
+  "why": {
+   "type": "string"
+  },
+  "rests_on": {
+   "type": "array",
+   "items": {
+    "type": "string"
+   }
+  },
+  "say": {
+   "anyOf": [
+    {
+     "type": "object",
+     "properties": {
+      "to": {
+       "type": "string"
+      },
+      "how": {
+       "type": "string",
+       "enum": [
+        "say",
+        "whisper",
+        "note"
+       ]
+      },
+      "when": {
+       "type": "string",
+       "enum": [
+        "now",
+        "there"
+       ]
+      },
+      "text": {
+       "type": "string"
+      },
+      "asks": {
+       "type": "boolean"
+      },
+      "answers": {
+       "type": [
+        "string",
+        "null"
+       ]
+      }
+     },
+     "required": [
+      "to",
+      "how",
+      "when",
+      "text",
+      "asks",
+      "answers"
+     ],
+     "additionalProperties": false
+    },
+    {
+     "type": "null"
+    }
+   ]
+  },
+  "want": {
+   "anyOf": [
+    {
+     "type": "object",
+     "properties": {
+      "goal": {
+       "type": "string"
+      },
+      "target": {
+       "type": "string"
+      },
+      "done_when": {
+       "type": "string",
+       "enum": [
+        "there",
+        "said",
+        "they answer",
+        "state",
+        "told"
+       ]
+      },
+      "state": {
+       "type": [
+        "string",
+        "null"
+       ]
+      },
+      "minutes": {
+       "type": "integer"
+      }
+     },
+     "required": [
+      "goal",
+      "target",
+      "done_when",
+      "state",
+      "minutes"
+     ],
+     "additionalProperties": false
+    },
+    {
+     "type": "null"
+    }
+   ]
+  },
+  "later": {
+   "anyOf": [
+    {
+     "type": "object",
+     "properties": {
+      "what": {
+       "type": "string"
+      },
+      "after_minutes": {
+       "type": [
+        "integer",
+        "null"
+       ]
+      },
+      "when_near": {
+       "type": [
+        "string",
+        "null"
+       ]
+      }
+     },
+     "required": [
+      "what",
+      "after_minutes",
+      "when_near"
+     ],
+     "additionalProperties": false
+    },
+    {
+     "type": "null"
+    }
+   ]
+  },
+  "keep": {
+   "type": "array",
+   "items": {
+    "type": "object",
+    "properties": {
+     "kind": {
+      "type": "string",
+      "enum": [
+       "told",
+       "lesson"
+      ]
+     },
+     "about": {
+      "type": "string"
+     },
+     "what": {
+      "type": "string"
+     },
+     "from": {
+      "type": [
+       "string",
+       "null"
+      ]
+     }
+    },
+    "required": [
+     "kind",
+     "about",
+     "what",
+     "from"
+    ],
+    "additionalProperties": false
+   }
+  },
+  "ends": {
+   "type": "array",
+   "items": {
+    "type": "object",
+    "properties": {
+     "goal": {
+      "type": "string"
+     },
+     "how": {
+      "type": "string",
+      "enum": [
+       "done",
+       "given up"
+      ]
+     },
+     "line": {
+      "type": [
+       "string",
+       "null"
+      ]
+     }
+    },
+    "required": [
+     "goal",
+     "how",
+     "line"
+    ],
+    "additionalProperties": false
+   }
+  },
+  "look": {
+   "anyOf": [
+    {
+     "type": "object",
+     "properties": {
+      "what_for": {
+       "type": "string"
+      },
+      "where": {
+       "type": "string",
+       "enum": [
+        "my past",
+        "my notes",
+        "outside"
+       ]
+      }
+     },
+     "required": [
+      "what_for",
+      "where"
+     ],
+     "additionalProperties": false
+    },
+    {
+     "type": "null"
+    }
+   ]
+  },
+  "more": {
+   "type": [
+    "string",
+    "null"
+   ]
+  }
+ },
+ "required": [
+  "why",
+  "rests_on",
+  "say",
+  "want",
+  "later",
+  "keep",
+  "ends",
+  "look",
+  "more"
+ ],
+ "additionalProperties": false
+}

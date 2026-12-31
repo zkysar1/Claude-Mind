@@ -14,7 +14,8 @@
 # command again at once and spin, so this wrapper pauses, writes the diary line itself and prints the error
 # line. Everything here runs under no `set -e` for that reason, and python3 is not exec'd.
 # A home whose profile.yaml does not say loop_profile: game-character is refused (exit 2) with a `refused` row that
-# names the aspirations loop, before anything is read, waited on or written ().
+# names the aspirations loop, before anything is read, waited on or written (). So is a home that runs v2, by
+# a row that names Skill(v2-run).
 # Contract: core/config/conventions/character-loop.md. Code: character-loop.py.
 set -uo pipefail
 # The call began now. The wait hands this second to interruptible-sleep.sh as its stale threshold
@@ -37,9 +38,15 @@ export TZ=UTC CHARACTER_CALL_START
 # Only the small loop's own homes run it (): a Mind that took itself for "a game character" walked in from
 # the one loop and never finished boot. An unbound call falls through to python's own error row. "$BASH" is this
 # shell, not a PATH lookup.
-if [ -n "${MIND_AGENT:-}" ] && [ "$("$BASH" "$HERE/loop-profile-get.sh")" = fleet ]; then
-  printf '%s\n' '{"next": "refused", "do": "Invoke Skill(aspirations) with args loop. Do not run character-next.sh again.", "why": "profile.yaml does not say loop_profile: game-character, so this home runs the one loop"}'
-  exit 2
+if [ -n "${MIND_AGENT:-}" ]; then
+  case "$("$BASH" "$HERE/loop-profile-get.sh")" in
+    fleet)
+      printf '%s\n' '{"next": "refused", "do": "Invoke Skill(aspirations) with args loop. Do not run character-next.sh again.", "why": "profile.yaml does not say loop_profile: game-character, so this home runs the one loop"}'
+      exit 2 ;;
+    v2)
+      printf '%s\n' '{"next": "refused", "do": "Invoke Skill(v2-run). Do not run character-next.sh again.", "why": "V2_ENABLED=1 stands in the environment, so this home runs v2"}'
+      exit 2 ;;
+  esac
 fi
 rc=0
 out=""

@@ -55,7 +55,7 @@ lookup matched or the register call wrote; `source` is the spark's queue origin
         # aspirations-add-goal.sh, a read-back with one retry (own-cloud can swallow a write,
         # msg-20260714-213836-echo-3288) and the evolution-log row. Probe errors fail CLOSED
         # (guard-487). Outcome text WHY: core/config/rationale/forge-ready-filer-outcome.md
-        Route to target aspiration (current → matching category → /create-aspiration) → asp.id
+        Route to target aspiration (matching category, else the current one; never a new one) → asp.id
         Bash: forge-ready-file.sh --gap-id {gap.id} --procedure-name "{gap.procedure_name}" \
             --source {source} --asp-id {asp.id} --trigger-reason immediate-learning-forge \
             --details "Gap {gap.id} detected in Phase 6.5 from {goal.id}"

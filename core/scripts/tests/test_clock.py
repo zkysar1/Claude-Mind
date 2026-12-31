@@ -152,6 +152,45 @@ def test_a_slot_past_the_catch_up_window_is_skipped_once(world, tmp_path, monkey
     assert events() == [("skip", "box-a")] and runs(tmp_path) == 0
 
 
+def test_a_new_job_neither_runs_nor_judges_a_slot_before_its_first(world, tmp_path, monkeypatch):
+    leases = clock.LocalLeases(tmp_path / "leases")
+    jobs = register(world, tmp_path, slot={"daily_at": "12:00"}, first_slot="2026-12-22T12:00", catch_up_minutes=720)
+    before = T0 - timedelta(minutes=1)
+    decisions, _ = tick_on(tmp_path, monkeypatch, jobs, "box-a", before, leases)
+    assert decisions == [("widget-sync", "20261221T1200Z", "not-yet")] and runs(tmp_path) == 0
+    # 20 minutes standby delay + 30 minutes alert_after_minutes: from 12:50 on the first slot itself is judged
+    assert clock.check(jobs, leases, T0 + timedelta(minutes=49)) == []
+    missed = clock.check(jobs, leases, T0 + timedelta(minutes=50))
+    assert [(r["slot"], r["verdict"]) for r in missed] == [("20261222T1200Z", "MISSED")]
+    decisions, records = tick_on(tmp_path, monkeypatch, jobs, "box-a", T0, leases)
+    assert decisions == [("widget-sync", "20261222T1200Z", "started")] and runs(tmp_path) == 1
+
+
+def test_without_a_first_slot_the_last_slot_counts_at_once(world, tmp_path, monkeypatch):
+    leases = clock.LocalLeases(tmp_path / "leases")
+    jobs = register(world, tmp_path, slot={"daily_at": "12:00"})
+    assert [r["verdict"] for r in clock.check(jobs, leases, T0 - timedelta(minutes=1))] == ["MISSED"]
+    assert tick_on(tmp_path, monkeypatch, jobs, "box-a", T0, leases)[0][0][2] == "started"
+
+
+@pytest.mark.parametrize("text", ["2026-12-22T12:00", "2026-12-22T12:00:00", "2026-12-22T12:00:00Z", '"2026-12-22 12:00"'])
+def test_a_first_slot_is_read_the_way_people_write_it(world, text):
+    (world / "conventions" / "clock-jobs.yaml").write_text(
+        "jobs:\n  - {name: a, script: mark.py, slot: {every_minutes: 60}, candidates: [{box: box-a}], "
+        f"first_slot: {text}}}\n", encoding="utf-8")
+    jobs, problems = clock.load_jobs(world_dir=world)
+    assert problems == [] and jobs[0].first_slot == T0
+
+
+@pytest.mark.parametrize("value", ["soon", "", None, 5, "12:00"])
+def test_a_first_slot_that_is_no_time_is_refused(world, value):
+    (world / "conventions" / "clock-jobs.yaml").write_text(json.dumps({"jobs": [
+        {"name": "a", "script": "mark.py", "slot": {"every_minutes": 60}, "candidates": [{"box": "box-a"}],
+         "first_slot": value}]}), encoding="utf-8")
+    jobs, problems = clock.load_jobs(world_dir=world)
+    assert jobs == [] and "first_slot must be a UTC time" in problems[0]
+
+
 def test_an_unmet_requirement_skips_and_says_why_once(world, tmp_path, monkeypatch):
     jobs = register(world, tmp_path, box_requires=["command:no-such-command-xyz"])
     leases = clock.LocalLeases(tmp_path / "leases")

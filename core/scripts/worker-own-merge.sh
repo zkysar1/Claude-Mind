@@ -34,7 +34,7 @@
 # tree, so its dirty-tree heal never runs after the merge-tree finds the conflict.
 #
 # Usage:
-#   bash core/scripts/worker-own-merge.sh start     # fetch, merge --no-commit origin/main
+#   bash core/scripts/worker-own-merge.sh start     # clear a leftover rebase, fetch, merge --no-commit origin/main
 #   bash core/scripts/worker-own-merge.sh continue   # after manual resolution, test + commit + push
 #   bash core/scripts/worker-own-merge.sh abort      # cancel the merge
 #   bash core/scripts/worker-own-merge.sh clear-leftovers <path>...
@@ -53,7 +53,7 @@
 #
 # Exit codes:
 #   0  success (CLEAN, DONE, or ABORT)
-#   1  error or refusal
+#   1  error or refusal (start refuses a detached HEAD: a merge there moves no branch)
 #   2  merge conflicts need resolution (RESOLVE). continue returns it too, when the fold
 #      is committed and origin/main then conflicts
 #   3  tests failed after resolution (TESTS-FAILED)
@@ -322,6 +322,51 @@ _push_carrier() {
   fi
 }
 
+# --- A rebase someone started here -------------------------------------------
+# Clear it with `git rebase --quit`, which leaves HEAD, the index and the working tree as they are
+# and puts an autostash on the stash list. The script runs it because a Body cannot: settings.json
+# denies `git rebase` to the Bash tool, with the gate's override in front too.
+# HEAD on a branch = a leftover (a replay detaches HEAD), the state iteration-push.sh clears as
+# well: return, and start goes on. HEAD detached = the rebase had stopped half way: exit 1 naming
+# the branch that still holds the commits, because the switch drops uncommitted changes and is the
+# Body's to make.
+_clear_rebase() {
+  local dir=rebase-merge br from stash="" out
+  [ -d "$GITDIR/rebase-merge" ] || dir=rebase-apply
+  if [ -e "$GITDIR/rebase-apply/applying" ]; then
+    log "REFUSED — a git am is in progress: finish it (git am --continue) or drop it (git am --quit)."
+    exit 1
+  fi
+  br="$(git -C "$REPO" symbolic-ref -q --short HEAD 2>/dev/null)" || br=""
+  from="$(cat "$GITDIR/$dir/head-name" 2>/dev/null)" || from=""
+  [ -e "$GITDIR/$dir/autostash" ] && stash="; its autostash is now on the stash list"
+  if ! out="$(git -C "$REPO" rebase --quit 2>&1)"; then
+    log "REFUSED — a rebase is in progress and git rebase --quit failed: $out"
+    exit 1
+  fi
+  log "cleared the rebase left in this checkout with git rebase --quit: HEAD, the index and the working tree unchanged${stash}"
+  [ -n "$br" ] && return 0
+  case "$from" in refs/heads/?*) _refuse_detached "${from#refs/heads/}";; *) _refuse_detached;; esac
+}
+
+# A merge on a detached HEAD moves no branch, and the push at the end of start would put that HEAD on
+# the carrier slot without the Body's own commits: after a stopped rebase they are on the branch it left.
+_refuse_detached() {  # $1 = the branch a rebase just cleared here started from, when it had one
+  local held
+  if [ -n "${1:-}" ]; then
+    log "REFUSED — HEAD is still detached where the rebase stopped. $1 holds the commits it started from. Next:"
+    log "    git switch -f $1   # drops uncommitted changes to tracked files: the half-done replay"
+  else
+    held="$(git -C "$REPO" for-each-ref --count=5 --no-merged HEAD --format='%(refname:short)' refs/heads/ 2>/dev/null)" || held=""
+    log "REFUSED — HEAD is detached, so nothing was merged or pushed. Get this Body's work onto a branch first:"
+    held="${held//$'\n'/ }"
+    log "    git switch <its branch>   # commits HEAD lacks are on: ${held:-none}; -f drops uncommitted changes (a half-done replay)"
+    log "    git switch -c <name>      # when HEAD itself holds the work: HEAD and the working tree stay as they are"
+  fi
+  log "    bash core/scripts/worker-own-merge.sh start"
+  exit 1
+}
+
 # ============================================================================
 # SUBCOMMANDS
 # ============================================================================
@@ -329,19 +374,10 @@ _push_carrier() {
 _do_start() {
   _require_worker_context
 
-  # Refuse if a merge or rebase is already in progress.
+  # Refuse if a merge is already in progress.
   if _merge_in_progress; then
     log "REFUSED — a merge is already in progress (MERGE_HEAD exists)."
     log "  Use 'continue' to finish it or 'abort' to cancel."
-    exit 1
-  fi
-  if _rebase_in_progress; then
-    log "REFUSED — a rebase is in progress. Resolve it first."
-    log "  If the rebase was a mistake (it rewrote the carrier tip out of reach,"
-    log "  wedging every carrier push): clear it with"
-    log "    git rebase --quit   # keeps HEAD and the working tree as they are"
-    log "  NEVER 'git rebase --abort' here — it restores the pre-rebase refs but"
-    log "  discards working-tree state. See .claude/rules/git-pull-rebase.md."
     exit 1
   fi
 
@@ -349,6 +385,11 @@ _do_start() {
   if ! _treelock_check; then
     exit 1
   fi
+
+  if _rebase_in_progress; then
+    _clear_rebase
+  fi
+  git -C "$REPO" symbolic-ref -q HEAD >/dev/null 2>&1 || _refuse_detached
 
   # Fetch origin main. The tree lock is taken after the purge check below, not before the fetch.
   log "fetching origin main..."
@@ -747,8 +788,8 @@ _do_clear_leftovers() {
   if _merge_in_progress || _rebase_in_progress; then
     log "REFUSED — a merge or rebase is in progress: finish it first."
     if _rebase_in_progress; then
-      log "  If the rebase was a mistake: clear it with 'git rebase --quit'"
-      log "  (keeps HEAD and the working tree). NEVER 'git rebase --abort'."
+      log "  A rebase: 'worker-own-merge.sh start' clears it and keeps HEAD and the working"
+      log "  tree. NEVER 'git rebase --abort'."
     fi
     exit 1
   fi

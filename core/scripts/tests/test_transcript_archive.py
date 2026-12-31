@@ -109,6 +109,34 @@ def test_missing_index_is_empty_not_an_error(dest):
     assert idx["entries"] == {} and idx["machine"] == "BOX"
 
 
+class _StoreError(Exception):
+    """What the object store's client raises: the reason stands in ``response``."""
+
+    def __init__(self, code):
+        super().__init__(code)
+        self.response = {"Error": {"Code": code}}
+
+
+@pytest.mark.parametrize("code", ["NoSuchKey", "404"])
+def test_an_index_the_store_does_not_have_is_empty(dest, monkeypatch, code):
+    monkeypatch.setattr(dest, "get_bytes", lambda key: (_ for _ in ()).throw(_StoreError(code)))
+    assert TA.load_index(dest, "BOX")["entries"] == {}
+
+
+@pytest.mark.parametrize("err", [_StoreError("SlowDown"), _StoreError("AccessDenied"), ConnectionError("reset"),
+                                 PermissionError("closed")], ids=["slow", "denied", "reset", "closed"])
+def test_an_index_that_cannot_be_read_ends_the_run_and_stays_as_it_was(dest, live, tmp_path, capsys, monkeypatch, err):
+    """: taken for empty, the save in the middle of the run would write over it."""
+    monkeypatch.setattr(TA, "SAVE_INDEX_EVERY_S", 0)
+    TA.do_archive(dest, "BOX", tmp_path / "t", None, False, True)
+    held = dest.get_bytes(TA.index_key("BOX"))
+    with monkeypatch.context() as away:
+        away.setattr(dest, "get_bytes", lambda key: (_ for _ in ()).throw(err))
+        with pytest.raises(SystemExit, match="could not be read"):
+            TA.do_archive(dest, "BOX", tmp_path / "t", None, False, True)
+    assert dest.get_bytes(TA.index_key("BOX")) == held
+
+
 def test_corrupt_index_raises_never_reads_as_empty(dest, tmp_path):
     """An index that reads as empty would re-upload everything and call it success."""
     p = tmp_path / "archive" / TA.index_key("BOX")
@@ -216,6 +244,81 @@ def test_deletion_is_reported_once_not_every_run(dest, live, tmp_path, capsys):
     TA.do_archive(dest, "BOX", tmp_path / "stage", None, False, True)
     r = json.loads(capsys.readouterr().out)
     assert r["newly_deleted_detected"] == 0, "NEWLY deleted, not still-absent"
+
+
+def test_a_file_that_is_back_is_no_longer_marked_deleted(dest, live, tmp_path, capsys):
+    """A run by an older checkout of the same machine does not see a second settings folder and marks
+    its records deleted; claude-space-reclaim.py takes no marked entry as archived."""
+    a, _ = live
+    TA.do_archive(dest, "BOX", tmp_path / "t", None, False, True)
+    victim = a / "proj-two" / "ccc.jsonl"
+    victim.rename(tmp_path / "away")
+    TA.do_archive(dest, "BOX", tmp_path / "t", None, False, True)
+    assert TA.load_index(dest, "BOX")["entries"]["nested/proj-two/ccc.jsonl"]["deleted_at"]
+    (tmp_path / "away").rename(victim)
+    capsys.readouterr()
+    TA.do_archive(dest, "BOX", tmp_path / "t", None, False, True)
+    assert json.loads(capsys.readouterr().out)["archived_count"] == 0  # unchanged: nothing is sent again
+    assert TA.load_index(dest, "BOX")["entries"]["nested/proj-two/ccc.jsonl"]["deleted_at"] is None
+
+
+# ── a run that is cut off keeps what it has sent () ──────────────
+
+class _Cut(BaseException):
+    """What the caller's time limit is to the run: nothing after it is executed."""
+
+
+def _cut_after(monkeypatch, dest, files):
+    real, sent = dest.put_stream, []
+
+    def put_stream(fh, length, key, hashers=()):
+        if len(sent) == files:
+            raise _Cut()
+        sent.append(key)
+        return real(fh, length, key, hashers)
+
+    monkeypatch.setattr(dest, "put_stream", put_stream)
+    return sent
+
+
+def test_a_run_that_is_cut_off_goes_on_where_it_stopped(dest, live, tmp_path, capsys, monkeypatch):
+    monkeypatch.setattr(TA, "SAVE_INDEX_EVERY_S", 0)
+    with monkeypatch.context() as cut:
+        first = _cut_after(cut, dest, 3)
+        with pytest.raises(_Cut):
+            TA.do_archive(dest, "BOX", tmp_path / "t", None, False, True)
+    held = TA.load_index(dest, "BOX")["entries"]
+    assert len(first) == len(held) == 3
+    capsys.readouterr()
+    TA.do_archive(dest, "BOX", tmp_path / "t", None, False, True)
+    receipt = json.loads(capsys.readouterr().out)
+    assert (receipt["archived_count"], receipt["unchanged_skipped"]) == (1, 3)
+    assert receipt["index_total_entries"] == 4
+
+
+def test_a_save_that_fails_in_the_middle_is_tried_again_after_the_next_file(dest, live, tmp_path, capsys, monkeypatch):
+    monkeypatch.setattr(TA, "SAVE_INDEX_EVERY_S", 0)
+    tries, real = [], TA.save_index
+
+    def save_index(*a):
+        tries.append(len(a[2]["entries"]))
+        if len(tries) == 1:
+            raise ConnectionError("reset")
+        return real(*a)
+
+    monkeypatch.setattr(TA, "save_index", save_index)
+    assert TA.do_archive(dest, "BOX", tmp_path / "t", None, False, True) == 0
+    assert tries == [1, 2, 3, 4, 4]
+    out = capsys.readouterr()
+    assert json.loads(out.out)["archived_count"] == 4 and out.err.count("not saved yet") == 1
+
+
+def test_a_short_run_saves_its_index_once(dest, live, tmp_path, capsys, monkeypatch):
+    saves, real = [], TA.save_index
+    monkeypatch.setattr(TA, "save_index", lambda *a: saves.append(1) or real(*a))
+    TA.do_archive(dest, "BOX", tmp_path / "t", None, False, True)
+    assert len(saves) == 1
+    assert TA.SAVE_INDEX_EVERY_S * 3 <= 1800  # well inside housekeeping lane D's limit
 
 
 # ── verify + the index listing's truncation tell ────────────────────────────

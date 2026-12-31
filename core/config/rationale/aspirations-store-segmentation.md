@@ -167,8 +167,9 @@ is a number and not negative.
 
 The read-only pass that feeds it, `OwnCloudBackend.composite_gc_enumerate` (U2e-enumerate),
 also landed with no caller. It GETs the head, lists the segment prefix to the END of its
-pagination, then HEADs the head again; a head that moved or vanished abandons the pass
-(`head-moved-during-enumeration`), a store off the allowlist is refused before any S3 call,
+pagination, then looks at the head again; a head that moved is read once more and every name
+either read holds is kept, while one that vanished or changed layout abandons the pass
+(`head-changed-layout`; until g-374-18143 any move abandoned it), a store off the allowlist is refused before any S3 call,
 and a head that is not a composite head is refused without listing. It returns the plan,
 the head ETag the plan was computed against and, for each name the plan would delete, its
 size, ETag, last_modified and first sighting: the names-and-sizes enumeration that
@@ -191,11 +192,13 @@ reads or writes has changed. In order:
 3. Write `RECEIPT.json` at the top of that run's archive prefix: each archived object, its
    size and md5, first sighting, the versions a versioned store's delete will remove (U8), and
    how to put it back.
-4. Delete, by single `delete_object` calls in batches of `GC_DELETE_BATCH` (50, my value),
-   reading the head before each batch (a name it now lists is kept), HEADing each object just
-   before its delete (one gone, re-written since the listing or undated is kept: U6) and
-   reading each delete back (an object still present is not counted as deleted). On a
-   versioned store each delete names a version, not the key (U8).
+4. Delete, name by name, by single `delete_object` calls: look at the head first
+   (`_gc_table_look`: a HeadObject, the names read again only when the ETag moved; a name it now
+   lists is kept: g-374-18143, before which the head was read once per batch of 50), then HEAD the
+   object, last before its delete (one gone, re-written since the listing or undated is kept: U6),
+   and read each delete back (an object still present is not counted as deleted). On a versioned
+   store each delete names a version, not the key (U8). At the pass's time budget the deletes stop
+   and the names not reached are listed as skipped `time-budget`; the receipt still reads `done`.
 5. `composite_gc_restore`: put back from the archive any deleted name the CURRENT head names
    and the store lacks. It reads the live head and the live store, never the receipt's own
    list of deletions, so it is right after a pass that died half way and for a later sweep,
@@ -811,7 +814,8 @@ where the ledger lives, the lock; the late restore). The pruning bullet stands.
   action are both fleet-wide, so the stamp lives in the object store and N callers cost N small reads and one pass (guard-2585; the
   cold-snapshot tick is the precedent). `INTERVAL_S` is 4 h (choice): orphans arrive at about 1,540 to 1,950 a day (1,516 mutations a
   day in U9 to 1,921 in U11, at 1.015 changed segments each, U11's 203 over 200), the cap is 500 a pass (`GC_MAX_DELETE`), so six passes
-  a day delete up to 3,000 against that arrival, a margin of 1.54x to 1.95x. A stamp in the future is treated as due and overwritten,
+  a day delete up to 3,000 against that arrival, a margin of 1.54x to 1.95x (superseded: see "Collecting faster than
+  orphans arrive"). A stamp in the future is treated as due and overwritten,
   because honouring it would stop collection until the clock caught up.
 - *Where the state lives.* `<env>/_composite-gc-archive/_state/<store>/{state,ledger}.json`, beside the runs and outside the governed
   roots, so the sync layer never mirrors it. The ledger holds one first sighting per unlisted name, so it is bounded by the standing
@@ -826,8 +830,11 @@ where the ledger lives, the lock; the late restore). The pruning bullet stands.
   would otherwise cost every box a delete pass in silence. Its own flag test (either flag names
   the environment) only decides whether to touch the store, so it can cause fewer calls and never a delete.
 - *Late restore, stateless.* The runs to visit are listed from the archive, not remembered, so a pass that died before recording its own
-  run still gets its sweep. A run is visited while its age is under `TRUST_WINDOW_S` (24 h, choice: the gap a late head commit can land
-  in is seconds to minutes, U6) plus one interval, so the last visit falls after the window closes. It needs neither flag: recovery must
+  run still gets its sweep. A run is visited while its age is under the archive's own retention (`GC_PRUNE_AFTER_S`, 14 d) plus one
+  interval, so the last visit falls after the prune could remove it: a run the prune may still take is by definition a run whose copies
+  are still there, and that is the true horizon past which a restore cannot succeed (g-374-18173 note 3 — the old horizon was
+  `TRUST_WINDOW_S` plus one interval, 28 h, and left thirteen days of still-runnable runs untried). Runs older than it are named in the
+  alarm rather than dropped silently. It needs neither flag: recovery must
   not depend on the switch that enables deletion. A run directory with no receipt deleted nothing (the receipt precedes the first delete)
   and is skipped silently. An unreadable ledger does not stop it either.
 - *Retries and noise.* A writer commit during the listing abandons that attempt; the pass is attempted up to 3 times, 2 s apart (choice),
@@ -1881,7 +1888,7 @@ It is not a condition of arming, because nothing breaks while it grows. It is wh
    archive. The check is on KEY IDENTITY against the live head and store, an axis independent of the age that chose the candidates (guard-6388: a coverage check that
    re-uses the selecting predicate is circular and cannot fail).
 5. It is within the cap, `GC_PRUNE_MAX_RUNS` = 12 runs a pass, oldest first. A delete pass every 4 h adds at most 6 runs a day (U22's 500 / 4 h), so 12 is twice a day's
-   growth: one prune pass a day keeps pace and one per tick drains a backlog. At the default `GC_MAX_DELETE` (500; the tick starts the runner with no argument, so the default applies) a run holds at most 500 objects, so a pass is bounded at 6,000 deletes.
+   growth: one prune pass a day keeps pace and one per tick drains a backlog. At the default `GC_MAX_DELETE` (2,000 since g-374-18143, 500 before; the tick starts the runner with no argument, so the default applies) a run holds at most that many objects, so a pass is bounded at 24,000 deletes, and no run starts that would end past the runner's `PASS_BUDGET_S`.
    The rest stay as `over-cap`.
 
 **What the plan refuses.** It removes nothing when `now` is not a finite number, when the window is not a finite number or is under the floor, and when `needed` (the names
@@ -1912,8 +1919,9 @@ the receipt says. The executor is a deletion and runs the archive-before-delete 
 - TOMBSTONE, then release the original: write the receipt with `status: pruned`, the time, the pass's counts and the object list kept, to `_pruned/<run id>/RECEIPT.json`, and only
   then delete `<run id>/RECEIPT.json`. A run directory in a listing is then by definition not yet pruned, so a pass reads the receipts of the runs inside its window and never
   of history. A pass that dies between the two leaves a run whose receipt still reads `done` and whose objects are gone; the next pass finishes it.
-- BLAST RADIUS: the archive is read by `composite_gc_restore` (names excluded by rule 4), by the runner's late-restore sweep (a run is visited while its age is under
-  `TRUST_WINDOW_S` plus one interval, 28 h at a 4 h interval, so never a run old enough to go here) and by a person. `composite_gc_runs` keeps only names `gc_run_time` accepts, so
+- BLAST RADIUS: the archive is read by `composite_gc_restore` (names excluded by rule 4), by the runner's late-restore sweep (a run is visited while its age is under the
+  archive's own retention, `GC_PRUNE_AFTER_S` plus one interval, 14 d at a 4 h interval, so never a run old enough to go here — g-374-18173 note 3, which moved the horizon off
+  `TRUST_WINDOW_S` because 28 h against a 14 d retention left thirteen days of still-runnable runs untried) and by a person. `composite_gc_runs` keeps only names `gc_run_time` accepts, so
   `_state` and `_pruned` never reach the sweep. The archive sits beside `world/`, `meta/` and `agents/`, the only roots the sync layer pulls (the comment on `GC_ARCHIVE_DIR`), so
   no mirror holds a copy to push back: the resurrection in the `owncloud-legacy-prefix-prune` node needs a local copy under a synced root, and the archive has none.
 - LAND IT DARK (guard-1301): observe only first, the control on a throwaway archive prefix, then its own switch. A GC flag licenses deleting orphans, not deleting their archive,
@@ -2352,6 +2360,48 @@ PUT the bytes back at its `archive_key`, never into a local mirror.
 
 **Not measured.** How long a first apply takes; whether the live store's delimiter listing still names a run whose keys sit behind delete markers (P6; moto does, and the planner then keeps the run as
 `no-receipt`); the other boxes' arrival of the flag.
+
+## Collecting faster than orphans arrive (g-374-18143)
+
+2026-12-25, read-only on the live store (versioning on; its lifecycle configuration answers AccessDenied to the
+reading principal, so the noncurrent window is unverified):
+
+- Arrivals, as the ledger's first sightings: 4,350 a day on average and 7,706 on the busiest day. The pass deleted at
+  most 500 a time, six times a day.
+- Of the 21 passes whose state document versions were still kept, 8 ended `busy`: the head had moved during the
+  listing, so the pass refused, deleted nothing and stamped the 4 h cadence. A listing takes 29 to 429 s and the head
+  is written about every 13 s, so a slow box could not finish a pass at all.
+- Seconds per phase at 500 objects: listing 29 to 354 (retries included), archive copies 19 to 87, delete loop 6 to
+  27.
+
+What changed:
+
+1. A head that moves during the listing no longer abandons the pass. `composite_gc_enumerate` reads it again and keeps
+   every name either read holds (`plan_gc(also_named=...)`).
+2. The delete pass looks at the head before each delete instead of once per batch of 50, keeps a name it holds, and
+   then HEADs the object, last before the delete, so a re-PUT by a writer up to that HEAD keeps it. The gap left is
+   between that HEAD and the delete, which the late restore covers (on a versioned store the delete names the listed
+   versions, so a re-PUT survives it anyway).
+3. `GC_MAX_DELETE` is 2,000: six passes a day collect up to 12,000. From the figures above a pass at 2,000 takes about
+   1,000 s at the slowest readings, inside the tick's 1,500 s bound (an estimate: no pass at 2,000 has run yet; each
+   one records its seconds per phase in the state document as `last_phase_s`).
+4. The pass keeps to `PASS_BUDGET_S` (1,200 s), 300 s under the tick's bound: the delete loop stops at it and reads
+   its run `done` (so the run prunes like any other and the names left wait in the ledger), and the archive prune
+   starts no try and no run that would end past it. The prune lists the segment directory once per try and once per
+   run, so its first run is timed by the enumeration it follows; a run of 500 objects took 5 to 31 s (tombstone
+   times) and a run of 2,000 has four times the deletes. A `time-budget` stop moves no stamp, so the next delete pass
+   carries on; two tries in a row with no time for any run are an anomaly.
+
+Left open:
+
+- The grace window stays 14 d (`GC_GRACE_S`). The storage retention rule in force (guard-8026) keeps old versions 3
+  days, under which 4 days of grace would still make an orphan outlive every retained head version that could name it.
+  The bucket's rule could not be read (the oldest noncurrent head version seen was 42.8 h old, which fits 3 days and
+  does not prove it), and the same code serves stores with a 14 d window, so nothing was lowered.
+- The archive copy is kept. Dropping it once a delete is proven is a fleet coordinator's decision, put to them with the
+  numbers above and 68 to 183 MB of copies per 500 objects.
+- The prune still refuses a head that moves during its own listing (`needed-unknown: head-moved-during-read`), so a pass
+  often removes only a few runs while up to six a day are added.
 
 ## Staged plan
 

@@ -93,7 +93,9 @@ def test_finding_gate_filter(monkeypatch, capsys):
              post("f2", ["actionable", "g-115-1766"], at="2026-12-12T00:00:00"),
              post("f3", ["actionable"], author="me", at="2026-12-13T00:00:00"),
              post("f4", ["actionable"], at="2026-12-14T00:00:00"),
-             post("f5", ["insight_trigger", "requires_action_by:me"], at="2026-12-15T00:00:00")]
+             post("f5", ["insight_trigger", "requires_action_by:me"], at="2026-12-15T00:00:00"),
+             post("f6", ["actionable"], at="2026-12-16T00:00:00"),
+             post("r6", [], author="me", at="2026-12-16T01:00:00", reply_to="f6")]
     _gate(monkeypatch, {"/v1/board/read": json.dumps(posts)}, origin={"f4"})
     out = _run(capsys)
     assert out["finding"]["id"] == "f1"

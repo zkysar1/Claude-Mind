@@ -572,7 +572,7 @@ def test_residual_work_gate_sees_companion_note(running_daemon,
 
     def _capture(**kwargs):
         seen["outcome_note"] = kwargs.get("outcome_note")
-        return {"would_block": False, "reason": "monkeypatched pass"}
+        return {"would_block": False, "carrier_refs_found": []}
 
     monkeypatch.setattr(aspirations_write_module, "_residual_work_eval",
                         _capture)

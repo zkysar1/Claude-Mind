@@ -180,6 +180,13 @@ def test_body_drops_the_universal_parking_claim(monkeypatch):
     )
 
 
+def test_body_says_from_when_on_the_selector_offers_the_goal_first(monkeypatch):
+    """The reader's first question: did the queue's own rescue have its turn?"""
+    _install(monkeypatch, [_goal(lastAchievedAt=_ago(50))])
+    body = _capture_unblock(monkeypatch, rsc.scan(rsc.DEFAULT_MULTIPLIER, breaks={})[0][0])["description"]
+    assert "From 6 times the declared cadence on, the selector's drain lane puts the most overdue goal first" in body
+
+
 def test_body_names_the_scorer_as_an_unchecked_cause(monkeypatch):
     """Dropping the claim is half the fix — the reader needs the lead it lost."""
     _install(monkeypatch, [_goal()])

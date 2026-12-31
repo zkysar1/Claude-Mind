@@ -40,9 +40,8 @@ Rationale (WHY for each phase): core/config/rationale/fresh-eyes-review-phase-no
 
 ## Step 0: Load Conventions
 
-`Bash: load-conventions.sh` with each name from the `conventions:` front
-matter. Read only the paths returned. If output is empty, all conventions
-already loaded — proceed.
+Read the paths on Phase 2.2's `conventions:` lines; `not checked` or no such
+line there: `Bash: load-conventions.sh` with each front-matter name.
 
 ## Phase 1: Cadence Gate
 
@@ -123,7 +122,7 @@ Read agents/<agent>/self.md
   → capture body content (after YAML front matter) and last_updated
 
 # 2.2 Aspiration portfolio — active work snapshot
-Bash: bash core/scripts/fresh-eyes-briefing-reads.sh --from 2.2   # Bash timeout 600000
+Bash: bash core/scripts/fresh-eyes-briefing-reads.sh --from 2.2 --conventions   # Bash timeout 600000
   # 2.2-2.6b, a block each. FAILED = UNMEASURED, never empty: run its `not read`
   # fallback alone. A block in a file: Read it whole.
 # block: program-portfolio.sh --json; program-portfolio.sh --source agent --json
@@ -460,16 +459,9 @@ an axis: neutralize all three sufficient axes first and report the FLIP POINT
 
 Branch on decision:
 
-- **`act_now`** — apply the Self edit inline via the existing autonomous
-  edit path (Edit tool on `agents/<agent>/self.md`). The Phase 2 hooks
-  (`evolution-prepare.sh` → `evolution-record.sh`) write a stub;
-  invoke `bash core/scripts/evolution-complete.sh --latest-stub
-  agent_self --reasoning "<≥80-char rationale citing fresh-eyes briefing
-  signals + Phase 3 evidence>" --signal-source fresh-eyes-review
-  --signal-evidence '[{"type":"fresh-eyes-review","id":"<briefing-id>"}]'` to
-  finalize (a material change exits 6 without one evidence element). The
-  finalize itself posts the decisions-board entry and, for a material Self
-  edit, emails the owner (`guard-380`): never hand-post (`guard-4140`).
+- **`act_now`** (rare) — Read `core/config/fresh-eyes-act-now.md` § fresh-eyes-review
+  and follow it: the Self edit, then `evolution-complete.sh --latest-stub agent_self`,
+  which posts the board entry and any owner email itself (never hand-post, guard-4140).
 - **`act_later`** — file an Idea goal under the aspiration that catches this
   world's framework follow-ups:
   `_et="$(bash core/scripts/escalation-target.sh)"; echo '<JSON>' | bash core/scripts/aspirations-add-goal.sh --source "${_et##* }" "${_et%% *}"`, JSON:

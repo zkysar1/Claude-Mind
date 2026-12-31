@@ -406,6 +406,20 @@ def test_pushrace_recovery_conflict_defers_cleanly(tmp_path):
     assert _must(a, "rev-parse", "origin/main") == _tip(b)
 
 
+def test_pushrace_shape_is_read_in_a_long_refusal(tmp_path):
+    """A refusal longer than a pipe holds is still read as the race. While it was piped into
+    `grep -q`, the grep ended at its first match, the printf behind it died, and pipefail turned
+    the match into a miss: "push FAILED", no recovery. A few lines did the same on a busy box."""
+    origin, a, _b = _clone_pair(tmp_path)
+    hook = origin / "hooks" / "update"
+    hook.write_text("#!/bin/sh\necho 'cannot lock ref'\nseq 1 60000\nexit 1\n", newline="\n")
+    hook.chmod(0o755)
+    _commit_file(a, "long.txt", "long\n", "A: refused with a long answer")
+
+    r = _run_push(a, *_default_flags())
+    assert "push rejected (race shape)" in r.stderr, r.stderr[-600:]
+
+
 # --------------------------------------------------------------------------- #
 # merge=union lane for append-only agent ledgers
 # --------------------------------------------------------------------------- #

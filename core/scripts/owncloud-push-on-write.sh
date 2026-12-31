@@ -260,14 +260,17 @@ else:
                 agent=${agent%%/*}
                 if [ -n "$rel" ] && git -C "$PROJECT_ROOT" ls-files --error-unmatch -- "$rel" >/dev/null 2>&1; then
                     echo "[owncloud-push-on-write] not pushed (agent dir '$agent' is not owned here; git tracks the file, so a commit carries it): $resp"
+                elif [[ "$rel" == "${AGENTS_PARENT_DIR:-agents}/$agent/experience/"*.md ]]; then
+                    # : agent files left git. A new experience .md reaches the claim
+                    # holder with its record: the refused add relays both under world/.
+                    _tell_model "[owncloud-push-on-write] NOT pushed: $target is in agent dir '$agent', whose runner claim this box does not hold (peer_agent), so the store never takes this edit from here. For a NEW record, keep the .md and add it with experience-add.sh: the refused add relays the record and this .md to the claim holder, which registers both (core/config/conventions/experience.md, Registering a Relayed Record). A change to a record that exists is made on the claim-holder's box (bash core/scripts/runner-claim.sh status --agent $agent names it)."
                 else
                     # : git does not track the file YET. One it does not ignore either
-                    # (a new experience .md, say) is carried by its first commit; only an ignored
-                    # one has no carrier at all.
+                    # is carried by its first commit; only an ignored one has no carrier at all.
                     ign=0
                     if [ -n "$rel" ]; then git -C "$PROJECT_ROOT" check-ignore -q -- "$rel" >/dev/null 2>&1 || ign=$?; fi
                     if [ "$ign" = 1 ]; then
-                        _tell_model "[owncloud-push-on-write] NOT pushed: $target is in agent dir '$agent', whose runner claim this box does not hold (peer_agent), so the store never takes this edit from here. git does not track the file yet but does not ignore it: commit and push it and git carries it to the claim holder (bash core/scripts/runner-claim.sh status --agent $agent names it), which registers a pushed experience .md itself (core/config/conventions/experience.md, Registering a Relayed Record). Until that commit nothing delivers it."
+                        _tell_model "[owncloud-push-on-write] NOT pushed: $target is in agent dir '$agent', whose runner claim this box does not hold (peer_agent), so the store never takes this edit from here. git does not track the file yet but does not ignore it: commit and push it and git carries it to the claim holder (bash core/scripts/runner-claim.sh status --agent $agent names it). Until that commit nothing delivers it."
                     else
                         _tell_model "[owncloud-push-on-write] NOT pushed: $target is in agent dir '$agent', whose runner claim this box does not hold (peer_agent), so the store never takes this edit from here, and git does not track the file. Nothing delivers it: make the change on the claim-holder's box (bash core/scripts/runner-claim.sh status --agent $agent names it)."
                     fi

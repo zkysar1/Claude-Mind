@@ -25,7 +25,13 @@ MAX_PACE_HOURS = 1.0
 
 
 def is_standing(asp: dict, goal: dict) -> bool:
-    """True when `goal` is the birth aspiration's recurring goal that comes round within a run."""
+    """True when `goal` is the birth aspiration's recurring goal that comes round within a run.
+
+    LIMIT TO NAME (g-374-17761 item 4): this reads the tags and the pace, not the goal's id. Any
+    OTHER goal under both birth tags that recurs within MAX_PACE_HOURS counts as standing too, so
+    it loses the two alarms (the starvation check and the streak-break reflector both answer a LATE
+    line instead of filing for it). No such goal is known today; if a home ever grows a second
+    hourly birth-tagged goal, decide deliberately whether it should share the alarms."""
     tags = asp.get("tags")
     if not goal.get("recurring") or not isinstance(tags, list) or not BIRTH_TAGS <= {str(t) for t in tags}:
         return False

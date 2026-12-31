@@ -168,11 +168,11 @@ IF "surprise" in signals OR "mistake" in signals:
             Log: "EXEC REFINEMENT: {node.key} — insight refined after {goal.id}"
 ```
 
-## Step 3: Investigation Goal Creation
+## Step 3: What Would Be Lost
 
-When a finding can't be fully resolved now, create a goal for later follow-up
-using the three cognitive primitives. This turns in-the-moment observations into
-scheduled work.
+Settle what the execution showed here and now: fix it, or put it on the goal it is about
+(`goal-field-append.sh`). Only when it can do neither, and would be lost, park ONE goal
+for it: the first case below that holds. One execution never files two.
 
 ```
 goals_to_create = []
@@ -204,9 +204,9 @@ IF "mistake" in signals:
     # Check if the mistake class has occurred before (search journal + experience)
     IF same_mistake_class_count >= 2:
         goals_to_create.append({
-            title: "Unblock: systemic {mistake_class} across {category}",
-            priority: "HIGH",
-            type: "unblock",
+            title: "Investigate: systemic {mistake_class} across {category}",
+            priority: "MEDIUM",
+            type: "investigate",
             description: "Same mistake class occurred {count} times.\n\n"
                          "Latest: {goal.id}. Previous: {prior_goal_ids}.\n\n"
                          "Systemic fix needed — guardrail alone is insufficient."
@@ -227,14 +227,13 @@ IF execution revealed a technique, shortcut, or optimization that could benefit
 IF len(goals_to_create) > 0:
     parent_asp = goal's parent aspiration
 
-    FOR EACH new_goal in goals_to_create:
-        # Dedup: live store, any status; not the bounded compact summary (g-115-6720)
-        Bash: aspirations-query.sh --title-contains "<2-3 tokens of new_goal.title>"
-        Bash: the same query with --description-contains "<differently worded tokens>"
-        IF either returns a goal covering the same work:
-            Output: "▸ Exec reflection: {new_goal.type} goal already exists — skipped"
-            continue
-
+    new_goal = goals_to_create[0]
+    # Dedup: live store, any status; not the bounded compact summary (g-115-6720)
+    Bash: aspirations-query.sh --title-contains "<2-3 tokens of new_goal.title>"
+    Bash: the same query with --description-contains "<differently worded tokens>"
+    IF either returns a goal covering the same work:
+        Output: "▸ Exec reflection: {new_goal.type} goal already exists — skipped"
+    ELSE:
         goal_json = {
             title: new_goal.title,
             status: "pending",
@@ -251,7 +250,6 @@ IF len(goals_to_create) > 0:
             discovery_type: new_goal.type,
             # origin_signal: execution-reflection maps type → prefix.
             #   investigate → "investigate:{goal.id}"
-            #   unblock     → "unblock:{goal.id}"
             #   idea        → "idea:{goal.id}"
             origin_signal: "{new_goal.type}:{goal.id}"
         }
@@ -259,7 +257,7 @@ IF len(goals_to_create) > 0:
         echo '<goal_json>' | bash core/scripts/aspirations-add-goal.sh <target_asp>
         Output: "▸ Exec reflection: Created '{new_goal.title}' in {target_asp}"
 
-    goals_created_count = number of goals actually created (not skipped)
+    goals_created_count = 1 if it was created, else 0
 ```
 
 ## Step 4: Experience Archival

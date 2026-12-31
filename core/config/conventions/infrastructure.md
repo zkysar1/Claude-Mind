@@ -65,15 +65,13 @@ broke during startup. The agent sees symptom #3 and must look for causes #1 and
    user-action dependencies all create blockers via CREATE_BLOCKER protocol.
 10. **The unblocking goal IS the resolution path** — blocker and goal are coupled.
     When the goal completes, Phase 0.5b clears the blocker.
-11. **Ideas and investigations are encouraged** — create investigation/idea goals
-    anytime. These are separate from unblocking goals. A single event can spawn all three.
-12. **Framework bugs go to the Framework Improvements aspiration** — when encountering
-    bugs in read-only framework files (`core/`, `.claude/`), add a goal with
-    `participants: ["user"]` to the "Framework Improvements" world aspiration (asp-093)
-    via `aspirations-add-goal.sh`. Include: file path, line numbers, observed behavior,
-    expected behavior, and any workaround in use. Also create a reasoning bank entry
-    for the workaround (existing practice). Do NOT silently work around framework bugs
-    without logging them.
+11. **One event is one goal at most** — when the event has its unblocking goal, the idea or
+    question beside it goes into that goal's text. Without one, an idea or a question worth
+    keeping is one MEDIUM goal, which waits until it is needed.
+12. **A framework bug is fixed where it is met** — in `core/` or `.claude/`, when the repair is
+    small and testable: fix it, test it, record it in the reasoning bank. Otherwise one goal
+    with `participants: ["agent"]`, naming the file and lines, what happens, what should
+    happen, and any workaround in use. Do NOT silently work around a framework bug.
 
 ## Protocol Steps
 

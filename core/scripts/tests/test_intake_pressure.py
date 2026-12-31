@@ -11,13 +11,12 @@ world/conventions/goal-intake-management.md §3a. WHAT THIS SUITE PINS:
      completions count non-recurring goals whose terminal time lies inside the
      window, live plus archive, once per id; a zero rate is unbounded while work
      waits and zero while none does.
-  3. THE STATE: hysteresis at both thresholds; between them, the previous state.
+  3. THE STATE: pressured at the target depth or above it, normal under it.
   4. THE CONTROLS: an empty live read and an undated share past 10% each fail.
   5. FAIL OPEN: current_state() answers `normal` for every problem with the
      reading, and never raises.
-  6. ENSURE AND PUBLISH: a fresh shared reading is reused without measuring; a
-     stale one is re-measured and its state carried into the hysteresis while it
-     is still fresh enough to obey; nothing is published on a failed control, an
+  6. ENSURE AND PUBLISH: a fresh shared reading is reused without measuring; an
+     older one is re-measured; nothing is published on a failed control, an
      error or a dry run; publish keeps a peer's newer reading and replaces an
      older, invalid or torn one.
   7. ONE FLEET, ONE READING: the reading's basename is merge-registered to the
@@ -41,8 +40,7 @@ world/conventions/goal-intake-management.md §3a. WHAT THIS SUITE PINS:
      exclusive); readiness still resolves across lanes; a closing lane relieves its
      closing work and nothing else; relief changes no reading.
 
-NOT pinned here: the gate and groom consumers (test_intake_route_gate.py,
-test_groom.py), the digest's rendering of the meter (test_completion_digest.py)
+NOT pinned here: the groom consumer (test_groom.py), the digest's rendering of the meter (test_completion_digest.py)
 and a live measurement (run by hand: `intake_pressure.py measure`).
 
 Run: py -3 -m pytest core/scripts/tests/test_intake_pressure.py -q
@@ -79,10 +77,7 @@ ITER_CLOSE = SCRIPTS / "iteration-close.sh"
 NOW = dt.datetime(2026, 10, 28, 12, 0, 0)
 STAMP_FMT = "%Y-%m-%dT%H:%M:%S"
 
-BLOCK = {"enabled": True, "enter_depth_days": 21, "exit_depth_days": 14,
-         "recompute_hours": 6, "stale_after_hours": 24,
-         "park_origins": ["successor", "investigation"],
-         "promote_cap_under_pressure": 0}
+BLOCK = {"enabled": True, "target_depth_days": 21, "recompute_hours": 6, "stale_after_hours": 24}
 EVICTION = {"age_days": 3}
 CFG = ip.parse_config({"enabled": True, "pressure": BLOCK}, EVICTION)
 
@@ -126,8 +121,8 @@ def _queue(pending, completions):
                  + [_g(f"g-1-{900 + i}", "completed", at=1 + i) for i in range(completions)])]
 
 
-def _measure(live, archive=(), previous="normal", cfg=CFG, **kw):
-    return ip.measure(list(live), list(archive), now=NOW, cfg=cfg, previous=previous,
+def _measure(live, archive=(), cfg=CFG, **kw):
+    return ip.measure(list(live), list(archive), now=NOW, cfg=cfg,
                       ready=_ready, active=_active, terminal_dt=_terminal, agent="alpha", **kw)
 
 
@@ -156,10 +151,8 @@ def _held(world):
 
 def test_a_usable_block_parses_with_the_eviction_window():
     assert CFG["enabled"] is True
-    assert CFG["park_origins"] == {"successor", "investigation"}
-    assert (CFG["enter_depth_days"], CFG["exit_depth_days"]) == (21.0, 14.0)
+    assert CFG["target_depth_days"] == 21.0
     assert (CFG["recompute_hours"], CFG["stale_after_hours"]) == (6.0, 24.0)
-    assert CFG["promote_cap_under_pressure"] == 0
     assert CFG["window_hours"] == 72.0
 
 
@@ -175,16 +168,11 @@ def test_pressure_reads_off_silently_unless_literally_enabled(tier, capsys):
 
 
 @pytest.mark.parametrize("over,eviction", [
-    ({"park_origins": "successor"}, EVICTION),
-    ({"enter_depth_days": 0}, EVICTION),
-    ({"enter_depth_days": True}, EVICTION),
-    ({"exit_depth_days": 21}, EVICTION),          # not below enter
-    ({"exit_depth_days": 30}, EVICTION),
+    ({"target_depth_days": 0}, EVICTION),
+    ({"target_depth_days": True}, EVICTION),
+    ({"target_depth_days": "2"}, EVICTION),
     ({"recompute_hours": -1}, EVICTION),
     ({"stale_after_hours": "24"}, EVICTION),
-    ({"promote_cap_under_pressure": -1}, EVICTION),
-    ({"promote_cap_under_pressure": 1.5}, EVICTION),
-    ({"promote_cap_under_pressure": True}, EVICTION),
     ({}, {}),                                      # no window
     ({}, {"age_days": 0}),
     ({}, {"age_days": True}),
@@ -233,8 +221,7 @@ def test_load_config_reads_an_unreadable_file_as_off_and_says_so(tmp_path, capsy
 
 def test_meaning_leaves_out_the_cadences():
     """A cadence edit must not orphan a good reading; a threshold edit must."""
-    assert ip.meaning(CFG) == {"enter_depth_days": 21.0, "exit_depth_days": 14.0,
-                               "window_hours": 72.0}
+    assert ip.meaning(CFG) == {"target_depth_days": 21.0, "window_hours": 72.0}
 
 
 # ---------------------------------------------------------------------------
@@ -292,7 +279,7 @@ def test_the_reading_carries_its_provenance_and_meaning():
     r = _measure(_queue(30, 3))
     assert r["schema"] == ip.SCHEMA and r["scope"] == "world"
     assert r["computed_at"] == NOW.strftime(STAMP_FMT) and r["computed_by"] == "alpha"
-    assert r["config"] == ip.meaning(CFG) and r["previous_state"] == "normal"
+    assert r["config"] == ip.meaning(CFG)
 
 
 # ---------------------------------------------------------------------------
@@ -342,20 +329,24 @@ def _wc_claimable(goal, agent, completed_ids, now):
 # 3. The state
 # ---------------------------------------------------------------------------
 
-@pytest.mark.parametrize("depth,previous,state", [
-    (21.0, "normal", "pressured"), (60, "normal", "pressured"), (None, "normal", "pressured"),
-    (14.0, "pressured", "normal"), (3, "pressured", "normal"), (0.0, "pressured", "normal"),
-    (20.9, "pressured", "pressured"), (14.1, "pressured", "pressured"),
-    (20.9, "normal", "normal"), (17, None, "normal"), (17, "bogus", "normal"),
+@pytest.mark.parametrize("depth,state", [
+    (21.0, "pressured"), (60, "pressured"), (None, "pressured"),   # None: unbounded
+    (20.9, "normal"), (0.0, "normal"),
 ])
-def test_hysteresis(depth, previous, state):
-    assert ip.next_state(depth, previous, CFG) == state
+def test_the_state_is_one_comparison_with_the_target(depth, state):
+    assert ip.state_of(depth, CFG) == state
 
 
-def test_the_measure_carries_the_previous_state_between_the_thresholds():
-    queue = _queue(pending=51, completions=9)                 # 3/day -> 17 days
-    assert _measure(queue, previous="pressured")["state"] == "pressured"
-    assert _measure(queue, previous="normal")["state"] == "normal"
+def test_a_queue_that_grows_while_the_fleet_speeds_up_is_held_at_a_target_it_can_reach():
+    """22 to 26 December 2026: the ready goals rose from 601 to 936 while the depth fell from
+    3.8 to 2.9 days, so a 14-day threshold never engaged. The same two depths at a twentieth of
+    the size: both stand over a 2-day target."""
+    two = ip.parse_config({"pressure": dict(BLOCK, target_depth_days=2)}, EVICTION)
+    slow, fast = _queue(pending=30, completions=24), _queue(pending=47, completions=48)
+    assert (_measure(slow)["depth_days"], _measure(fast)["depth_days"]) == (3.8, 2.9)
+    for queue in (slow, fast):
+        assert _measure(queue, cfg=two)["state"] == "pressured"
+        assert _measure(queue)["state"] == "normal"            # at 21 days
 
 
 # ---------------------------------------------------------------------------
@@ -400,7 +391,9 @@ def test_a_stamp_inside_the_skew_tolerance_is_obeyed(tmp_path):
     (_reading(computed_at=None), "computed_at"),
     (_reading(controls_pass=False), "controls"),
     (_reading(controls_pass="true"), "controls"),
-    (_reading(config=dict(ip.meaning(CFG), enter_depth_days=30.0)), "other thresholds"),
+    (_reading(config=dict(ip.meaning(CFG), target_depth_days=30.0)), "other thresholds"),
+    (_reading(config={"enter_depth_days": 14.0, "exit_depth_days": 10.0,       # before 2026-12-26
+                      "window_hours": 72.0}), "other thresholds"),
     (_reading(config=None), "other thresholds"),
     (_reading(state="overloaded"), "not a state"),
     (_reading(computed_at=_at(-0.2)), "future"),               # 12 minutes ahead
@@ -427,10 +420,11 @@ def test_current_state_never_raises(tmp_path, monkeypatch):
         "state": "normal", "reason": "pressure read raised RuntimeError"}
 
 
-def test_a_valid_reading_hands_its_completion_rate_to_the_consumer(tmp_path):
-    """groom.flow_cap sizes the promote budget from this rate (owner 2026-12-09)."""
-    _put(tmp_path, _reading(state="normal", completions_per_day=70.0))
-    assert ip.current_state(tmp_path, CFG, NOW)["completions_per_day"] == 70.0
+def test_a_valid_reading_hands_its_rate_and_its_ready_goals_to_the_consumer(tmp_path):
+    """groom.queue_short sizes the promote budget from both (owner 2026-12-09)."""
+    _put(tmp_path, _reading(state="normal", completions_per_day=70.0, executable=90))
+    st = ip.current_state(tmp_path, CFG, NOW)
+    assert (st["completions_per_day"], st["executable"]) == (70.0, 90)
 
 
 def test_a_failed_refresh_still_reads_the_local_copy_and_says_so(tmp_path, monkeypatch):
@@ -479,23 +473,13 @@ def test_ensure_reuses_a_fresh_shared_reading_without_measuring(tmp_path):
     assert path.read_bytes() == before
 
 
-def test_ensure_carries_a_still_fresh_state_into_the_hysteresis(tmp_path):
-    """Older than recompute_hours, so it is re-measured; younger than stale_after_hours,
-    so its state is the `previous` a between-thresholds depth keeps."""
+def test_ensure_measures_again_past_recompute_hours_and_the_old_state_carries_nothing(tmp_path):
     world = tmp_path / "world"
     _put(world, _reading(computed_at=_at(7), state="pressured"))
     out, rc = _ensure(_root(tmp_path), world, fetch=lambda: (_queue(51, 9), []))   # 17 days
     assert (rc, out["outcome"]) == (0, "COMPUTED")
     held = _held(world)
-    assert (held["depth_days"], held["previous_state"], held["state"]) == (17.0, "pressured", "pressured")
-
-
-def test_ensure_does_not_carry_a_stale_state(tmp_path):
-    world = tmp_path / "world"
-    _put(world, _reading(computed_at=_at(25), state="pressured"))
-    _ensure(_root(tmp_path), world, fetch=lambda: (_queue(51, 9), []))
-    held = _held(world)
-    assert (held["previous_state"], held["state"]) == ("normal", "normal")
+    assert (held["depth_days"], held["state"]) == (17.0, "normal")
 
 
 def test_force_measures_a_fresh_reading_anyway(tmp_path):
@@ -597,12 +581,13 @@ def test_the_merge_keeps_the_newest_reading_in_both_orders():
     assert handler(older, newer) == newer and handler(newer, older) == newer
 
 
-def test_the_starvation_failsafe_and_the_drain_never_read_pressure(tmp_path, monkeypatch):
-    """I1: the two ways out of a parked queue must not depend on the signal that parks it.
+def test_the_starvation_failsafe_a_parked_worker_and_the_drain_never_read_pressure(tmp_path, monkeypatch):
+    """I1: the ways out of a parked queue must not depend on how much work the queue holds. A worker
+    with nothing it can take is idle however deep the queue is (owner 2026-12-25: nothing but the
+    owner slows the fleet down), so its park takes a goal under either reading.
 
-    precheck-eval.py does read pressure, on one path: a worker Body's park, which is not a way out of a
-    parked queue (g-353-13743 constraint 4). So the fail-safe is pinned by what it answers under each
-    reading, and the park is the control that the reading reached the code."""
+    precheck-eval.py does read pressure, on one path: the candidate-intake lane, the control that
+    the reading reached the code."""
     pe = ip._load("precheck-eval.py", "precheck_eval_for_i1")
     waiting = {"goal_id": "g-901-02", "id": "g-901-02", "asp_id": "asp-901", "source": "world",
                "status": "candidate", "priority": "MEDIUM", "created_at": _at(48)}
@@ -628,7 +613,9 @@ def test_the_starvation_failsafe_and_the_drain_never_read_pressure(tmp_path, mon
     assert depth(ip.PRESSURED)["would_promote"] == ["g-901-02"]
     park = {"worker_census": str(census), "agent": "agent-a"}
     assert depth(ip.NORMAL, **park)["would_promote"] == ["g-901-02"]
-    assert depth(ip.PRESSURED, **park).get("intake_pressure") == "pressured"
+    assert depth(ip.PRESSURED, **park)["would_promote"] == ["g-901-02"]
+    monkeypatch.setattr(ip, "current_state", lambda *a, **k: {"state": ip.PRESSURED})
+    assert pe._intake_pressured(NOW) is True
     src = (SCRIPTS / "groom.py").read_text(encoding="utf-8")
     drain = src[src.index("def cmd_drain("):]
     drain = drain[:drain.index("\ndef ", 1)]

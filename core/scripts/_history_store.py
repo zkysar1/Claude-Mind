@@ -67,7 +67,7 @@ import sys
 import threading
 from bisect import bisect_left
 from collections import Counter
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 
 
@@ -124,9 +124,12 @@ def _manifest_dir(base_dir, file_path):
     return base_dir / ".history" / "snapshots" / str(rel)
 
 
+_STAMP = "%Y-%m-%dT%H-%M-%S.%f"
+
+
 def _now_iso():
     """ISO 8601 timestamp with microsecond precision (local time, FS-safe colons)."""
-    return datetime.now().strftime("%Y-%m-%dT%H-%M-%S.%f")
+    return datetime.now().strftime(_STAMP)
 
 
 # ---------------------------------------------------------------------------
@@ -873,8 +876,10 @@ def _write_new_manifest(base_dir, file_path, agent, summary, content_bytes,
                         timestamp=None):
     """Write a uniquely-named manifest. Returns the manifest Path."""
     timestamp = timestamp or _now_iso()
-    manifest_name = f"{timestamp}_{agent}.yaml"
-    manifest_path = _manifest_dir(base_dir, file_path) / manifest_name
+    manifest_path = _manifest_dir(base_dir, file_path) / f"{timestamp}_{agent}.yaml"
+    while manifest_path.exists():  # two saves within one step of the clock (16 ms on Windows): keep both, in order
+        timestamp = (datetime.strptime(timestamp, _STAMP) + timedelta(microseconds=1)).strftime(_STAMP)
+        manifest_path = manifest_path.with_name(f"{timestamp}_{agent}.yaml")
     _write_manifest(manifest_path, {
         "hash": content_hash,
         "encoding": encoding,
@@ -1426,9 +1431,11 @@ def enumerate_legacy_dir_targets(base_dir):
     durable graveyard BEFORE delete_legacy_targets() unlinks them
     (archive-before-delete.md ordering; rb-2859 single-copy-store caution).
 
-    Legacy entries = top-level children of .history/ that are NEITHER a
+    Legacy entries = top-level DIRECTORIES of .history/ that are NEITHER a
     content-addressed-store dir (_NEW_STORE_DIRS) NOR an operational dotfile
-    (.vacuum-last-run, .vacuum.lock, ...). Items are PATH-PRESERVING: rel_path is
+    (.vacuum-last-run, .vacuum.lock, ...). A top-level FILE is never one: that is
+    where learning-routing-repair.py keeps the undo rows of its repairs, and it
+    still writes there. Items are PATH-PRESERVING: rel_path is
     relative to .history/, because legacy files are NOT content-addressed and a
     restore must land at the historical path (not a hash-derived path). Symlinks
     are skipped (never archive/delete a symlink target outside the tree).
@@ -1451,12 +1458,9 @@ def enumerate_legacy_dir_targets(base_dir):
             continue  # operational dotfiles (.vacuum-last-run, .vacuum.lock)
         if entry.is_symlink():
             continue  # never follow a symlink out of the .history tree
-        out["entries"].append(name)
-        if entry.is_file():
-            _append_legacy_file(entry, history_dir, out)
-            continue
         if not entry.is_dir():
-            continue
+            continue  # another tool's log, not a tracked file's old versions
+        out["entries"].append(name)
         for f in entry.rglob("*"):
             if f.is_symlink() or not f.is_file():
                 continue
@@ -1494,7 +1498,7 @@ def delete_legacy_targets(base_dir, targets):
             continue  # defense-in-depth: never prune a CAS/operational entry
         top = history_dir / name
         if not top.exists() or not top.is_dir():
-            continue  # a bare legacy file (already unlinked) — nothing to prune
+            continue  # already gone — nothing to prune
         subdirs = [p for p in top.rglob("*") if p.is_dir() and not p.is_symlink()]
         for d in sorted(subdirs, key=lambda p: len(p.parts), reverse=True):
             try:

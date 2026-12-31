@@ -88,6 +88,41 @@ own `precondition_unmet:` defer on g-115-8280 named a re-probe against a sweep
 journal that `scheduler.py` pins box-locally, so it was re-derivable from
 exactly one machine.
 
+## What a not-due release has to name (g-353-13854)
+
+A predicate was demanded and never enforced: words alone still went through, marked "(not
+machine-checkable)". Such a wait asks nobody to end it. Counted on 2026-12-28 over the seven days before:
+842 releases asked for `not-due`, and 134 of them, on 116 goals, left the goal with no hold but a sentence
+(the daemon records those as `other`). 33 open goals still stood behind such a sentence. 11 named a later
+moment. The other 22 were read one by one, and none had to be words: 2 waited for a person, 1 for an open
+goal, 1 for a parked one, 7 for something a check can see, 3 for a date, 4 for a step of another seat that
+no goal asked for, and 4 for a next step of their own.
+
+So `worker-release.py` refuses a not-due gate that does not say what ends the wait. In the order to try:
+
+1. **Do the missing step yourself**, now, and go on with the goal.
+2. **`--waits-on <goal id>`**: the open goal that does it. Stored as `goal_completed_after`, which holds
+   for as long as that goal is open. A parked goal is refused with the way back into the queue, because
+   nobody is offered it; a finished one because nothing is left to wait for. When no goal does the step,
+   file one first (guard-6734).
+3. **`--predicate-file`**: a check that sees the event (the rest of this page). When the writer refuses the
+   check, the hand-back ends there (rc 2): nothing is written, and the goal stays with this session.
+4. **A moment to look again** in the words of `--gate`: `net`, `by`, `until` or `not before`, then
+   `<date>`, `<date>T<time>` or a time alone, which is today's. Stored as an `after_time` wait, and never
+   sooner than the net backoff allows: the output says when the goal comes back.
+5. **A person**: `--gate "human_blocked: <the question, and where it was put to them>"`, once it was asked.
+
+A goal whose record already carries a hold (`blocked_by`, `fire_when`, a `deferred_until` ahead, a stored
+wait on an event or a clock that is still ahead) passes with words, since that hold ends the wait. A test
+of the box or the agent does not count: it says where, not when.
+
+A recurring goal is asked the same. Its interval would offer it again, but the words hold it back past that:
+in the same week 18 hand-backs of 11 recurring goals were `not-due`, and three stood behind words alone, for
+a count, for the goal's own next firing and for a post. A check or a time says each of them.
+
+Until this change a time was lost too: "net 19:30Z" was not read at all, and "net 2026-12-27T21:00" was
+stored as midnight, 21 hours early.
+
 ## The two traps in the defer write itself (g-115-16129)
 
 Storing the predicate correctly is necessary but not sufficient: the SAME write
@@ -145,7 +180,8 @@ age of 23.3 h and a p90 of 230 h, and the 250 apply runs since were 16.9 minutes
 apart at the median (p90 48.7, longest 110.9). The age at clear includes the
 legitimate wait, so it is not the lag. The lag the pair adds is the age floor (10
 minutes for a wait that was unmet when stored, 2 h otherwise) plus the gap to the
-next sweep run, and up to 120 h when no sweep runs. A census of 945 open goals the
+next sweep run, and, when no sweep runs, up to 120 h then and mostly 24 to 96 h
+since g-353-13847. A census of 945 open goals the
 same day found 96 of them in the pair shape.
 
 So `worker-release.py` picks the shape itself for a not-due release that has
@@ -155,8 +191,9 @@ the wait holds the goal now (`holds_now`: the wait fails now and is not
 to the time that step runs: the failing wait hides the goal, and the first
 select-walk after the probe passes offers it. A probe that already passes keeps the
 pair (the goal is finished work, and a bare wait would re-offer it at rank 1: the
-g-115-5177 case), and so do a `selector_skip` wait, no predicate, and a dry run
-that could not answer. `--window short` or `--window long` forces either shape.
+g-115-5177 case), and so do a `selector_skip` wait and a dry run that could not
+answer. With no predicate, words are written only beside a hold that the goal already
+carries (see above). `--window short` or `--window long` forces either shape.
 
 ## Work bound to one machine's data or state (g-115-16129)
 

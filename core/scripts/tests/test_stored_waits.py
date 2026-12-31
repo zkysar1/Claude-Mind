@@ -156,6 +156,54 @@ def test_a_box_local_wait_is_crossed_but_never_retired():
     assert len(SW.live_entries(pre, CLAIMED)) == 1, "a kept wait takes room under the cap"
 
 
+@pytest.mark.parametrize("limit, crossed", [
+    ("2026-12-12T09:59:59", False), (CLAIMED, False), ("2026-12-12T10:00:01", True), ("soon", True), (None, True)],
+    ids=["passed", "passed-at-the-claim", "still-ahead", "unreadable", "none"])
+def test_a_wait_whose_time_limit_brought_the_goal_back_is_not_crossed(limit, crossed):
+    """: the claim that is ending may rest on the limit alone, so it does not show that the event came."""
+    pre = ver(wt("pc-1", "2026-12-12T09:00:00", net_at=limit))
+    assert SW.is_crossed(pre["preconditions"][0], CLAIMED) is crossed
+    new, ids = SW.retire_spent(pre, CLAIMED)
+    assert ids == (["pc-1"] if crossed else []) and (new is pre) is not crossed
+
+
+def ev(wid, stored=None, **extra) -> dict:
+    """A wait on an event, where wt is a clock."""
+    return wt(wid, stored, type="file_check", path="reply.json", **extra)
+
+
+#: Two waits whose limit had passed when the claim began: one the writer stored, one the goal was filed with.
+RAN_OUT = [ev("pc-ran-out", "2026-12-12T09:00:00", net_at="2026-12-12T09:30:00"), ev("pc-filed", net_at=CLAIMED)]
+DURING = "2026-12-12T10:30:00"
+
+
+@pytest.mark.parametrize("stored, gone", [
+    ([ev("pc-new", DURING)], ["pc-ran-out", "pc-filed"]), ([ev("pc-new", CLAIMED)], ["pc-ran-out", "pc-filed"]),
+    ([], []), ([ev("pc-standing")], []), ([ev("pc-box-new", DURING, box_local=True)], []), ([ev("", DURING)], []),
+    ([ev("pc-older", "2026-12-12T09:00:00")], ["pc-older"]), ([wt("pc-clock", DURING)], []),
+    ([ev("pc-guard", DURING, no_limit="production is on hold, its owner ends it")], []),
+], ids=["a-new-wait", "stored-as-the-claim-began", "none", "one-filed-with-the-goal", "a-pin", "one-with-no-name",
+        "one-the-claim-crossed", "a-clock", "a-guard-confirmed"])
+def test_a_wait_the_claim_stored_takes_the_place_of_those_that_ran_out(stored, gone):
+    """: the claimer was told that nobody had seen those events, and chose what to wait for now. Kept
+    beside it they would hold the goal back when the new wait opens, and every hand-back would add one more. A
+    clock (worker-release.py stores one for "net <date>") says only when to look again, a guard only what else
+    has to end."""
+    rest = [ev("pc-ahead", net_at=DURING), ev("pc-box", net_at=CLAIMED, box_local=True),
+            wt("pc-old-clock", net_at=CLAIMED), "bare"]
+    pre = ver(*RAN_OUT, *rest, *stored)
+    new, ids = SW.retire_spent(pre, CLAIMED)
+    assert ids == gone and names(new) == [n for n in names(pre) if n not in gone]
+    assert SW.live_entries(pre, CLAIMED) == new["preconditions"], "the cap counts what stays"
+    assert SW.retire_spent(pre, None) == (pre, []), "with no claim nothing was replaced"
+
+
+def test_a_wait_that_ran_out_is_kept_by_storing_it_again():
+    again = dict(RAN_OUT[0], stored_at=DURING, net_at="2026-12-13T10:30:00")
+    new, ids = SW.retire_spent(ver(again, RAN_OUT[1]), CLAIMED)
+    assert ids == ["pc-filed"] and new["preconditions"] == [again]
+
+
 def test_live_entries_counts_everything_not_spent_and_a_string_takes_room_too():
     v = ver(wt("pc-1", "2026-12-12T09:00:00"), wt("pc-2"), "bare", {"type": "after_time"})
     assert len(SW.live_entries(v, CLAIMED)) == 3
@@ -535,6 +583,80 @@ def test_the_modes_exclude_each_other_and_one_is_required(monkeypatch, capsys):
     assert store.writes == []
 
 
+# ── box_local by default for machine-bound waits () ──────────────
+# A file_check or host_is wait is a verdict about THIS box's files or hostname. gates/stored_waits.py
+# keeps a box_local wait out of the release retire, but the writer stored it only when the caller
+# happened to set the key, so a release of the claim that stored the wait retired the guard and
+# another box could claim a goal it cannot serve (). The writer now defaults box_local
+# true for those two types; an explicit caller value always wins.
+
+FILE_CHECK_ENTRY = {"type": "file_check", "id": "pc-file",
+                    "path": "agents/alpha/temp/scratch/14c1939f862a489683efb95c89cd7288/x.md"}
+
+
+def _stored_wait(store: _Store, wid: str) -> dict:
+    return next(p for p in store.writes[0]["preconditions"]
+                if isinstance(p, dict) and p.get("id") == wid)
+
+
+def test_main_stores_a_file_check_wait_box_local_by_default(monkeypatch, capsys):
+    monkeypatch.setattr(PCS, "_store_cap", lambda: None)
+    store = _Store()
+    rc, out, err = _main(monkeypatch, capsys, store, dict(FILE_CHECK_ENTRY))
+    assert rc == 0, err
+    assert _stored_wait(store, "pc-file").get("box_local") is True
+
+
+def test_main_stores_a_host_is_wait_box_local_by_default(monkeypatch, capsys):
+    monkeypatch.setattr(PCS, "_store_cap", lambda: None)
+    store = _Store()
+    rc, out, err = _main(monkeypatch, capsys, store, dict(OTHER, host="box-z"))
+    assert rc == 0, err
+    assert _stored_wait(store, "pc-host").get("box_local") is True
+
+
+def test_an_explicit_box_local_value_wins_over_the_default(monkeypatch, capsys):
+    monkeypatch.setattr(PCS, "_store_cap", lambda: None)
+    store = _Store()
+    rc, out, err = _main(monkeypatch, capsys, store, dict(FILE_CHECK_ENTRY, box_local=False))
+    assert rc == 0, err
+    assert _stored_wait(store, "pc-file").get("box_local") is False
+
+
+def test_another_type_is_not_marked_box_local(monkeypatch, capsys):
+    monkeypatch.setattr(PCS, "_store_cap", lambda: None)
+    store = _Store()
+    rc, out, err = _main(monkeypatch, capsys, store, dict(NEW))
+    assert rc == 0, err
+    assert "box_local" not in _stored_wait(store, "pc-slot")
+
+
+def test_a_machine_bound_wait_stored_by_the_writer_survives_the_release(monkeypatch, capsys):
+    """The outcome, end to end at the retire layer: a file_check wait stored through the writer
+    with no explicit box_local is crossed by a later claim but NOT retired by that claim's end."""
+    monkeypatch.setattr(PCS, "_store_cap", lambda: None)
+    store = _Store()
+    rc, out, err = _main(monkeypatch, capsys, store, dict(FILE_CHECK_ENTRY))
+    assert rc == 0, err
+    stored_entry = _stored_wait(store, "pc-file")
+    verification = {"outcomes": ["o1"], "checks": [], "preconditions": [stored_entry]}
+    claimed = "2099-01-01T00:00:00"        # any claim after the store has crossed the wait
+    kept, retired = SW.retire_spent(verification, claimed)
+    assert retired == [] and kept["preconditions"] == [stored_entry]
+
+
+def test_re_storing_a_machine_bound_wait_reads_unchanged(monkeypatch, capsys):
+    """The default is the writer's own mark, not content: storing the same file_check entry again
+    is 'unchanged', not a replacement of the stored wait (which carries box_local now)."""
+    monkeypatch.setattr(PCS, "_store_cap", lambda: None)
+    store = _Store()
+    rc, out, err = _main(monkeypatch, capsys, store, dict(FILE_CHECK_ENTRY))
+    assert rc == 0, err
+    rc, out, err = _main(monkeypatch, capsys, store, dict(FILE_CHECK_ENTRY))
+    assert rc == 0, err
+    assert json.loads(out)["action"] == "unchanged" and len(store.writes) == 1
+
+
 # ── 3. the daemon ────────────────────────────────────────────────────────────
 
 GOAL_ID = "g-200-01"
@@ -708,6 +830,122 @@ def test_the_same_wait_without_an_anchor_is_retired():
     assert warned(resp, "retired 1 spent stored wait(s): pc-anchored"), resp.get("warnings")
 
 
+# ── the end of a claim that rests on a time limit () ──
+# The goal came back because the limit of its wait had passed. A not-due hand-back says that the event is
+# still to come: the wait stays, and waits one more step of the ladder. Before, it was retired as crossed
+# and the goal was offered again after the 12 h hold, with nothing left that says what it waits for.
+
+def _timed_out():
+    """One wait whose limit passed before the claim, one whose limit passed during it, one with its limit ahead."""
+    return ver(ev("pc-timed-out", ago(40), net_at=ago(3)), ev("pc-ran-out-now", ago(40), net_at=ago(1)),
+               ev("pc-ahead", ago(40), net_at=ago(-20)), wt("pc-unstamped"))
+
+
+def test_a_not_due_hand_back_keeps_a_timed_out_wait_and_moves_its_limit_on():
+    v, earlier = _timed_out(), [{"kind": "not-due", "at": ago(h)} for h in (90, 60)]
+    code, resp, g = run_daemon(v, lambda port: release(port, "not-due"), release_negatives=earlier)
+    assert code == 200, resp
+    assert names(g["verification"]) == ["pc-timed-out", "pc-unstamped"], "the two the claim did cross are retired"
+    kept_wait, unstamped = g["verification"]["preconditions"]
+    assert unstamped == wt("pc-unstamped")
+    limit = kept_wait.pop("net_at")
+    assert kept_wait == ev("pc-timed-out", ago(40)), "since when it waits stays as it was"
+    hours = (datetime.fromisoformat(limit) - datetime.now()).total_seconds() / 3600
+    assert 47.9 < hours <= 48, "this is the third not-due hand-back"
+    assert warned(resp, "waits one more step: pc-timed-out until " + limit), resp.get("warnings")
+
+
+@pytest.mark.parametrize("how", [{"renew": "1"}, {}], ids=["a-renewal", "the-holder-claims-again"])
+def test_a_claim_its_holder_renews_keeps_the_wait_it_stored(how):
+    """: seat-claim-renew.py moves the claim of an assistant session on while it works, and the wait that
+    session had stored for its hand-back then read as older than the claim: the release retired it as crossed."""
+    v = ver(ev("pc-crossed", ago(3)), ev("pc-mine", ago(1), net_at=ago(-24)), ev("pc-filed"))
+
+    def renew_and_release(port):
+        code, resp = post(port, "/v1/aspirations/claim", {"id": GOAL_ID, "source": "world", "agent": "alpha",
+                                                          "sid": SID, **how})
+        assert code == 200, resp
+        return release(port, "not-due")
+
+    code, resp, g = run_daemon(v, renew_and_release)
+    assert code == 200 and names(g["verification"]) == ["pc-mine", "pc-filed"], resp
+    assert g["verification"]["preconditions"][1] == ev("pc-filed"), "one the goal was filed with gets no stamp"
+
+
+def test_a_claim_taken_over_carries_nothing_along():
+    """Another session's claim began when it took the goal, and the wait was there before it."""
+    before = ver(ev("pc-theirs", DURING), ev("pc-old", "2026-12-12T09:00:00"), "bare", ev("pc-first", CLAIMED))
+    after = copy.deepcopy(before)
+    SW.carry_over(after, None, NOW)
+    assert after == before
+    SW.carry_over(after, CLAIMED, NOW)
+    assert after["preconditions"] == [{**ev("pc-theirs", DURING), "carried_at": NOW}, ev("pc-old", "2026-12-12T09:00:00"),
+                                      "bare", {**ev("pc-first", CLAIMED), "carried_at": NOW}]
+
+
+def test_a_claim_renewed_twice_still_carries_the_wait_and_a_later_claim_crosses_it():
+    first, second, later = "2026-12-12T13:00:00", "2026-12-12T14:00:00", "2026-12-12T15:00:00"
+    v = ver(ev("pc-mine", DURING))
+    SW.carry_over(v, CLAIMED, first)
+    SW.carry_over(v, first, second)
+    assert v == ver({**ev("pc-mine", DURING), "carried_at": second})
+    assert SW.retire_spent(v, second) == (v, [])
+    assert SW.retire_spent(v, later)[1] == ["pc-mine"]
+    assert not SW.is_crossed(ev("pc-again", "2026-12-12T14:30:00", carried_at=first), second), "stored anew since"
+    v = ver(RAN_OUT[0], ev("pc-mine", DURING))
+    SW.carry_over(v, CLAIMED, first)
+    assert SW.retire_spent(v, first)[1] == ["pc-ran-out"], "it still takes the place of the one that ran out"
+
+
+def test_a_clock_stored_with_the_hand_back_leaves_the_event_waited_for():
+    """worker-release.py stores such a clock by itself when the gate says "net <date>" ()."""
+    clock = wt("pc-look-again", ago(1))
+    v = ver(ev("pc-timed-out", ago(40), net_at=ago(3)), clock)
+    code, resp, g = run_daemon(v, lambda port: release(port, "not-due"))
+    assert code == 200 and names(g["verification"]) == ["pc-timed-out", "pc-look-again"], resp
+    assert g["verification"]["preconditions"][0]["net_at"] > ago(-23), "its limit moved one step on"
+    assert not warned(resp, "spent stored wait"), resp.get("warnings")
+
+
+@pytest.mark.parametrize("kind", ["not-due", "progress"])
+def test_a_hand_back_drops_the_timed_out_waits_the_claim_replaced(kind):
+    new = ev("pc-new", ago(1), net_at=ago(-24))
+    v = ver(ev("pc-timed-out", ago(40), net_at=ago(3)), ev("pc-filed", net_at=ago(3)), new)
+    code, resp, g = run_daemon(v, lambda port: release(port, kind))
+    assert code == 200 and g["verification"]["preconditions"] == [new], resp
+    assert warned(resp, "retired 2 spent stored wait(s): pc-timed-out, pc-filed"), resp.get("warnings")
+    assert not warned(resp, "one more step"), resp.get("warnings")
+
+
+@pytest.mark.parametrize("kind", ["progress", "locus", "other"])
+def test_another_hand_back_leaves_a_timed_out_wait_open(kind):
+    """It says nothing about the event, so the goal stays offered and the next claimer is told to look."""
+    v = _timed_out()
+    code, resp, g = run_daemon(v, lambda port: release(port, kind))
+    assert code == 200 and g["release_negatives"][-1]["kind"] == kind, resp
+    assert g["verification"]["preconditions"][0] == v["preconditions"][0]
+    assert not warned(resp, "one more step"), resp.get("warnings")
+
+
+def test_a_recurring_goals_limit_is_left_alone():
+    """Its interval is its gate; only a hand-written limit can stand there."""
+    v = _timed_out()
+    code, resp, g = run_daemon(v, lambda port: release(port, "not-due"), recurring=True)
+    assert code == 200, resp
+    assert g["verification"]["preconditions"][0] == v["preconditions"][0] and not warned(resp, "one more step"), resp
+
+
+def test_release_still_ends_the_claim_when_the_renewal_raises(monkeypatch):
+    def boom(*_args, **_kwargs):
+        raise RuntimeError("the renewal cannot run")
+
+    monkeypatch.setattr(aw._net_backoff, "renew_passed_limits", boom)
+    code, resp, g = run_daemon(_timed_out(), lambda port: release(port, "not-due"))
+    assert code == 200, resp
+    assert "claimed_by" not in g and g["release_negatives"][-1]["kind"] == "not-due"
+    assert not warned(resp, "one more step"), resp.get("warnings")
+
+
 @pytest.mark.parametrize("recurring", [False, True], ids=["one-shot", "recurring"])
 def test_complete_by_retires_the_waits_the_claim_crossed(recurring):
     v = pile()
@@ -795,7 +1033,7 @@ def test_update_goal_lets_a_pile_over_the_cap_be_edited_and_shrunk_but_not_grown
     pile_over = ver(*pcs_of(cap + 4))
     edited = ver(*pcs_of(cap + 4, "pc-edited"))
     code, resp, g = write_verification(pile_over, edited)
-    assert code == 200 and g["verification"] == edited, resp
+    assert code == 200 and names(g["verification"]) == names(edited), resp
     code, resp, g = write_verification(pile_over, ver(*pcs_of(cap + 3)))
     assert code == 200 and len(g["verification"]["preconditions"]) == cap + 3, resp
     code, resp, g = write_verification(pile_over, ver(*pcs_of(cap + 5)))
@@ -885,6 +1123,16 @@ def test_update_goal_lets_an_already_stored_net_survive_an_outcomes_edit():
     assert g["verification"]["outcomes"] == ["o1", "an extra outcome"]
 
 
+def test_update_goal_lets_an_edit_keep_a_time_limit_that_is_inside_the_backoff_by_now():
+    """: the limit stood before the last hand-back. Saying the wait better brings no new clock."""
+    had = {"type": "pr_merged", "id": "pc-pr", "repo": "example-owner/example-repo", "pr": 7, "net_at": ago(-3)}
+    better = dict(had, description="the reader's verdict")
+    code, resp, g = write_verification(ver(had), ver(better), **_nb_world_kw(1))
+    assert code == 200 and g["verification"]["preconditions"] == [better], resp
+    code, resp, g = write_verification(ver(had), ver(dict(better, net_at=ago(-4))), **_nb_world_kw(1))
+    assert code == 400 and resp["error"] == "net_backoff", resp
+
+
 def test_update_goal_a_recurring_goal_is_exempt():
     stored = ver(*pcs_of(2))
     code, resp, g = write_verification(stored, ver(*pcs_of(2), NB_NET),
@@ -964,8 +1212,10 @@ def test_the_wrapper_stamps_a_stored_wait_and_refuses_the_one_past_the_cap_throu
             assert held["preconditions"][:-1] == seeded["preconditions"], "every other wait is as it was"
             # : a wait stored while it was UNMET carries the writer's
             # unmet_at_store mark, so the sweep gives the goal a short recheck floor.
+            # : a host_is wait is this box's verdict, so box_local rides along.
             assert held["preconditions"][-1] == {"type": "host_is", "id": "pc-e2e", "host": "box-a",
-                                                 "stored_at": res["stored_at"], "unmet_at_store": True}
+                                                 "stored_at": res["stored_at"], "unmet_at_store": True,
+                                                 "box_local": True}
             assert held["outcomes"] == seeded["outcomes"] and held["checks"] == seeded["checks"]
             rc, _, err = _wrapper(df, "--entry-stdin", entry={"type": "host_is", "id": "pc-e2e-2", "host": "box-a"})
             assert rc == 8 and "stored_wait_cap" in err, (rc, err)
@@ -1003,7 +1253,8 @@ def test_the_wrapper_lets_a_wait_in_a_pile_over_the_cap_be_replaced_but_not_adde
             assert res["action"] == "replaced" and res["written"] is True
             held = stored_goal(world)["verification"]
             expected = list(seeded["preconditions"])
-            expected[3] = dict(edited, stored_at=res["stored_at"], unmet_at_store=True)
+            # : the stored host_is wait carries the writer's box_local default.
+            expected[3] = dict(edited, stored_at=res["stored_at"], unmet_at_store=True, box_local=True)
             assert held["preconditions"] == expected, "one wait changed in place and the pile is the size it was"
             rc, _, err = _wrapper(df, "--entry-stdin", entry={"type": "host_is", "id": "pc-e2e-new", "host": "box-a"})
             assert rc == 8 and "stored_wait_cap" in err, (rc, err)

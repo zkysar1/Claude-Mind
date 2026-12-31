@@ -196,9 +196,11 @@ def test_a_lan_cache_hit_for_the_head_is_still_joined(fleet, monkeypatch):
         calls.append(key)
         return head
 
+    real, gets = fleet.b.s3.get_object, []
+    monkeypatch.setattr(fleet.b.s3, "get_object", lambda **kw: gets.append(kw["Key"]) or real(**kw))
     monkeypatch.setattr(fleet.b, "_cache_fetch", served)
     assert fleet.refresh_b() == _legacy(_queue())
-    assert calls == [fleet.key]  # the cache path ran, so the join did not come from a plain GET
+    assert calls == [fleet.key] and gets and fleet.key not in gets  # joined from the cache's head and the store's segments
 
 
 # --- 2. the named consumers, on box B's mirror --------------------------------------------------------

@@ -2,8 +2,8 @@
 # IRREDUCIBLY LOCAL -- per-Bash-call latency budget / productivity-check tick. Keep local: never add MCP or remote-service indirection here (a localhost daemon hop, where already present, is the maximum).
 # monitor-tick.sh -- wrapper for monitor-tick.py (FW-1b, ).
 #
-# Runs ENABLED demoted monitoring probes (allowlist in core/config/monitor-probes.yaml,
-# ships empty = inert) at their own interval_hours. A clean probe records a last-run
+# Runs ENABLED demoted monitoring probes (allowlists: core/config/monitor-probes.yaml and this world's own
+# world/config/monitor-probes.yaml) at their own interval_hours. A clean probe records a last-run
 # marker and emits nothing; a tripped probe is converted to ONE deduped goal via
 # monitor-finding-convert.py. Reads MIND_AGENT from env to resolve the per-agent
 # state file <agent>/session/monitor-tick-state.json.

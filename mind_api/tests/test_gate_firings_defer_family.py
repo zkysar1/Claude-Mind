@@ -214,8 +214,12 @@ def test_layer_0e_leaves_a_block_an_override_and_a_pass_row(goal):
     root, port = goal
     assert _update_goal(port, "verification", _verification(OWN_WAIT))[0] == 400
     assert _update_goal(port, "verification", _verification(OWN_WAIT), headers=WHY)[0] == 200
-    # OWN_WAIT is stored now, so this write introduces only the other PR's wait
+    # OWN_WAIT is stored now, so this write introduces only the other PR's wait. The daemon stored it with a
+    # time limit that this block does not repeat ()
     assert _update_goal(port, "verification", _verification(OWN_WAIT, OTHER_WAIT))[0] == 200
+    # nor does a limit of the writer's own make a new wait of a stored one
+    assert _update_goal(port, "verification", _verification(
+        dict(OWN_WAIT, net_at="2099-01-01T00:00:00"), OTHER_WAIT))[0] == 200
     got = _rows(root / "meta", "precondition-self-artifact")
     assert [r["decision"] for r in got] == ["block", "override", "pass"]
     assert got[0]["trigger_matched"] == "PR #1222" and got[1]["override_reason"] == WHY["X-Mind-Force-Defer"]

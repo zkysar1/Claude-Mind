@@ -535,8 +535,8 @@ IF step_8_wrote_insight:   # True when Step 8 entered "compress into Key Insight
 ```
 
 ```
-# ── Step 8.55: Residual-Work Carrier Check (scope-narrowed completions) ──
-# Rationale (WHY a residual needs a live carrier): core/config/rationale/residual-work-carrier-check.md
+# ── Step 8.55: Residual-Work Check (scope-narrowed completions) ──
+# Rationale (WHY a residual needs an answer): core/config/rationale/residual-work-carrier-check.md
 #
 # Unlike 8.5 this is not keyword-gated — it is ONE question, answered on
 # every deep completion:
@@ -549,30 +549,28 @@ IF step_8_wrote_insight:   # True when Step 8 entered "compress into Key Insight
 # "drafted, not sent", "recommended", "follow-up", "remainder", "out of
 # scope for this pass", "deferred to", "blocked on X landing", "successor".
 
-FOR each residual item (usually 0-3):
-    ONE of these MUST be true BEFORE the completion is final:
-    1. An EXISTING pending goal carries it — verified by live title-probe
-       (aspirations-query.sh --title-contains, never a remembered id;
-       rb-7425) — and outcome_note names that id ("residual carried by
-       g-NNN-NN"). "Carries" means ITS OWN verification.outcomes hold the
-       check, or you push it there: bash core/scripts/
-       goal-deferred-outcome-append.sh <carrier> --from-goal <this-goal>
-       --text-file <f> (the carrier then cannot complete until it answers;
-       goal-schemas.md "Deferred Outcomes"). A progress_note line, or a goal
-       that only builds what the check needs, is NOT a carrier
+FOR each residual item (usually 0-3), the FIRST that holds, BEFORE the completion is final:
+    1. You can do it here: do it.
+    2. Nobody needs it. Say so in outcome_note ("no follow-up needed: <why>")
+       and file nothing. An outcome this goal declared still owes its row.
+    3. The OWNER declined it — name the decision and where it is recorded
+       (goal id / board msg id).
+    4. An OPEN goal holds it (parked counts; for the owner's ask raise it to
+       HIGH) — verified by live title-probe (aspirations-query.sh
+       --title-contains, never a remembered id; rb-7425) — and outcome_note
+       says "residual carried by g-NNN-NN" verbatim. It holds it when ITS
+       OWN verification.outcomes hold the check, or you push it there: bash
+       core/scripts/goal-deferred-outcome-append.sh <carrier> --from-goal
+       <this-goal> --text-file <f> (the carrier then cannot complete until it
+       answers; goal-schemas.md "Deferred Outcomes"). A progress_note line, or
+       a goal that only builds what the check needs, is NOT a carrier
        (guard-7753@ayoai-mind).
-    2. FILE the carrier NOW (aspirations-add-goal.sh; Idea/Investigate/
-       Unblock per Cognitive Primitives) and name the new id in
-       outcome_note. If this execution produced verification criteria or a
-       spec, copy them INTO the successor's verification field — criteria
-       on a completed record are invisible to every selector
-       (g-335-1186 is the reference shape).
-    3. The OWNER explicitly declined the work — name the decision and where
-       it is recorded (goal id / board msg id).
-# Completing with residual work named only in prose converts identified
-# work into a record nothing executes. When in doubt, FILE THE GOAL — the
-# duplication gate is the safety net for over-filing; nothing is the
-# safety net for under-filing.
+    5. Worth keeping, no goal holds it: file it (aspirations-add-goal.sh,
+       origin_signal residual:<this-goal>) and name the new id in outcome_note.
+       It parks unless it is HIGH (needed now) or is left of the owner's ask.
+       If this execution produced criteria or a spec, copy them INTO its
+       verification field — criteria on a completed record are invisible to
+       every selector (g-335-1186).
 ```
 
 ```

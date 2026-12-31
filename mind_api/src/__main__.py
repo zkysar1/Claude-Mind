@@ -165,6 +165,10 @@ _N3_ALLOWED_EXACT = frozenset({
     # agent session. READ in _start_owncloud_sync_thread, so it is listed here for the
     # read<->loadable pin (test_owncloud_sync_controls.py). Non-secret flag.
     "OWNCLOUD_PARK_WITHOUT_AGENT",
+    # : OWNCLOUD_SCHEDULED_AGENT_PULL=off turns off the sweep thread's
+    # agent-file delivery pull (core/scripts/owncloud_sync.py, on by default).
+    # Non-secret flag.
+    "OWNCLOUD_SCHEDULED_AGENT_PULL",
     "ENVIRONMENT_ID",
     # FR-4/FR-5 (BRD Shared-State-API): daemon auth token (a secret,
     # loaded like the MIND_AWS_* scoped-credential family) + the opt-in
@@ -732,6 +736,7 @@ def _start_owncloud_sync_thread(project_root: Path, shutdown: "threading.Event")
         # A random phase for the pull counter: the first pull falls on cycle 1..pull_every,
         # so daemons restarted together do not all scan the store on the same cycle.
         cycle = rng.randrange(pull_every) if pull_every else 0
+        delivery_next = 0  # the agent the next delivery pass starts at ()
         swept = 0  # passes done; the first and every exact_every-th after it ask every file
         parked = False
         while not shutdown.is_set():
@@ -854,6 +859,39 @@ def _start_owncloud_sync_thread(project_root: Path, shutdown: "threading.Event")
                 except Exception as e:  # noqa: BLE001 — pull must never kill the thread
                     print(f"[owncloud-pull] pull-sweep error (retry next cycle): {e}",
                           file=sys.stderr)
+                # : agent files travel through the store, not git. Pull one
+                # agent this box does not hold per pull cycle (a whole agent takes
+                # about a minute), then fold the skill-ledger shards into the
+                # ledgers of the agents it does hold.
+                try:
+                    dstats = owncloud_sync.pull_agents_not_held(
+                        get_backend(), budget_s=0, start=delivery_next)
+                    delivery_next = dstats.get("next", delivery_next)
+                    if dstats.get("pulled") or dstats.get("errors") or dstats.get("agent_errors"):
+                        print(f"[owncloud-delivery] {','.join(dstats.get('agents') or [])}: "
+                              f"pulled {dstats.get('pulled', 0)}, "
+                              f"git-replaced {dstats.get('git_replaced', 0)}, "
+                              f"local-change-skip {dstats.get('local_change_skipped', 0)}, "
+                              f"errors {dstats.get('errors', 0)}"
+                              + (f", failed {dstats['agent_errors']}" if dstats.get("agent_errors") else ""),
+                              file=sys.stderr)
+                except Exception as e:  # noqa: BLE001 — delivery must never kill the thread
+                    print(f"[owncloud-delivery] error (retry next cycle): {e}", file=sys.stderr)
+                try:
+                    fstats = owncloud_sync.fold_skill_ledgers_held(get_backend())
+                    if fstats.get("added"):
+                        print(f"[skill-ledger-fold] added {fstats['added']} row(s)", file=sys.stderr)
+                except Exception as e:  # noqa: BLE001 — collection must never kill the thread
+                    print(f"[skill-ledger-fold] error (retry next cycle): {e}", file=sys.stderr)
+                try:
+                    xstats = owncloud_sync.intake_experience_relay_held(get_backend())
+                    if xstats.get("added") or xstats.get("errors"):
+                        print(f"[experience-relay] registered {len(xstats['added'])}"
+                              + (f" ({', '.join(xstats['added'][:5])})" if xstats["added"] else "")
+                              + (f", failed {xstats['errors'][:3]}" if xstats["errors"] else ""),
+                              file=sys.stderr)
+                except Exception as e:  # noqa: BLE001 — collection must never kill the thread
+                    print(f"[experience-relay] error (retry next cycle): {e}", file=sys.stderr)
             elapsed = time.monotonic() - t0
             if shutdown.wait(timeout=_jittered_wait(interval, elapsed, rng)):
                 break

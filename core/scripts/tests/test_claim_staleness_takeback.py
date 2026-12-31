@@ -37,10 +37,13 @@ import urllib.request
 from datetime import datetime, timedelta
 from pathlib import Path
 
+import pytest
+
 SCRIPT_DIR = Path(__file__).resolve().parent
 CORE_SCRIPTS = SCRIPT_DIR.parent
 sys.path.insert(0, str(CORE_SCRIPTS))
 
+import coordination_merge as cm  # noqa: E402
 from _daemon_fixture import DaemonFixture  # noqa: E402
 
 
@@ -425,6 +428,77 @@ def test_orphan_sid_own_sid_idempotent():
                 "own re-claim keeps its own sid")
             assert _read_ledger(world) == [], (
                 "own-sid re-claim must not audit a take-back")
+
+
+# --- An ended claim leaves a trace () ----------------------------
+# Every machine works on its own copy of the store and the merge lets the OLDER of
+# two live claims stand. A claim that ended without a trace therefore came back:
+# measured 2026-12-27, a claim of 07:15:27, released two hours before, replaced a
+# claim of 11:07:36 within five seconds. Each way to end a claim that leaves the goal
+# open now lists it in `displaced_claims`, with `ended`. These tests go through the
+# real endpoints, then merge the record with a copy taken before the claim ended.
+# The merge rules alone are pinned in test_claim_merge_invariant.py.
+
+FIRST_SID = "11111111-aaaa-bbbb-cccc-111111111111"
+
+
+def _post(port: int, agent: str, call: str) -> None:
+    req = urllib.request.Request(
+        f"http://127.0.0.1:{port}/v1/aspirations/{call}", data=b"", method="POST")
+    req.add_header("X-Mind-Agent", agent)
+    req.add_header("X-Mind-Override-All", "test-fixture")
+    with urllib.request.urlopen(req, timeout=30) as resp:
+        assert resp.status == 200
+
+
+@pytest.mark.parametrize("ended, age, recurring, call", [
+    ("release", 1, False, f"release?id=g-200-01&source=world&sid={FIRST_SID}"),
+    ("recurring-close", 1, True, f"complete-by?goal_id=g-200-01&agent_name=bravo&source=world&sid={FIRST_SID}"),
+    ("take-back", 30, False, None),  # past every expiry: the next claim takes it back
+])
+def test_an_old_copy_cannot_bring_an_ended_claim_back(ended, age, recurring, call):
+    claimed_at = _ago(age)
+    with tempfile.TemporaryDirectory() as tmpd:
+        world = _make_world(Path(tmpd), claimed_by="bravo", claimed_at=claimed_at,
+                            claimed_by_sid=FIRST_SID, recurring=recurring,
+                            interval_hours=24 if recurring else None)
+        old_copy = _find_goal(world, "g-200-01")
+        with DaemonFixture(world, agent="alpha") as df:
+            if call:
+                _post(df.port, "bravo", call)
+                assert "claimed_by_sid" not in _find_goal(world, "g-200-01")
+            _post(df.port, "alpha", f"claim?id=g-200-01&agent=alpha&sid={CLAIMER_SID}"
+                                    "&allow_early=test-fixture")
+        new = _find_goal(world, "g-200-01")
+    assert new["claimed_by_sid"] == CLAIMER_SID, new
+    assert new.get("displaced_claims") == [
+        {"sid": FIRST_SID, "claimed_at": claimed_at, "ended": ended}]
+    for merged in (cm._merge_goal(new, old_copy), cm._merge_goal(old_copy, new)):
+        assert merged["claimed_by_sid"] == CLAIMER_SID, (
+            "a copy that never saw the first claim end put it back over the new one")
+        assert merged["claimed_by"] == "alpha"
+
+
+def test_the_list_keeps_the_five_newest_ended_claims():
+    with tempfile.TemporaryDirectory() as tmpd:
+        world = _make_world(Path(tmpd))
+        with DaemonFixture(world, agent="alpha") as df:
+            for n in range(1, 7):
+                sid = f"{n}{CLAIMER_SID[1:]}"
+                _post(df.port, "alpha", f"claim?id=g-200-01&agent=alpha&sid={sid}")
+                _post(df.port, "alpha", f"release?id=g-200-01&source=world&sid={sid}")
+        listed = _find_goal(world, "g-200-01")["displaced_claims"]
+    assert [e["sid"][0] for e in listed] == ["2", "3", "4", "5", "6"]
+
+
+def test_a_claim_without_a_session_is_released_without_an_entry():
+    """Such an entry could not name one claim, so none is written."""
+    with tempfile.TemporaryDirectory() as tmpd:
+        world = _make_world(Path(tmpd), claimed_by="bravo", claimed_at=_ago(1))
+        with DaemonFixture(world, agent="alpha") as df:
+            _post(df.port, "bravo", f"release?id=g-200-01&source=world&sid={FIRST_SID}")
+        g = _find_goal(world, "g-200-01")
+    assert "claimed_by" not in g and "displaced_claims" not in g, g
 
 
 if __name__ == "__main__":

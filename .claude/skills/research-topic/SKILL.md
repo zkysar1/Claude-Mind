@@ -205,8 +205,9 @@ After writing content, check growth triggers:
 ```
 # One call makes the id, writes the .md, adds the row via experience-add.sh and reads
 # it back. Each --anchor names a body section holding a verbatim quote (verbatim anchors).
-# Exit 0 landed (stdout "id" is the experience_id); 4 no_claim: the .md travels, do no
-# more; 3 not landed: say so. Drop --goal when there is no goal.
+# Exit 0 landed (stdout "id" is the experience_id); 4 no_claim: relayed to the claim
+# holder (stdout "detail" says if it was not), do no more; 3 not landed: say so. Drop
+# --goal when there is no goal.
 Bash: experience-record.sh --type research --slug "{topic}" --category "{topic-category}" \
         --summary "Research on {topic}: {key finding summary}" --goal "{goal.id}" \
         --nodes "{target-node-key}" --anchor key-finding-1 --anchor key-finding-2 --body-file - <<'EXP'

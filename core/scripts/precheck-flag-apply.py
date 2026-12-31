@@ -44,7 +44,7 @@ from pathlib import Path
 SCRIPT_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPT_DIR))
 
-OPEN = "pending,in-progress"
+OPEN = "candidate,pending,in-progress,blocked"  # these goals park at birth, and the accuracy title holds a number
 CYCLE_SHAPE = {
     "repeated_failure": ("its recent goals keep failing in the same way",
                          "Find the shared cause of the repeated failures before filing more goals here."),

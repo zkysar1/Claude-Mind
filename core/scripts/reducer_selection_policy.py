@@ -56,6 +56,7 @@ from typing import Optional
 from _dt import parse_naive_iso  # shared tzinfo-stripping naive-ISO parse ()
 from pull_signal_producer import live_age_hours  # the ONE liveness rule for a pull_signal ()
 import _reopen_stamp  # the ONE reader of a goal's reopen stamp, shared with coordination_merge ()
+from gates.net_backoff import named_moments  # the moments a hold in words names ()
 from gates.stored_waits import UNMET_AT_STORE  # the writer's mark on a wait that was shut when stored
 
 #: Roles this module distinguishes. UNKNOWN is a first-class answer, not an
@@ -683,6 +684,11 @@ def goal_not_due_release_at(goal, now: datetime.datetime, *, pull_enabled: bool 
     block, or one that is not a dict, reads as having no stored waits, because the daemon calls this
     inside the write lock and a raise there would fail the clear.
 
+    A moment that the goal's hold in words names (`precondition_unmet: ... net <time>`) is the
+    releaser's own time gate too, so it is read beside deferred_until (g-353-13847): the selector's
+    defer arm keeps the goal while it is ahead. A clear takes the words away before it asks here, so
+    it still finds the hold and ends it with its stamp.
+
     A recurring goal reads as carrying a live pull_signal when `pull_enabled` and
     pull_signal_producer.live_age_hours find its own signal live within `pull_max_age_hours`:
     the one liveness rule, on the two inputs the selector's hour gate and
@@ -696,10 +702,11 @@ def goal_not_due_release_at(goal, now: datetime.datetime, *, pull_enabled: bool 
         sig = goal.get("pull_signal")
         if live_age_hours(sig, now, pull_max_age_hours) is not None:
             pull_set_at = _parse_ts(sig.get("set_at"))
+    until = [t for t in (_parse_ts(goal.get("deferred_until")), *named_moments(goal.get("defer_reason"))) if t]
     return latest_not_due_release_at(
         goal.get("release_negatives"), now,
         recurring=bool(goal.get("recurring")),
-        deferred_until=goal.get("deferred_until"),
+        deferred_until=max(until).isoformat() if until else None,
         preconditions=verification.get("preconditions") if isinstance(verification, dict) else None,
         pull_signal_set_at=pull_set_at,
         reopened_at=_parse_ts(_reopen_stamp.read(goal)))

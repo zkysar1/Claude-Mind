@@ -1,7 +1,7 @@
 # Rationale: Worker-Closure Sampling Audit
 
 Referenced from `.claude/skills/aspirations-complete-review/SKILL.md` Phase 7.7.
-Why the reducer samples worker closures at all, why it sits after Phase 7.6, and why
+Why the reducer samples worker closures at all, why it sits after Phase 7.5, and why
 its checks are deliberately narrow.
 
 ## Why the audit exists
@@ -49,7 +49,7 @@ than discarded. It also splits Q4 out into a tri-state, because the sampler exit
 0 for both `pass` and `skipped` and the recorded key was a bool: see
 `verify-check-unevaluatable.md` § Q4 Trap 3.
 
-## Why it sits after Phase 7.6 rather than inside Phase 7.5
+## Why it sits after Phase 7.5 rather than inside it
 
 Phase 7.5 is where goal data is already gathered, so 7.5 looks like the natural home.
 It is the wrong one. Phase 7.4's success path ends `PROCEED to Phase 7.5.9`, vaulting
@@ -59,7 +59,7 @@ most worth auditing (an aspiration closed on trailing-blocked goals). guard-1843
 this as the default outcome of the normal editing motion rather than a typo: each
 earlier phase still points where it was correct when written.
 
-After Phase 7.6 both routes have converged — the normal 7.5 walk and the 7.4 → 7.5.9
+After Phase 7.5 both routes have converged — the normal 7.5 walk and the 7.4 → 7.5.9
 jump — and neither can bypass it. Anyone adding a Phase 7.8 inherits the same
 obligation: audit every continuation pointer in the chain, not just the one above.
 

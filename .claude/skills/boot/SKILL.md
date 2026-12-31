@@ -66,15 +66,14 @@ Run: bash core/scripts/commons-primer.sh birth  # never aborts; first entry per 
 ## Phase -1.5: Session Temp Cleanup (advisory)
 
 Surface orphan files in `agents/<agent>/session/` so the agent can register them in the
-manifest or file a Maintain goal. This phase does NOT delete — the single source
+manifest. This phase does NOT delete — the single source
 of truth for "what belongs in session/" is `core/config/session-manifest.yaml`,
 and `/start --recover` handles actual cleanup via `session-manifest-clear.sh`.
 
 ```
 Bash: session-desync-check.sh
-# Advisory only — does NOT delete. On [info] orphan warnings, invoke
-# /create-aspiration from-followup with the filename + writer + proposed
-# recovery_action, or file a Maintain goal if the file is non-framework.
+# Advisory only — does NOT delete. On an [info] orphan warning, find what writes the file and
+# add its entry (path, writer, recovery_action) to that manifest now: a few lines, no goal.
 ```
 
 ## Phase -1: Persona Activation

@@ -1,34 +1,26 @@
 #!/usr/bin/env python3
-"""audit_open_coverage.py — the open-audit coverage rule shared by the two
-Investigate-filing precheck lanes (g-115-11720):
-
-  - defer-drift-check.py        (aspirations-precheck Phase 0.5b.10)
-  - reason-less-blocked-check.py (aspirations-precheck Phase 0.5b.11)
+"""audit_open_coverage.py — the open-audit coverage rule of the precheck lane that
+files an audit Investigate (g-115-11720): reason-less-blocked-check.py
+(aspirations-precheck Phase 0.5b.11).
 
 THE DEFECT THIS CARRIES THE FIX FOR
 -----------------------------------
-Both lanes file ONE deduplicated audit Investigate keyed by a stable
-origin_signal ("investigate:defer-drift-audit" /
-"investigate:reason-less-blocked-audit"). That key names the CLASS of
-violation, not its members — the members are recorded in the record's
-title/description at filing time. The old dedup (0.5b.10: an LLM prose
-"existing is empty" check; 0.5b.11: `_find_open_audit` returning ANY open
-audit with the key) therefore skipped a fresh filing while ANY open
+The lane files ONE deduplicated audit Investigate keyed by a stable
+origin_signal ("investigate:reason-less-blocked-audit"). That key names the
+CLASS of violation, not its members — the members are recorded in the record's
+title/description at filing time. The old dedup (`_find_open_audit` returning
+ANY open audit with the key) therefore skipped a fresh filing while ANY open
 class-keyed audit existed — even one that named none of the goals currently
-flagged. Measured consequence (g-115-11720): g-115-5132, opened 2026-08-06,
-held the defer-drift key for 55 days while 9 drift reports from 3 agents
-folded into it, 0 re-gates ran against it, its title still named g-350-36
-(a goal that appears in none of the 2,294 metrics runs since 2026-08-25),
-and drifted goals stayed flagged for up to 518 h. Same latch measured on
-the reason-less lane (g-115-3068, opened ~67 days, unclaimed, no appends).
+flagged. Measured consequence (g-115-11720): one audit opened on 2026-08-06
+held a sibling lane's key for 55 days (g-115-5132), and g-115-3068 held this
+lane's for ~67 days, unclaimed, with no appends.
 
-THE RULE (one function, both lanes)
------------------------------------
+THE RULE
+--------
 An open audit (origin_signal == the lane's key, status pending/in-progress/
 candidate) COVERS a flagged goal IFF the goal's id appears in the audit's NAMING
-SURFACE — its title or description (the two surfaces every filer in this
-family writes the ids into; both lanes name each affected id there by
-construction). Coverage is PER MEMBER, so:
+SURFACE — its title or description (the two surfaces a filer writes the ids
+into, by construction). Coverage is PER MEMBER, so:
 
   - an open audit that names some of the current set covers exactly those;
     the rest are UNCOVERED and get a fresh filing;
@@ -38,7 +30,7 @@ construction). Coverage is PER MEMBER, so:
   - every current id covered -> no filing (the idempotent skip the old
     dedup existed for is preserved, not replaced).
 
-The lanes file at most ONE fresh audit per run, naming exactly the
+The lane files at most ONE fresh audit per run, naming exactly the
 uncovered ids — the same single-audit spirit, minus the fold.
 
 FAIL-CLOSED ON AN UNREADABLE SURFACE (guard-487 posture, unchanged): an
@@ -58,14 +50,13 @@ listing-only reading: an id is named iff it appears as a standalone token
 token edges). An incidental PROSE citation of an id in an audit's text
 (lineage, a fix reference) therefore covers at most that EXACT id — never
 a prefix sibling — and a cover is conservative by design (it suppresses a
-filing; a cross-box duplicate never self-heals). The lanes still keep the
+filing; a cross-box duplicate never self-heals). The lane still keeps the
 member LISTING (title + per-member lines) as the authoritative surface and
-keep incidental citations to a minimum.
+keeps incidental citations to a minimum.
 
 This module is pure (no I/O, no daemon): it takes the goal dicts the lane
 already read and returns the uncovered ones, so the full rule is
-unit-testable with synthetic goals — the same testable-pure-helper shape as
-defer-drift-check._classify_drift.
+unit-testable with synthetic goals.
 """
 
 from __future__ import annotations
@@ -78,7 +69,7 @@ import re
 # set that stops at pending/in-progress cannot see it — the lane then refiles a
 # duplicate audit on every run (measured 2026-10-06: 13 candidate audits for 3
 # drift events, 0 pending). reason-less-blocked-check.NON_TERMINAL_OPEN is this
-# constant, imported, so the two lanes cannot drift apart.
+# constant, imported.
 OPEN_STATUSES = ("pending", "in-progress", "candidate")
 
 
@@ -98,8 +89,8 @@ def open_audits(all_goals, origin_signal):
 
 def naming_surface(audit_goal):
     """The text in which an audit records its members: title + description,
-    lowercased and concatenated. Both filers in this family write every
-    affected goal id into this surface at filing time."""
+    lowercased and concatenated. The filer writes every affected goal id
+    into this surface at filing time."""
     g = audit_goal or {}
     return " ".join(
         (g.get("title") or "", g.get("description") or "")

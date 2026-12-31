@@ -31,9 +31,11 @@ Scenarios:
  24. A non-store overlap routes to clear-leftovers, never to the store commit
  25. A dirty experiential index origin/main also rewrote (g-378-19573): the printed commit lets start finish with the
      newer copy; without the route start offers only the escalation
+ 26. A rebase left in the checkout → start clears it: under a branch it goes on to the merge; stopped half way it
+     keeps the tree and exits 1 naming the switch back; an autostash is kept; a git am is left alone
 
 Guards exercised:
-  - guard-1023: merge, never rebase (verified: no 'rebase' in any test stdout/stderr)
+  - guard-1023: merge, never rebase (verified: no 'rebase' in a normal run's stdout/stderr; 26 only ever quits one)
   - guard-5768: carrier ref resolved via ls-remote (the script does this internally)
 """
 from __future__ import annotations
@@ -669,6 +671,113 @@ def test_start_while_merge_in_progress_refused(tmp_path):
 
     # origin/main unchanged.
     assert _origin_main_sha(origin) == main_before
+
+
+# --------------------------------------------------------------------------- #
+# A rebase left in the checkout: start clears it (the deny list refuses the quit to a Body)
+# --------------------------------------------------------------------------- #
+REBASES = [("pull", "--rebase", "origin", "main"), ("rebase", "--apply", "origin/main")]
+
+
+def _stopped_rebase(tmp_path, how):
+    """This Body's fix and a peer's edit touch one line; a rebase onto origin/main stops there."""
+    origin, worker = _setup_repos(tmp_path)
+    _commit_file(worker, "core/scripts/dup.sh", "echo worker\n", "worker: dup.sh")
+    own = _tip(worker)
+    _advance_main_on_origin(origin, tmp_path, "core/scripts/dup.sh", "echo main\n", "main: dup.sh")
+    _must(worker, "fetch", "-q", "origin")
+    assert _git(worker, *how).returncode != 0, "setup: the rebase did not stop"
+    assert _git(worker, "symbolic-ref", "-q", "HEAD").returncode != 0, "setup: HEAD is not detached"
+    return worker, own
+
+
+def _rebase_left(worker):
+    return any((_gitdir(worker) / d).exists() for d in ("rebase-merge", "rebase-apply"))
+
+
+@pytest.mark.parametrize("how", REBASES)
+def test_start_clears_a_rebase_left_under_a_branch_and_goes_on(tmp_path, how):
+    worker, own = _stopped_rebase(tmp_path, how)
+    _must(worker, "checkout", "-q", "-f", "main")
+    assert _rebase_left(worker)
+
+    r = _run_own_merge(worker, "start")
+
+    assert "cleared the rebase left in this checkout" in r.stderr, r.stderr
+    assert not _rebase_left(worker)
+    assert r.returncode == 2 and "core/scripts/dup.sh" in r.stderr, r.stderr  # the merge it was asked for
+    assert _tip(worker) == own
+
+
+@pytest.mark.parametrize("how", REBASES)
+def test_start_clears_a_stopped_rebase_keeps_the_tree_and_names_the_way_back(tmp_path, how):
+    worker, own = _stopped_rebase(tmp_path, how)
+    dup = worker / "core/scripts/dup.sh"
+    dup.write_text("echo half resolved\n", encoding="utf-8", newline="\n")
+    before = _tip(worker), _must(worker, "ls-files", "-s")
+
+    r = _run_own_merge(worker, "start")
+
+    assert r.returncode == 1 and not _rebase_left(worker), r.stderr
+    assert (_tip(worker), _must(worker, "ls-files", "-s")) == before
+    assert dup.read_text(encoding="utf-8") == "echo half resolved\n"
+    assert _tip(worker, "refs/heads/main") == own
+    named = re.search(r"^\[worker-own-merge\] +(git switch -f main)\b", r.stderr, re.M)
+    assert named, r.stderr
+    # A second start without the switch must not publish the detached HEAD, which lacks this Body's commit.
+    for resolved in (False, True):
+        if resolved:
+            _must(worker, "add", "-A")
+            _must(worker, "commit", "-q", "-m", "resolved on the detached HEAD")
+        r2 = _run_own_merge(worker, "start")
+        assert r2.returncode == 1 and "HEAD is detached" in r2.stderr, r2.stderr
+        assert "commits HEAD lacks are on: main;" in r2.stderr, r2.stderr
+        slot = _git(tmp_path / "origin.git", "rev-parse", "-q", "--verify", "refs/workers/test-agent/sid-001")
+        assert slot.returncode != 0, "the detached HEAD reached the carrier slot"
+    # The way back it names works, and the next start reaches the merge.
+    _must(worker, *named.group(1).split()[1:])
+    r = _run_own_merge(worker, "start")
+    assert r.returncode == 2 and _tip(worker) == own, r.stderr
+
+
+def test_start_keeps_the_autostash_of_the_rebase_it_clears(tmp_path):
+    origin, worker = _setup_repos(tmp_path)
+    _commit_file(worker, "core/scripts/dup.sh", "echo worker\n", "worker: dup.sh")
+    _advance_main_on_origin(origin, tmp_path, "core/scripts/dup.sh", "echo main\n", "main: dup.sh")
+    (worker / "base.txt").write_text("an uncommitted line\n", encoding="utf-8", newline="\n")
+    assert _git(worker, "pull", "--rebase", "--autostash", "origin", "main").returncode != 0
+
+    r = _run_own_merge(worker, "start")
+
+    assert r.returncode == 1 and "autostash is now on the stash list" in r.stderr, r.stderr
+    assert "an uncommitted line" in _must(worker, "stash", "show", "-p", "stash@{0}")
+
+
+def test_start_refuses_a_detached_head_and_a_new_branch_is_a_way_on(tmp_path):
+    origin, worker = _setup_repos(tmp_path)
+    _must(worker, "checkout", "-q", "--detach")
+    _commit_file(worker, "core/scripts/own.sh", "echo worker\n", "worker: own.sh, on no branch")
+    _advance_main_on_origin(origin, tmp_path, "core/scripts/dup.sh", "echo main\n", "main: dup.sh")
+    own = _tip(worker)
+
+    r = _run_own_merge(worker, "start")
+    assert r.returncode == 1 and "HEAD is detached" in r.stderr and "are on: none;" in r.stderr, r.stderr
+    assert _tip(worker) == own
+
+    _must(worker, "switch", "-q", "-c", "kept")
+    r = _run_own_merge(worker, "start")
+    assert r.returncode == 0 and "OWN-MERGE CLEAN" in r.stderr, r.stderr
+    assert _carrier_sha(origin) == _tip(worker, "refs/heads/kept") and _is_ancestor(worker, own, "HEAD")
+
+
+def test_start_leaves_a_git_am_alone(tmp_path):
+    _, worker = _setup_repos(tmp_path)
+    applying = _gitdir(worker) / "rebase-apply" / "applying"
+    applying.parent.mkdir()
+    applying.write_text("", encoding="utf-8")
+    r = _run_own_merge(worker, "start")
+    assert r.returncode == 1 and "git am is in progress" in r.stderr, r.stderr
+    assert applying.exists()
 
 
 # --------------------------------------------------------------------------- #

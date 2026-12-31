@@ -2,8 +2,9 @@
 """Assistant-turn liveness probe for recovery-gate Path D ().
 
 Reports whether the bound agent's runner session emitted an assistant turn
-recently, read from the Claude Code session transcript at
-``~/.claude/projects/<dashified-project-root>/<sid>.jsonl`` — or, when that is
+recently, read from the Claude Code session transcript ``<sid>.jsonl`` in any of
+this machine's Claude Code settings folders (``_claude_records``: a seat can have
+one of its own) — or, when that is
 absent and the runner is a zakcode session, from the zakcode session document
 ``<zakcode-home>/sessions/<sid>.json`` (see ``zakcode_session_doc``; the sid is
 the same in both stores). Absence in BOTH is the off-box case below.
@@ -75,6 +76,7 @@ from pathlib import Path
 SCRIPT_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPT_DIR))
 
+from _claude_records import find_records  # noqa: E402
 from _paths import AGENT_DIR, PROJECT_ROOT  # noqa: E402
 from _dt import parse_naive_iso  # noqa: E402 -- guard-1398 SSOT, never raises
 
@@ -140,17 +142,13 @@ def fresh_threshold_minutes():
     return DEFAULT_FRESH_MINUTES
 
 
-def default_transcripts_dir(project_root):
-    """``~/.claude/projects/<dashified-project-root>``.
-
-    Claude Code dashifies the absolute project path (``/opt/ayoai-mind`` ->
-    ``-opt-ayoai-mind``). Same convention aspirations-rejection-audit.py uses;
-    kept as a local helper rather than imported because that module's filename
-    is hyphenated and importing it by path to reach one 3-line function would
-    cost more than it saves.
-    """
-    dashified = str(project_root).replace("/", "-").replace("\\", "-")
-    return Path(os.path.expanduser("~/.claude/projects")) / dashified
+def claude_record(sid, transcripts_dir=None):
+    """The Claude Code transcript of ``sid`` on this machine, or None. Of several copies (a seat that
+    was moved to another settings folder) the last written one: a live session writes to that one."""
+    if transcripts_dir:
+        path = Path(transcripts_dir) / ("%s.jsonl" % sid)
+        return path if path.is_file() else None
+    return next(iter(find_records(sid)), None)
 
 
 def zakcode_session_doc(sid, project_root, zakcode_home=None):
@@ -288,10 +286,9 @@ def check(agent_dir=None, transcripts_dir=None, now=None, threshold=None, zakcod
         return out, 1
     out["session_id"] = sid
 
-    tdir = Path(transcripts_dir) if transcripts_dir else default_transcripts_dir(PROJECT_ROOT)
-    transcript = tdir / ("%s.jsonl" % sid)
+    transcript = claude_record(sid, transcripts_dir)
     reader = newest_assistant_timestamp
-    if not transcript.is_file():
+    if transcript is None:
         # A zakcode runner keeps its transcript in a different store on THIS box;
         # only when that is absent too is the runner not here.
         zdoc = zakcode_session_doc(sid, PROJECT_ROOT, zakcode_home)
@@ -299,7 +296,6 @@ def check(agent_dir=None, transcripts_dir=None, now=None, threshold=None, zakcod
             # The common cross-box case: this agent's runner is not on this machine.
             # Absence is not liveness -- do NOT suppress (see module docstring).
             out["verdict"] = "no_transcript"
-            out["transcript"] = str(transcript)
             return out, 1
         transcript = zdoc
         reader = newest_assistant_timestamp_zakcode

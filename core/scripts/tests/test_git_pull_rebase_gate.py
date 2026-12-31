@@ -211,8 +211,8 @@ def test_override_empty_justification_denied(tmp_path):
 
 
 def test_override_rebase_quit_repair_path_denied_without_override(tmp_path):
-    # `git rebase --quit` still matches the mechanism class; the repair path
-    # documented in the rule uses it, so it must route through the override.
+    # `git rebase --quit` still matches the mechanism class; the rule sends
+    # the repair through worker-own-merge.sh start, which runs the quit itself.
     out = _run("git rebase --quit")
     assert _is_deny(out)
 

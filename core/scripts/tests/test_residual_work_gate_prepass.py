@@ -1,18 +1,16 @@
 """Pins residual-work-gate.py, the residual-work gate's read-only twin ().
 
 THE DEFECT: do_verify ran the residual-work gate only inside the status write, after the domain suite
-(up to 25 min), and that write files a carrier goal when it refuses (Layer D), so the gate could not simply
-be called early: a pre-check that filed one would mint a twin on every attempt. A refusal therefore cost the
-whole suite, and the retry paid it again (measured: 1261 s on one close, 1500 s twice on another, 13 m 45 s
-on the retry of a third).
+(up to 25 min). A refusal therefore cost the whole suite, and the retry paid it again (measured: 1261 s on
+one close, 1500 s twice on another, 13 m 45 s on the retry of a third).
 
 THE CONTRACT PINNED HERE:
   1. It refuses exactly when the write-time gate would: the same gates.residual_work.evaluate, the same
      arguments the daemon and its CLI twin pass it (an AST test pins the keyword set at all three call
      sites), the queues parsed in file order, the goal found the way the write finds it, and the note the
      write will carry (--outcome-note-file replaces the record's note; otherwise the record's).
-  2. It is read-only: both queue files are byte-identical after a refusal, and no carrier goal or override
-     row is written. That is outcome 2 of the goal, and the reason the twin exists.
+  2. It is read-only: both queue files are byte-identical after a refusal, and no goal or override row is
+     written. That is outcome 2 of the goal.
   3. --pre-pass refuses on rc 3 with the text on stderr and one JSON line on stdout, logs the refusal, and
      prints and logs nothing otherwise; the dry run (no flag) prints its verdict whatever it is and is not a
      firing. A fault says so on stderr in both modes and never refuses.
@@ -43,7 +41,7 @@ GATE = CORE_SCRIPTS / "residual-work-gate.py"
 GATE_ID = "residual-work-gate"
 NOTE_BAD = "Done. A follow-up is needed for the retry path."
 NOTE_CITES = "Done. The follow-up is carried by g-9-2."
-# The same claim inside an OUTCOME row: only a live carrier answers it ( item 2).
+# The same claim inside an OUTCOME row.
 NOTE_CITES_IN_ROW = "OUTCOME 1: NOT MET \u2014 The follow-up is carried by g-9-2.\n\nDone."
 
 
@@ -80,7 +78,7 @@ def _write_time(world: list, agent: list, note: str) -> dict:
     """What the status write's gate decides on these queues: the daemon's own call."""
     return evaluate(goal_id="g-9-1", outcome_note=note, override=None,
                     items=json.loads(json.dumps(world)), other_items=json.loads(json.dumps(agent)),
-                    world_dir=None, agent_name="", goal_priority="MEDIUM", goal_category="c")
+                    world_dir=None, agent_name="")
 
 
 # ─── 1. refusal, and nothing written ──────────────────────────────────────
@@ -94,8 +92,8 @@ def test_a_note_naming_a_follow_up_with_no_carrier_is_refused_and_files_nothing(
     assert [d["decision"] for d in _json_lines(pre.stdout)] == ["block"]
     assert _firings(tmp_path, GATE_ID) == ["block"]
     assert _write_time(world, [], NOTE_BAD)["would_block"] is True, "the write refuses the same note"
-    # Outcome 2: the twin writes nothing. Both queues are byte-identical, no carrier goal was filed
-    # (the write's Layer D would have added one), and the override ledger was never opened.
+    # Outcome 2: the twin writes nothing. Both queues are byte-identical, no goal was filed, and the
+    # override ledger was never opened.
     before = _sha(tmp_path / "world.jsonl", tmp_path / "agent.jsonl")
     again = _gate(tmp_path, world, [], "--pre-pass")
     assert again.returncode == 3
@@ -118,27 +116,14 @@ def test_pre_pass_is_silent_on_a_pass_and_the_dry_run_prints_its_verdict(tmp_pat
 
 # ─── 2. the carriers, in both queues ──────────────────────────────────────
 
-@pytest.mark.parametrize("status,blocks", [("pending", False), ("in-progress", False),
-                                           ("completed", True), ("candidate", False),
-                                           ("skipped", True)])
-def test_only_a_live_or_candidate_cited_carrier_lifts_a_free_text_refusal(tmp_path, status, blocks):
-    world = [_asp("asp-9", _goal(note=NOTE_CITES), _goal("g-9-2", status=status))]
+@pytest.mark.parametrize("note", [NOTE_CITES, NOTE_CITES_IN_ROW], ids=["free-text", "outcome-row"])
+@pytest.mark.parametrize("status,blocks", [("pending", False), ("in-progress", False), ("blocked", False),
+                                           ("candidate", False), ("completed", True), ("skipped", True)])
+def test_any_open_cited_goal_lifts_the_refusal_and_a_finished_one_does_not(tmp_path, status, blocks, note):
+    world = [_asp("asp-9", _goal(note=note), _goal("g-9-2", status=status))]
     pre = _gate(tmp_path, world, [], "--pre-pass")
     assert (pre.returncode == 3) == blocks, pre.stdout + pre.stderr
-    assert (pre.returncode == 3) == _write_time(world, [], NOTE_CITES)["would_block"]
-
-
-@pytest.mark.parametrize("status,blocks", [("pending", False), ("in-progress", False),
-                                           ("completed", True), ("candidate", True),
-                                           ("skipped", True)])
-def test_only_a_live_cited_carrier_lifts_an_outcome_row_refusal(tmp_path, status, blocks):
-    world = [_asp("asp-9", _goal(note=NOTE_CITES_IN_ROW), _goal("g-9-2", status=status))]
-    pre = _gate(tmp_path, world, [], "--pre-pass")
-    assert (pre.returncode == 3) == blocks, pre.stdout + pre.stderr
-    assert (pre.returncode == 3) == _write_time(world, [], NOTE_CITES_IN_ROW)["would_block"]
-    if status == "candidate":
-        assert "Cited carrier(s) in status candidate: g-9-2" in pre.stderr
-        assert "groom-verdict.sh --goal g-9-2 --verdict promote --source world" in pre.stderr
+    assert (pre.returncode == 3) == _write_time(world, [], note)["would_block"]
 
 
 def test_a_carrier_nothing_holds_is_not_live(tmp_path):

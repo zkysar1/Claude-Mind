@@ -891,7 +891,7 @@ _ip_seat_publish() {  # $1 = assistant | worker
         if [ -e "$GITDIR/rebase-apply/applying" ]; then
           _state=am; _fix="git am --continue, or git am --quit"
         else
-          _state=rebase; _fix="GIT_PULL_REBASE_OVERRIDE=\"<why>\" git rebase --quit (.claude/rules/git-pull-rebase.md rule 3; the gate refuses it without the override)${_from:+, then git switch -f ${_from#refs/heads/}, which still holds the commits the rebase started from}"
+          _state=rebase; _fix="bash core/scripts/worker-own-merge.sh start, which clears the rebase and keeps HEAD (.claude/rules/git-pull-rebase.md rule 3)${_from:+, then git switch -f ${_from#refs/heads/}, which still holds the commits the rebase started from}"
         fi;;
       *)
         _state=detached; _fix="git switch -c <name> (HEAD, the index and the working tree stay as they are)"
@@ -1137,15 +1137,24 @@ fi
 
 # Need the origin tracking ref to compute lag. First push must be manual/-u.
 UPSTREAM="origin/$BRANCH"
+_IP_NO_REF=0
 if ! git -C "$REPO" rev-parse --verify "$UPSTREAM" >/dev/null 2>&1; then
-  log "no $UPSTREAM ref — do the first push manually (git push -u origin $BRANCH); skip"
-  soft_exit 0
+  # A worker takes origin/main on any branch (, below) and publishes to its own carrier
+  # ref, so neither needs this ref. Ending here left a worker machine on a branch it had never pushed
+  # without main for 21 hours, 77 runs in a row (, 2026-12-25/26). The tick still ends here.
+  if [ "$BRANCH" != "main" ] && [ "$WORKER_MAIN_INTEGRATE" = 1 ] && [ "$FF_ONLY" != 1 ] \
+     && { [ "$PUSH_WORKER_REF" = 1 ] || { [ "$NO_PUSH" = 1 ] && [ "${BODY_ROLE:-}" = worker ]; }; }; then
+    _IP_NO_REF=1
+  else
+    log "no $UPSTREAM ref — do the first push manually (git push -u origin $BRANCH); skip"
+    soft_exit 0
+  fi
 fi
 
 # --- Fetch (throttled, fail-soft) -------------------------------------------
 # Keep this machine CURRENT with commits pushed from other machines. Stateless
 # throttle: FETCH_HEAD mtime is the last-fetch timestamp (no extra state file).
-if [ "$NO_FETCH" -eq 0 ] && [ "$DRY_RUN" -eq 0 ]; then
+if [ "$NO_FETCH" -eq 0 ] && [ "$DRY_RUN" -eq 0 ] && [ "$_IP_NO_REF" -eq 0 ]; then
   FETCH_DUE=1
   FETCH_HEAD="$GITDIR/FETCH_HEAD"
   if [ "$FETCH_INTERVAL_MIN" -gt 0 ] 2>/dev/null && [ -f "$FETCH_HEAD" ]; then
@@ -1200,6 +1209,9 @@ if [ "$PUSH_WORKER_REF" = 1 ] || { [ "$NO_PUSH" = 1 ] && [ "${BODY_ROLE:-}" = wo
       fi
       UPSTREAM="origin/main"
       log "worker-mode: integrating origin/main into $BRANCH (g-378-17867)"
+    elif [ "$_IP_NO_REF" = 1 ]; then
+      log "worker-mode: neither origin/$BRANCH nor origin/main is known here — nothing to integrate; skip"
+      soft_exit 0
     else
       log "worker-mode: origin/main ref not available — falling back to origin/$BRANCH"
     fi
@@ -1723,6 +1735,68 @@ if [ "$FF_ONLY" = 1 ]; then
   fi   # [ "$_IP_TICK_PUSH" != 1 ]
 fi
 
+# --- A worker leaves a side branch that holds nothing main lacks () ----------------
+# A worker puts this checkout on a side branch for a pull request or a test and never goes back:
+# measured 2026-12-27, 5 of 11 worker machines, the oldest since five days. The sync tick follows
+# origin/<branch> there and never brings main, and each machine gets a drift goal of its own.
+# `git checkout -B main` moves the name main to HEAD: no file, index entry or commit changes, and
+# the side branch keeps its tip. It runs only between units, and only when no line would lose or
+# carry along anything outside agents/:
+#   HEAD  adds nothing there to the origin/main it last merged, and no edit there is uncommitted.
+#         An open pull request's change does, so its branch stays until the change has landed, in
+#         whatever form it lands;
+#   main  has no commit there that neither HEAD nor origin holds. Its own agents/ commits that are
+#         on no origin ref stay under the name main-before-<sha>.
+# Every other state, a failed read included, leaves the branch as it is and says why in one line.
+_ip_worker_back_to_main() {  # 0 = HEAD is on main now
+  local _op _base _rc _n _old _kept="" _out
+  for _op in MERGE_HEAD CHERRY_PICK_HEAD REVERT_HEAD sequencer rebase-merge rebase-apply; do
+    if [ -e "$GITDIR/$_op" ]; then
+      log "worker-mode: staying on $BRANCH: a git operation is in progress ($_op)"; return 1
+    fi
+  done
+  _base="$(git -C "$REPO" merge-base HEAD "$UPSTREAM" 2>/dev/null)"
+  git -C "$REPO" diff --quiet --no-ext-diff "${_base:-no-merge-base}" HEAD -- . ':(exclude)agents' 2>/dev/null; _rc=$?
+  if [ "$_rc" -eq 1 ]; then
+    log "worker-mode: staying on $BRANCH: it changes files outside agents/ and main does not have that change yet"; return 1
+  elif [ "$_rc" -ne 0 ]; then
+    log "worker-mode: staying on $BRANCH: cannot compare it with $UPSTREAM (rc=${_rc})"; return 1
+  fi
+  if ! git -C "$REPO" diff --quiet --no-ext-diff HEAD -- . ':(exclude)agents' 2>/dev/null; then
+    log "worker-mode: staying on $BRANCH: files outside agents/ have uncommitted edits"; return 1
+  fi
+  # Measured on git 2.43.0: -B moves main although another worktree stands on it, and that one is
+  # left with another commit's files.
+  _out="$(git -C "$REPO" worktree list --porcelain 2>/dev/null)" || _out="branch refs/heads/main"
+  case $'\n'"$_out"$'\n' in
+    *$'\nbranch refs/heads/main\n'*) log "worker-mode: staying on $BRANCH: another worktree stands on main"; return 1;;
+  esac
+  if _old="$(git -C "$REPO" rev-parse --verify -q refs/heads/main)"; then
+    _n="$(git -C "$REPO" rev-list --count --no-merges --full-history "$_old" --not HEAD --remotes=origin -- . ':(exclude)agents' 2>/dev/null)"
+    if [ "$_n" != 0 ]; then
+      log "worker-mode: staying on $BRANCH: local main holds ${_n:-an unknown number of} commit(s) outside agents/ that neither this branch nor origin has"; return 1
+    fi
+    # Measured against main alone: the local record of another origin branch can outlive that branch.
+    [ "$(git -C "$REPO" rev-list --count "$_old" --not HEAD "$UPSTREAM" 2>/dev/null)" = 0 ] || _kept="main-before-${_old:0:12}"
+  fi
+  if ! _ip_tick_no_claim; then
+    log "worker-mode: staying on $BRANCH: only a worker that holds no goal goes back to main (claim probe: $_IP_TICK_WHY)"; return 1
+  fi
+  if [ "$DRY_RUN" = 1 ]; then log "dry-run: WOULD go back to main from $BRANCH, at the same commit"; return 1; fi
+  if [ -n "$_kept" ] && ! git -C "$REPO" update-ref "refs/heads/$_kept" "$_old" 2>/dev/null; then
+    log "worker-mode: staying on $BRANCH: could not keep main's old tip as $_kept"; return 1
+  fi
+  _out="$(git -C "$REPO" checkout -q -B main 2>&1)"
+  if [ "$(git -C "$REPO" symbolic-ref -q --short HEAD 2>/dev/null)" != main ]; then
+    log "worker-mode: staying on $BRANCH: git refused: $(printf '%s' "$_out" | tail -n 1)"; return 1
+  fi
+  log "worker-mode: back on main at $(git -C "$REPO" rev-parse --short HEAD 2>/dev/null); $BRANCH keeps its tip${_kept:+, and the old main is kept as $_kept} (g-378-20138)"
+}
+# UPSTREAM is origin/main on another branch only when the worker-mode block above set it.
+if [ "$BRANCH" != "main" ] && [ "$UPSTREAM" = "origin/main" ] && [ "$FF_ONLY" != 1 ] && [ -z "$BRANCH_OVERRIDE" ]; then
+  if _ip_worker_back_to_main; then BRANCH=main; fi
+fi
+
 # --- Integrate-defer streak escalation () ---------------------------
 # The stranded-depth alarm below fires on the SYMPTOM (>= BULK_ALARM unpushed
 # commits). Between push-worthy and that cap, a merge that fails every
@@ -1882,7 +1956,10 @@ _ip_log_conflict_paths() {
 IP_MERGE_CONFLICT=0
 IP_CONFLICT_PATHS=""
 IP_HEAD_MOVED=""
-_ip_merge_conflicted() { [ "${IP_MERGE_CONFLICT:-0}" = 1 ] || [ -f "$GITDIR/MERGE_HEAD" ]; }
+# : 1 when a merge was ALREADY open (MERGE_HEAD present) as this run's merge step began. That merge is
+# another session's (a worker's own-merge resolve window): not this run's to call a conflict and not its to abort.
+IP_FOREIGN_MERGE=0
+_ip_merge_conflicted() { [ "${IP_MERGE_CONFLICT:-0}" = 1 ] || { [ "${IP_FOREIGN_MERGE:-0}" != 1 ] && [ -f "$GITDIR/MERGE_HEAD" ]; }; }
 # _ip_row_loss_guard:  outcome 2. Counts append-only agent-ledger rows that are
 # in local ($_head), absent from the merged result ($_tree), and not deleted by the side being
 # merged in ($_up): in no merge base, or in only some of them with no non-merge commit of that
@@ -1913,6 +1990,16 @@ _ip_merge_once() {
   IP_MERGE_CONFLICT=0
   IP_CONFLICT_PATHS=""
   IP_HEAD_MOVED=""
+  IP_FOREIGN_MERGE=0
+  # : a merge open BEFORE this one starts is not this run's. This step computes its merge off the tree and
+  # never leaves a MERGE_HEAD, so one found here belongs to another session. Refuse, touch nothing, and let every caller
+  # read IP_FOREIGN_MERGE instead of treating the foreign MERGE_HEAD as a conflict it may abort.
+  if [ -f "$GITDIR/MERGE_HEAD" ]; then
+    IP_FOREIGN_MERGE=1
+    MERGE_OUT="a merge is already open in $REPO (MERGE_HEAD existed before this run's merge): not this run's, so it is left in place and nothing is integrated (g-378-20017)"
+    MERGE_RC=2
+    return 0
+  fi
   _head="$(git -C "$REPO" rev-parse --verify -q HEAD)"
   _ip_untrack_keep "$_head"   # : which untrack candidates are on the disk as this merge starts
   # : resolve the UPSTREAM NAME ONCE, into an id, and use that id
@@ -3387,6 +3474,11 @@ if [ "$BEHIND" -gt 0 ]; then
     # every path UPSTREAM deleted-and-ignores as deleted on both sides.
     _ip_untrack_upstream_ignored_deletions
     _ip_merge_upstream
+    # : another session's open merge is neither a conflict to abort nor a dirty tree to heal.
+    if [ "${IP_FOREIGN_MERGE:-0}" = 1 ]; then
+      log "merge SKIPPED (foreign merge open): ${MERGE_OUT}. Left in place; the next integrate runs once that merge is committed or dropped by its owner (g-378-20017)."
+      _ip_defer_exit
+    fi
     # : a merge-tree CONFLICT on files dirty in agents/<self>/ gets the
     # churn self-heal once before it is reported (a stale committed snapshot of
     # a derived, own-cloud-synced file otherwise conflicts every cycle). Its rc
@@ -3638,7 +3730,8 @@ fi
 # (no loop), fail-soft, never forced. Skipped under --no-fetch (recovery needs
 # its own fetch). Auth/network failures do NOT match the race signature — an
 # immediate retry cannot fix those, so they keep the plain defer below.
-if [ "$NO_FETCH" -eq 0 ] && printf '%s' "$PUSH_OUT" | grep -qiE 'non-fast-forward|fetch first|cannot lock ref|\[rejected\]'; then
+# A here-string, not a pipe: under pipefail a grep -q that exits early can read a match as a miss (rb-9258).
+if [ "$NO_FETCH" -eq 0 ] && grep -qiE 'non-fast-forward|fetch first|cannot lock ref|\[rejected\]' <<<"$PUSH_OUT"; then
   log "push rejected (race shape) — in-invocation recovery: unthrottled fetch + merge + one retry (g-115-2599)"
   RFETCH_OUT="$(GIT_TERMINAL_PROMPT=0 git -C "$REPO" fetch origin "$BRANCH" 2>&1)"
   RFETCH_RC=$?
@@ -3655,6 +3748,10 @@ if [ "$NO_FETCH" -eq 0 ] && printf '%s' "$PUSH_OUT" | grep -qiE 'non-fast-forwar
     RMERGE_OUT="$MERGE_OUT"
     RMERGE_RC="$MERGE_RC"
     if [ "$RMERGE_RC" -ne 0 ]; then
+      if [ "${IP_FOREIGN_MERGE:-0}" = 1 ]; then
+        log "recovery merge SKIPPED (foreign merge open): ${MERGE_OUT}. Left in place; will retry next iteration (g-378-20017)."
+        soft_exit 1
+      fi
       if _ip_merge_conflicted; then
         _ip_log_conflict_paths
         git -C "$REPO" merge --abort >/dev/null 2>&1 || true

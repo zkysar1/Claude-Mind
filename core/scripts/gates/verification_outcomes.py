@@ -7,7 +7,7 @@ present they degrade to narrative and the executor invents the acceptance
 criteria at close time -- precisely when they are least impartial, having
 already done the work.
 
-WARN, NEVER BLOCK. Fast-capture paths (from-followup, watchdog probes) file
+WARN, NEVER BLOCK. Fast-capture paths (primitive-goal-file, watchdog probes) file
 deliberately thin goals so the work is not lost; refusing them would lose more
 than the rigor gains. Same advisory posture as the description-length and
 user-leg-scope siblings: visibility, not enforcement. rc stays 0 and the goal

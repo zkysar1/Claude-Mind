@@ -1813,8 +1813,8 @@ class MirrorWedgeProbe(Probe):
     Investigate goal).
 
     Transitions (state-deduped, mirroring StalledProbe episodes):
-      - mirror_wedged (critical): verdict=wedged on WEDGED_TICKS_TO_FILE
-        consecutive ticks. Emits once per episode AND files an Investigate
+      - mirror_wedged (critical): verdict=wedged for WEDGED_HOURS_TO_FILE.
+        Emits once per episode AND files an Investigate
         goal deduped by origin_signal (pointer_freshness.open_goal_exists
         scan — at most one open goal regardless of episodes).
       - mirror_wedge_cleared (info): healthy after a fired episode.
@@ -1825,7 +1825,11 @@ class MirrorWedgeProbe(Probe):
     """
 
     name = "mirror-wedge"
-    WEDGED_TICKS_TO_FILE = 2
+    # Hours, not ticks: the sweeps clear most wedges themselves. All three goals of 24 to 26 December 2026 were
+    # closed by this probe after 0.3 to 0.7 h with nothing done; the wedge it was built for lasted 21 h.
+    # One healthy check starts the wait over, so a file that clears and freezes again files nothing here;
+    # `mirror-health.sh --refreezes` lists the files that froze on two or more days.
+    WEDGED_HOURS_TO_FILE = 3.0
     # Re-validation interval for the `fired` episode latch ().
     #
     # `fired` caches "an open goal already covers this box's wedge". It is
@@ -1868,6 +1872,7 @@ class MirrorWedgeProbe(Probe):
     def __init__(self, ctx: WatchdogContext) -> None:
         super().__init__(ctx)
         self.consecutive_wedged = 0
+        self.wedged_since: Optional[float] = None
         self.fired = False
 
     def check(self) -> list[Event]:
@@ -1890,7 +1895,9 @@ class MirrorWedgeProbe(Probe):
         v = verdict.get("verdict")
         if v == "wedged":
             self.consecutive_wedged += 1
-            if self.consecutive_wedged >= self.WEDGED_TICKS_TO_FILE and (
+            if self.wedged_since is None:
+                self.wedged_since = time.time()
+            if time.time() - self.wedged_since >= self.WEDGED_HOURS_TO_FILE * 3600 and (
                     not self.fired
                     or self.consecutive_wedged % self.WEDGED_TICKS_TO_REVALIDATE == 0
             ):
@@ -1947,6 +1954,7 @@ class MirrorWedgeProbe(Probe):
                              + (f" ({closed.get('detail')})" if closed.get("detail") else "")),
                 ))
             self.consecutive_wedged = 0
+            self.wedged_since = None
             self.fired = False
         # 'unknown': no live signal — hold state unchanged.
         return events
@@ -2212,11 +2220,12 @@ class MirrorWedgeProbe(Probe):
                     "detail": f"error: {type(e).__name__}: {e}"}
 
     def to_dict(self) -> dict:
-        return {"consecutive_wedged": self.consecutive_wedged, "fired": self.fired}
+        return {"consecutive_wedged": self.consecutive_wedged, "wedged_since": self.wedged_since, "fired": self.fired}
 
     def from_dict(self, state: dict) -> None:
         if isinstance(state, dict):
             self.consecutive_wedged = int(state.get("consecutive_wedged") or 0)
+            self.wedged_since = state.get("wedged_since")
             self.fired = bool(state.get("fired"))
 
 
@@ -3776,7 +3785,7 @@ def _git_drift_config() -> dict:
     out = {
         "ahead_threshold": 25,
         "ahead_high_multiple": 2,
-        "behind_threshold": 50,
+        "behind_threshold": 500,
         "unconsumed_threshold": 100,
         "disk_used_pct_threshold": 80,
         "disk_free_floor_gib": 15,
@@ -3927,7 +3936,8 @@ class GitDriftProbe(Probe):
     divergence measured on 2026-08-13 was found the same way — an operator asked
     a question. One box forked at 342 ahead since 2026-08-08; a second box accumulated 223
     main-bound commits in 3 days; a third box sat DORMANT 163 behind (0 ahead, 0 dirty,
-    so no launch and no loop ever fired a heal path). The companion metric is here
+    so no launch and no loop ever fired a heal path; 163 is under the behind limit
+    since 2026-12-27, aspirations.yaml says why). The companion metric is here
     for the same reason and not as scope creep: zakbox1 reached 90% of 905G with
     450G of policy-retained .history payload, and was exactly as invisible. One
     `shutil.disk_usage` call closes it while the probe is already running per-box.
@@ -6083,7 +6093,7 @@ class ColdSnapshotProbe(Probe):
     THE CONSUMER IS A GOAL. An event alone reaches core/logs/watchdog-<agent>.jsonl
     and one stderr line, which are box-local and read by nobody (g-115-11717), so a
     confirmed finding files ONE deduped Investigate through the script's own
-    filing path, under the detection lane the candidate tier exempts.
+    filing path, as HIGH, so intake commits it.
 
     TWO STRIKES. The first not-healthy reading only arms the probe; the finding is
     declared, and filed, when the NEXT poll (30 min later) reads the same state. A
@@ -6620,8 +6630,10 @@ class BodyHoldCapProbe(Probe):
     that is stuck but still heartbeating keeps its goal until SOMEONE ACTS. This probe is
     how someone finds out, and it is both halves of that contract -- the alert (a critical
     event naming the goal, the holder sid and the hold age) and the consumer that decides
-    on it (ONE Investigate goal per holder Body, which the selector puts in front of an
-    agent; g-353-254). An event alone reaches only core/logs/watchdog-<agent>.jsonl,
+    on it (ONE Investigate goal per holder Body; g-353-254). That goal parks: nobody worked
+    any of the 5 in the store on 2026-12-26 (2 holds cleared, 3 goals went with their
+    retired aspiration). A groomer who finds the Body stuck raises the goal to HIGH: held
+    work cannot finish without it. An event alone reaches only core/logs/watchdog-<agent>.jsonl,
     which is box-local and read by nobody (StoreOvercapProbe's lesson, g-115-11717).
 
     GOAL-KEYED, NOT ROW-KEYED. The question is whether a claim is being honoured past the
@@ -7247,13 +7259,9 @@ class StoreOvercapProbe(Probe):
 
     name = "store-overcap"
     INTERVAL_MIN = 60
-    # One key for the whole fleet (guard-2107). Its head must be BOTH sanctioned
-    # (gates/origin_signal.py rewrites any other, which would break exact dedup)
-    # AND exempt from the candidate tier: an `investigate:` head is parked as a
-    # `candidate`, which the selector never offers (aspirations.yaml
-    # candidate_tier; measured 2026-10-02, this probe's first filing under that
-    # head landed `candidate`). `drift_detected:` is the detection lane the tier
-    # exempts, and a store drifting past its cap is exactly that.
+    # One key for the whole fleet (guard-2107), under a sanctioned head
+    # (gates/origin_signal.py rewrites any other, which would break exact dedup).
+    # What puts the goal in the queue is its HIGH, not the head.
     GOAL_ORIGIN_SIGNAL = "drift_detected:store-overcap-shared-stores"
     # A test that ticks every probe against the real project root reaches the
     # filing and closing below: the first version of this consumer filed a real
@@ -7296,7 +7304,9 @@ class StoreOvercapProbe(Probe):
             # Lazy import inside check(), the FreshnessProbe convention: an
             # import or syntax error in the hygiene module must never crash the
             # tick that carries every other probe.
+            import body_manners
             import jsonl_hygiene
+            in_home = body_manners.body_present(self.ctx.project_root_path)
             rep = jsonl_hygiene.detect_overcap(record=True)
         except Exception as exc:  # advisory probe — degrade, never raise
             sys.stderr.write("[watchdog] store-overcap detect failed: %s\n" % exc)
@@ -7308,9 +7318,11 @@ class StoreOvercapProbe(Probe):
 
         # THE CONSUMER (class docstring). `machine_local is not True` is the
         # SHARED test, so an unclassifiable store (None) is filed, not assumed
-        # local.
-        shared_over = sorted(p for p, row in over_now.items()
-                             if (row or {}).get("machine_local") is not True)
+        # local. In a home nothing is shared, no resident can trim a log, and
+        # nothing trims its stores yet, so it is logged and not filed ().
+        shared_over = [] if in_home else sorted(
+            p for p, row in over_now.items()
+            if (row or {}).get("machine_local") is not True)
         shared_new = [p for p in surfaced if p in shared_over]
         # A filing that failed on an earlier poll: the ratchet already marked
         # the store, so `surfaced` will never name it again. Retried only while
@@ -7355,8 +7367,9 @@ class StoreOvercapProbe(Probe):
         # measurement: `line_bounded` 0 means detect_overcap looked at nothing,
         # and an empty `over_now` over no population is not "back under cap"
         # (guard-2273).
+        # In a home an old goal waits until the stores are back under cap, or its closing note would not be true yet.
         closed = None
-        if not shared_over and rep.get("line_bounded"):
+        if not shared_over and rep.get("line_bounded") and not (in_home and over_now):
             closed = self._close_overcap_goal(rep)
 
         if (not surfaced and not cleared and not retry
@@ -7817,9 +7830,8 @@ class EvolutionCollisionProbe(Probe):
 
     name = "evolution-collision"
     INTERVAL_MIN = 60
-    # One key for the whole fleet (guard-2107). `drift_detected:` is sanctioned
-    # AND exempt from the candidate tier that parks an `investigate:` head where
-    # the selector never offers it (StoreOvercapProbe measured that, 2026-10-02).
+    # One key for the whole fleet (guard-2107), under a sanctioned head. What puts
+    # the goal in the queue is its HIGH, as for StoreOvercapProbe.
     GOAL_ORIGIN_SIGNAL = "drift_detected:evolution-stream-colliding-revision-ids"
     # The sibling filers' refusal (guard-1094): a test that ticks every probe
     # against the real project root must not file a real goal.

@@ -103,12 +103,10 @@ def duplicate_refusal(text: str) -> Optional[dict]:
 def duplicate_target(refusal: dict, agent: str) -> Optional[tuple]:
     """(goal_id, source, match) for the open goal the duplicate refusal names, else None.
 
-    A detector family's repeat is already appended by its filer (detector_repeat.fold), so a
-    refusal carrying that check is left to it. A closed match cannot act on a note. Another
-    agent's queue is not ours to write."""
+    A closed match cannot act on a note. Another agent's queue is not ours to write."""
     checks = (refusal.get("gate_output") or {}).get("checks") or []
     failing = {c.get("name"): c for c in checks if not c.get("passed", True)}
-    if "detector_repeat" in failing or "pending_queue" not in failing:
+    if "pending_queue" not in failing:
         return None
     for match in failing["pending_queue"].get("matches") or []:
         strategy = match.get("match_strategy") or ""

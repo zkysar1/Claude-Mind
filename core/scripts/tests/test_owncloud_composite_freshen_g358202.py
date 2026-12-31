@@ -42,7 +42,8 @@ for _p in (str(PROJECT_ROOT / "core" / "scripts"), str(PROJECT_ROOT)):
 
 import _owncloud_composite as comp  # noqa: E402
 from test_owncloud_composite_gc_apply_g358202 import (  # noqa: E402,F401  (the fixtures and doubles are shared)
-    DAY, ENV_ROOT, GRACE, _aged, _apply, _body, _exists, _gc_flag_off, _revert_world, _seg, _Tap, _world, gc_on, s3,
+    DAY, ENV_ROOT, GRACE, _aged, _apply, _body, _exists, _gc_flag_off, _is_receipt, _revert_world, _seg, _Tap, _world, gc_on,
+    s3,
 )
 from test_owncloud_composite_gc_enumerate_g358202 import _names  # noqa: E402
 from test_owncloud_composite_read_g358202 import (  # noqa: E402,F401
@@ -431,6 +432,24 @@ def test_a_writer_that_freshens_before_its_head_commit_puts_the_object_out_of_th
     assert swept.stopped is None and swept.plan.delete == [] and swept.deleted == []  # fresh: not even a candidate
     assert _exists(s3, r.seg_key)
     assert r.sweeper.read_authoritative_bytes(r.p) == r.raw_b
+
+
+def test_a_write_that_lands_during_the_look_at_the_table_is_seen_by_the_head_of_the_object(s3, tmp_path, monkeypatch,
+                                                                                         gc_on):
+    _only_mem(s3)
+    r = _revert_world(s3, tmp_path, monkeypatch)
+    _age(s3, r.seg_key, 20)
+    sweeper_tap = _Tap(s3)
+    sweeper = _backend(tmp_path, sweeper_tap)
+
+    def during_the_first_look(kw):  # armed once the receipt is written: the delete loop's first look GETs the head
+        sweeper_tap.rule("get_object", lambda kw: kw.get("Key") == r.key, lambda kw: r.be.write_bytes(r.p, r.raw_b))
+
+    sweeper_tap.rule("put_object", _is_receipt, during_the_first_look)
+    out = sweeper.composite_gc_apply(r.p, {r.orphan: time.time() - 100 * DAY}, time.time())
+    assert out.stopped is None and out.deleted == [] and out.skipped[r.orphan] == "rewritten-since-listing"
+    assert out.restored == []  # nothing for the late restore to repair: the object's HEAD came after the write
+    assert _exists(s3, r.seg_key) and sweeper.read_authoritative_bytes(r.p) == r.raw_b
 
 
 def test_the_re_check_keeps_an_object_the_writer_freshened_after_the_sweeps_head_read(s3, tmp_path, monkeypatch,

@@ -299,15 +299,6 @@ def post(ctx) -> "Response":  # type: ignore[name-defined]
                         f"also routes). Posting anyway; not blocking.")
             except Exception:
                 pass
-            # : WARN (do NOT block) on an addressed post the sweep drops as
-            # untyped (requires_action_by, no action_type). Fail-open. Twin: board.py.
-            try:
-                from peer_surface import untyped_ask_message, untyped_ask_target
-                _ask = untyped_ask_target(tags)
-                if _ask:
-                    reply_warnings.append(untyped_ask_message(_ask))
-            except Exception:
-                pass
             # : WARN (do NOT block) on a review ask posted under another --type,
             # which board triage does not read as one. Fail-open. Twin: board.py.
             try:
@@ -315,19 +306,6 @@ def post(ctx) -> "Response":  # type: ignore[name-defined]
                 _mistyped = mistyped_review_ask(msg_type, text)
                 if _mistyped:
                     reply_warnings.append(_mistyped)
-            except Exception:
-                pass
-            # : WARN (do NOT block) on an ask that names NO carrier goal — a post
-            # alone reaches no queue, so the work is unaccounted for until a sweep notices it.
-            # Narrow predicate (measured ~0.25% fire rate, not the broad 11.5% is_ask set).
-            # Fail-open. Twin: board.py cmd_post.
-            #  (F6): pass the author as intended_agent so the remedy names an addressee.
-            try:
-                from peer_surface import carrier_goal_advisory
-                _carrier = carrier_goal_advisory(msg_type, text, tags,
-                                                 intended_agent=agent)
-                if _carrier:
-                    reply_warnings.append(_carrier)
             except Exception:
                 pass
             # Key order MUST match board.py cmd_post's _build for byte-compat.

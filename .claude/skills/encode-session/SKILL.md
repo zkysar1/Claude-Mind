@@ -355,11 +355,12 @@ non-trivial diagnosis) that future readers would benefit from re-reading:
   exit 0: Print: ENCODED experience:<stdout "id">
   exit 3: Print: NOT ENCODED experience:<id> (<detail>); md_kept true means
     unverified, the .md stays: confirm later with experience-read.sh --id <id>.
-  exit 4 (no_claim, g-115-10122): the .md stays and Phase Final.5 pushes it; the
-    claim holder registers it at its next integrate. Never retry the add; file NO
-    relay goal, run NO add on the holder's box (rb-101613). Name the holder with
+  exit 4 (no_claim, g-115-10122): the .md stays, and the add has relayed the record to
+    the claim holder, which registers it. Never retry the add; on RELAYED file NO relay
+    goal and run NO add on the holder's box (rb-101613). Name the holder with
     `bash core/scripts/runner-claim.sh status`; none live: report the row WAITING.
-    Print: RELAYED experience:<id> (registered by <holder> after the push)
+    Print: RELAYED experience:<id> (registered by <holder>)
+    "detail" says NOT RELAYED: print NOT RELAYED experience:<id> (<detail>) instead.
   exit 2: fix the argument it names and call again. Any other exit (the call
     could not run): by hand: Write that .md with the id
     exp-encode-session-<slug>-<UTC yyyy-mm-dd-HHMMSS>, pipe {id, type, category,
@@ -397,19 +398,20 @@ Apply the sq-013 / sq-002 / sq-c07 / sq-008 lenses to the chat session.
 Did the conversation reveal actionable work not yet tracked?
 For each:
   classification = requirement | dependency | follow-up | fix | capability_gap | opportunity
-  # PRIORITY IS DERIVED FROM CLASSIFICATION — never chosen on felt urgency.
-  # Field incident 2026-08-26 (a client deployment): a day-old deployment filed a
-  # capability_gap as HIGH with a hedge-word title; MEDIUM was the mapped
-  # value. (Cognitive-primitive prefix goals map per CLAUDE.md "Cognitive
-  # Primitives": Unblock=HIGH, Investigate/Idea/Maintain=MEDIUM.)
-  priority = HIGH (fix/dependency/requirement) | MEDIUM (follow-up/capability_gap) | LOW (opportunity)
+  # A repair of a few minutes is done now, not filed. A finding about a goal that
+  # exists goes on that goal (goal-field-append.sh).
+  # MEDIUM parks the goal as an idea until it is needed. HIGH only when it is
+  # needed now, in the sense of CLAUDE.md "Cognitive Primitives", never because
+  # of its class: a fix is not urgent for being a fix.
+  priority = MEDIUM | HIGH (needed now)
   # TITLE BAR: the title states the concrete deliverable. Hedge/filler
   # adjectives ("robust", "potentially", "comprehensive", "improved") are
   # barred unless the description carries concrete verification criteria.
-  target_asp = current focus / matching category / new aspiration
+  target_asp = current focus / matching category   # never a new aspiration for one finding
   # origin_signal is gate-required. Pick by classification (use the prefix
   # form with a short tag, e.g. "idea:tree-decompose-helper"):
-  #   requirement | dependency | fix → "unblock:<tag>" or "maintain:<tag>"
+  #   requirement | dependency | fix → "maintain:<tag>" ("unblock:<tag>" commits at any
+  #                                    priority: only for something that blocks a goal now)
   #   follow-up   | capability_gap   → "investigate:<tag>" or "idea:<tag>"
   #   opportunity                    → "idea:<tag>"
   # JSON is read from STDIN (see Lane 2 comment).
@@ -441,12 +443,11 @@ is DRIFTED after a re-probe: do NOT report it as ENCODED; list it under Proposal
 repair (diff store vs local first, then guard-4778 / rb-9443). rc 4 = a node could not be
 verified: report it as unverified, never as encoded. Tree-only, as Lane 5's `--list` is.
 
-**Root-cruft check (runs first — feeds the Proposals block).** The L1 hook
-governs only Write/Edit; Bash mkdir/heredoc/redirects create repo-root files
-invisibly. From Phase 1's `git status --short`: any top-level
-untracked file (`?? <name>` with no slash) matching session-temp shapes
-(temp*, tmp*, scratch*, list_*, *ground_truth*) — or any root file this
-session itself created — gets ONE Proposals entry naming the files, the
+**Root-cruft check (runs first — feeds the Proposals block).** The files
+Phase 1's probe listed under `root cruft` (top-level untracked temp*, tmp*,
+scratch*, list_*, *ground_truth*; on `not checked`, run `git status --short`
+and match them by hand) — and any root file this session itself created —
+get ONE Proposals entry naming the files, the
 sanctioned homes (`agents/<agent>/temp/` for lifecycle files,
 `agents/<agent>/temp/scratch/<SID>/` for scratch —
 `.claude/rules/no-scratchpad.md`), and the proposed move/delete. PROPOSE
@@ -527,10 +528,9 @@ Read its lines:
 - **rc 2 (blind)** is not clean. **rc 3 (PULL-FAILING)** is not a failed encoding: name the listed
   paths in the summary and leave them unedited until they pull (g-115-11323).
 
-**MIRROR ASYMMETRY — do NOT copy this step to `/aspirations-spark`**, nor Phase 1
-step 1b, nor the Lane 1.5 NO_CLAIM BRANCH: the loop already commits, pushes and
-probes for wedges on its own path, so a mirror would double-commit every iteration.
-# Rationale (WHY Final.5 exists and is not mirrored): core/config/rationale/encode-session.md
+**Not mirrored to `/aspirations-spark`** (nor Phase 1 step 1b, nor the Lane 1.5 NO_CLAIM
+BRANCH), despite the header rule. Why: `core/config/rationale/encode-session.md` § Why
+Final.5 and the NO_CLAIM branch are not mirrored into /aspirations-spark.
 
 ## Chaining
 

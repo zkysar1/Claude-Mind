@@ -562,24 +562,10 @@ does NOT end with text output.
   `l1-domain-rename.sh` / `l1-domain-add.sh` invoked manually. No email is
   sent. (Phase 5.5 DOES add observation nodes under existing L1s and may
   append reasoning-bank / guardrail entries — see Modifies.)
-
-## Relationship to Existing Mechanisms
-
-| Mechanism | Scope | Trigger | User-facing? |
-|-----------|-------|---------|--------------|
-| `/tree maintain` | Per-node structural ops (decompose, distill, etc.) | Autonomous + manual | No |
-| `/reflect` Step 7 Tree Health Lint | Per-node staleness + cross-ref + width | Reflection cadence | No |
-| `l1-skew-check.py` (S1) | Per-L1 distribution measurement | Aspirations-precheck Phase 0.5g (50 goals) | Board post on skew |
-| `/fresh-eyes-tree` | **L1 taxonomy itself — is the cut right?** | **200 goals cadence + user demand** | **No — local audit** |
-| `l1-domain-rename.sh` / `l1-domain-add.sh` (S8) | Apply approved L1 changes | User invocation | Direct invocation |
-
-Fresh-eyes-tree is the periodic self-audit at the L1-taxonomy scope. It
-does NOT replace any of the above. `/tree maintain` keeps node-level
-structure healthy; `/reflect` Step 7 lints individual node health; S1
-surfaces quantitative skew evidence; S8 applies approved changes (invoked
-by the user manually). This skill is the deliberate, low-frequency "step
-back and examine the top-level cuts" that none of the others surface. The
-user reviews via git log and tracked signals.
+- **Relationship to `/tree maintain`, `/reflect` Step 7, `l1-skew-check.py` and the
+  L1 rename/add scripts** (it replaces none of them):
+  `core/config/rationale/fresh-eyes-review-signal-history.md` § fresh-eyes-tree:
+  Relationship to Existing Mechanisms.
 
 ## Return Protocol
 

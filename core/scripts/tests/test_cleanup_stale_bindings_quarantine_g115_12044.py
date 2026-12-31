@@ -139,3 +139,26 @@ def test_a_quarantined_dir_is_deleted_after_its_keep_days_and_its_receipts_are_l
     assert log.index(want) < log.index(f"deleted alpha.{SID}"), "logged after the delete"
     assert "RECEIPT.kept.md" not in log
     assert f"/{QUARANTINE_RECEIPT} size" not in log, "the sweep logged its own receipt"
+
+
+def test_typed_messages_go_after_a_day_also_where_nobody_writes_again(box):
+    """: rows of a person's typed words older than 24 h go in an open and in a moved-aside
+    session dir, and no clock of the sweep moves with them."""
+    import json
+    from datetime import datetime, timedelta, timezone
+    shutil.copy2(SCRIPTS / "_owner_prompt.py", box / "core" / "scripts")
+    at = lambda h: (datetime.now(timezone.utc) - timedelta(hours=h)).strftime("%Y-%m-%dT%H:%M:%S")
+    row = lambda h, text: json.dumps({"id": "p-1", "ts": at(h), "text": text}) + "\n"
+    mixed = box / "agents" / "alpha" / "sessions" / "sid-open" / "owner-prompts.jsonl"
+    old = box / "core" / "logs" / "stale-sessions" / "alpha.sid-gone" / "owner-prompts.jsonl"
+    for log, text, days in ((mixed, row(30, "old words") + row(2, "new words"), 0.08), (old, row(60, "old words"), 3)):
+        log.parent.mkdir(parents=True)
+        log.write_text(text, encoding="utf-8")
+        _age(log, days)
+        _age(log.parent, days)
+    before = {p: p.stat().st_mtime for p in (mixed, mixed.parent, old.parent)}
+    subprocess.run([BASH, str(box / "core" / "scripts" / "cleanup-stale-bindings.sh")], cwd=str(box), timeout=120,
+                   capture_output=True, text=True, check=True)
+    assert [json.loads(line)["text"] for line in mixed.read_text(encoding="utf-8").splitlines()] == ["new words"]
+    assert not old.exists() and old.parent.is_dir()
+    assert {p: p.stat().st_mtime for p in before} == before

@@ -6,9 +6,10 @@ chained preview of every tip it cleared, and `planned.pre`, the HEAD it was made
 deploys any of that code, this answers the hand protocol's question: does the planned tree introduce a red
 that the tree it replaces does not have?
 
-  snapshot    `git archive` of planned.tree into a temp dir OUTSIDE the repo, with the agent's
-              local-paths.conf copied in. No .git and no daemon port file: the run cannot move HEAD, the
-              index or the daemon this box serves from
+  snapshot    `git archive` of planned.tree into a temp dir OUTSIDE the repo, made a one-commit repository
+              of its own (no remote, no link to this one; code that asks git about itself needs one), with the
+              agent's local-paths.conf copied in and no daemon port file: the run cannot move HEAD, the index
+              or the daemon this box serves from
   blast list  the test files the merge's changed paths reach: the scoped runner's own selection (the
               SNAPSHOT's run-scoped-suite.py --list-only) plus the test files the merge ADDED or MODIFIED,
               which that runner never selects (it maps source -> test)
@@ -55,6 +56,7 @@ import os
 import re
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import tarfile
@@ -167,8 +169,17 @@ def _runner():
     return mod
 
 
+def _no_git_env():
+    """The environment without GIT_*: an inherited GIT_DIR or GIT_WORK_TREE would point a git call made in a
+    snapshot at another repository, and an inherited GIT_INDEX_FILE would write that one's index."""
+    return {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+
+
 def hermetic_env(snap):
-    env = {k: v for k, v in os.environ.items() if k not in _DROPPED_ENV}
+    env = {k: v for k, v in _no_git_env().items() if k not in _DROPPED_ENV}
+    # A TMPDIR inside a repository would let a test's git walk up into it from its own temp directory. This stops
+    # the walk at the temp dir; the snapshot's own repository is below it and is still found.
+    env["GIT_CEILING_DIRECTORIES"] = os.path.dirname(os.path.dirname(os.path.realpath(snap)))
     env["STORAGE_BACKEND"] = "local"        # guard-955: mandatory for any test runner on an own-cloud box
     env["PYTHONUNBUFFERED"] = "1"
     env["PROJECT_ROOT"] = snap              # a script that honours the exported root must read the snapshot
@@ -212,8 +223,44 @@ def copy_conf(repo, snap, agent):
     return True, ""
 
 
+def init_repo(snap):
+    """Make an extracted snapshot a repository of its own, one commit of what it holds -> "" or why not.
+
+    Code that proves what a reader takes with git (_composite_layout_guard.py reads the committed blobs) cannot
+    run in a bare extract, so the storage writes fell back to whole files: composite tests were red on both arms,
+    new ones read as new reds and a looping one ran until the run was killed (g-306-913). Nothing links this
+    repository to the one being verified: no remote, no alternates, no worktree. The add and the commit name
+    --git-dir, so a failed init cannot fall through to a repository above the snapshot (guard-1276)."""
+    snap = os.path.abspath(snap)
+    aside = os.path.dirname(snap)                   # the temp root: what is written here is removed with it
+    blank, nothing = os.path.join(aside, "git-template"), os.path.join(aside, "git-config")
+    try:
+        os.makedirs(blank, exist_ok=True)           # an empty template: no hooks and no ignore rules come with it
+        with open(nothing, "a", encoding="utf-8"):  # an empty global config: no hooks path, signing or filter here
+            pass
+    except OSError as e:
+        return "could not prepare git for the snapshot: %s" % e
+    env = _no_git_env()
+    env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=nothing)
+    own = ["git", "--git-dir=" + os.path.join(snap, ".git"), "--work-tree=" + snap]
+    steps = (("init", ["git", "init", "--quiet", "--initial-branch=main", "--template=" + blank, snap]),
+             ("config", own + ["config", "core.autocrlf", "false"]),
+             ("config", own + ["config", "gc.auto", "0"]),     # no background repack of a tree about to be removed
+             ("config", own + ["config", "maintenance.auto", "false"]),
+             ("add", own + ["add", "--all", "--force"]),       # --force: the tree's ignore rules drop nothing here
+             ("commit", own + ["-c", "user.name=drain-verify", "-c", "user.email=drain-verify@localhost",
+                               "-c", "commit.gpgsign=false", "-c", "core.hooksPath=" + blank,
+                               "commit", "--quiet", "--message", "drain verify snapshot"]))
+    for name, argv in steps:
+        rc, out, err = _run(argv, cwd=snap, env=env, timeout=SELECT_TIMEOUT_S)
+        if rc != 0:
+            return "git %s in the snapshot exited %s: %s" % (name, rc, _tail(err or out))
+    return ""
+
+
 def build_snapshot(repo, rev, dest):
-    """`git archive` of the code paths of `rev` (a tree id or a commit) into `dest` -> "" or why not."""
+    """`git archive` of the code paths of `rev` (a tree id or a commit) into `dest`, then made a repository of
+    its own -> "" or why not."""
     rc, out, err = wd.git(repo, "ls-tree", "--name-only", "-z", rev)
     if rc != 0:
         return "git ls-tree %s exited %s: %s" % (rev[:12], rc, err)
@@ -242,7 +289,7 @@ def build_snapshot(repo, rev, dest):
         gerr = errf.read().decode("utf-8", "replace").strip()
     if why or rc != 0:
         return "git archive %s exited %s (%s)" % (rev[:12], rc, why or _tail(gerr))
-    return ""
+    return init_repo(dest)
 
 
 def parse_run(text):
@@ -480,12 +527,23 @@ def verify(repo, doc, opts=None):
     return finish()
 
 
+def _writable_then_retry(func, path, _info):
+    """rmtree's error hook: git writes its objects read-only, which on Windows stops their removal."""
+    try:
+        if not os.path.islink(path):
+            os.chmod(path, os.stat(path).st_mode | stat.S_IWRITE)
+        func(path)
+    except OSError:
+        pass
+
+
 def _remove_root(root):
     """Remove the temp root this process created. The name and the parent are checked first: a path that
     is not the mkdtemp result must never reach rmtree (guard-4770)."""
     if (os.path.basename(root).startswith(ROOT_PREFIX)
             and os.path.realpath(os.path.dirname(root)) == os.path.realpath(tempfile.gettempdir())):
-        shutil.rmtree(root, ignore_errors=True)
+        hook = "onexc" if sys.version_info >= (3, 12) else "onerror"
+        shutil.rmtree(root, **{hook: _writable_then_retry})
 
 
 def _steps(repo, res, add, root, pre, tree_o, tests, sources, deleted, opts):

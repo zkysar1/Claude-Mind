@@ -24,6 +24,7 @@ import importlib.util
 import sys
 from pathlib import Path
 
+import pytest
 import yaml
 
 SCRIPT_DIR = Path(__file__).resolve().parent
@@ -36,6 +37,12 @@ _spec = importlib.util.spec_from_file_location(
 )
 ih = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(ih)
+
+
+@pytest.fixture(autouse=True)
+def _no_world_overlay(monkeypatch):
+    """The overlay files of the box's own world are no input of these tests."""
+    monkeypatch.setattr(ih, "_load_world_config", lambda name, default=None: dict(default or {}))
 
 
 def _seed_probe_scripts(world_dir, stems):
@@ -94,6 +101,18 @@ def test_registered_monitor_probe_is_excluded_from_discovery(tmp_path, monkeypat
     _seed_probe_scripts(tmp_path, ["bridge", "bitnet", "settlement-tick"])
     # The monitor probe is gone; everything else is untouched.
     assert ih._discover_probe_components() == {"bridge", "bitnet"}
+
+
+def test_a_probe_that_only_the_world_registers_is_excluded_too(tmp_path, monkeypatch):
+    # The scripts this glob finds are the world's, so its own registry is where they are listed ().
+    monkeypatch.setattr(ih, "PROJECT_ROOT", tmp_path)      # no framework registry here yet
+    monkeypatch.setattr(ih, "WORLD_DIR", tmp_path)
+    world = {"monitor-probes": {"probes": [{"id": "s", "script": "world/scripts/probe-settlement-tick.sh"}]}}
+    monkeypatch.setattr(ih, "_load_world_config", lambda name, default=None: world.get(name, dict(default or {})))
+    _seed_probe_scripts(tmp_path, ["bridge", "queue", "settlement-tick"])
+    assert ih._discover_probe_components() == {"bridge", "queue"}
+    _seed_registry(tmp_path, ["world/scripts/probe-bridge.sh"])      # and a row of each counts
+    assert ih._discover_probe_components() == {"queue"}
 
 
 def test_unregistered_probes_are_still_discovered(tmp_path, monkeypatch):

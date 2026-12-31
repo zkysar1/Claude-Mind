@@ -12,6 +12,18 @@ This follows the same pattern as Self evolution (guard-380, 2026-04-22):
 the agent acts, the user reviews retroactively and reverts if they disagree.
 ```
 
+## Why Step 0's check runs at Phase 2.2 (Step 0)
+
+```text
+Step 0's convention check rides Phase 2.2's `fresh-eyes-briefing-reads.sh --from
+2.2 --conventions` call (LLM-reduction item 543) instead of a separate
+`load-conventions.sh` call before Phase 1. Nothing before 2.2 uses the
+`aspirations`, `session-state` or `working-memory` conventions: Phase 1 runs the
+cadence script, 2.0 reads the series shard and 2.1 reads self.md. A `--cadence`
+pass that stops at the gate no longer spends the call. If a step before 2.2
+comes to need one of them, move the check back to Step 0.
+```
+
 ## Why completion comes from progress (2.2)
 
 ```text

@@ -954,7 +954,7 @@ def test_the_all_blocked_re_checks_ask_through_the_same_walk():
     piped = "Bash: goal-selector.sh | py -3 core/scripts/pace_forecast.py walk"
     calls = _selector_calls("aspirations-all-blocked")
     assert sorted(set(calls)) == ["Bash: goal-selector.sh blocked", piped]
-    assert calls.count(piped) == 4
+    assert calls.count(piped) == 5
 
 
 

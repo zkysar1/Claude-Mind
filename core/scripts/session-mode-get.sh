@@ -5,7 +5,8 @@
 # Output parity with `session.py mode get`: prints NO_AGENT (no agent bound),
 # the session's own binding mode when its worker /stop LANDED it, the trimmed
 # file contents when agent-mode exists, or "reader" (DEFAULT_MODE) when the
-# file is absent. Always followed by a newline.
+# file is absent. Always followed by a newline. An absent file also prints one
+# "not set yet" line on stderr, so a caller that reads stdout is unchanged.
 #
 # DEFAULT_MODE mirrored from core/scripts/session.py. When changing the
 # default mode, update BOTH places.
@@ -52,5 +53,7 @@ if [ -f "$mode_file" ]; then
     val="$(tr -d '[:space:]' < "$mode_file")"
     echo "$val"
 else
+    # The floor is nobody's choice: three first starts took this answer for the mode asked for ().
+    echo "[agent-mode] not set yet: no mode is on disk for this agent, so the safe floor is shown. A /start sets the mode from its own command: the word after --mode, or autonomous when it has none." >&2
     echo "reader"
 fi

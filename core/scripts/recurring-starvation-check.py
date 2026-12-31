@@ -89,6 +89,28 @@ heuristic MUST be paired with an evidence gate before it acts):
      is late whenever the run paused, and an Unblock filed about it outranks it.
      Such a row is reported as a LATE line and in `stats.standing_late`, never
      filed. standing_subject.py holds the rule; a fleet agent has no such goal.
+  7. ASLEEP-IN-HOME: a home is switched off between its runs, and inside a run its
+     Mind can be kept from thinking (a spent hour, a model that does not answer).
+     No goal can fire in either time, so there the hours since a goal's last run
+     also measure how long the home slept. Any other goal past its limit is filed
+     only once the Mind has been AWAKE for longer than that limit since the goal
+     last ran, in this run; until then it is counted `asleep`. The hours awake are
+     body_manners.awake_hours; if the run's start cannot be read, the age alone
+     decides, as before.
+     MEASURED (g-391-421, 2026-12-27): a home woken after 104 h filed two HIGH
+     Unblocks in its first seven minutes, one about its 4 h report and one about
+     its daily brief. One or the other ranked above the brief in every selection
+     after that, and the 30-minute run ended with no brief written.
+     MEASURED (g-391-440, 2026-12-28): a character whose hour was spent rested for
+     57 min. On waking it filed a HIGH Unblock and an Investigate about its
+     ten-minute body check, which it had not passed over: of the 62 min since the
+     last one it had been awake for five.
+     Where the run began after the goal last ran, the row reports `anchor_field:
+     run_started` and the run's own start as its anchor, so each long run is an
+     episode of its own: an alarm that proved false and was closed
+     (unblock-parent-status-sweep.py --apply-healed does that) cannot silence a later
+     run in which the goal really is passed over. LIMIT TO NAME: each start begins the count again, so a goal
+     that is passed over in one short run after another is not seen here.
 
 Deliberately NOT keyed on selector rank: measured across three consecutive runs
 on identical inputs, g-115-817's rank swung 4 -> 56 -> 8, because
@@ -149,7 +171,7 @@ import json
 import os
 import statistics
 import sys
-from datetime import datetime, timedelta
+from datetime import datetime
 from pathlib import Path
 
 if hasattr(sys.stdout, "reconfigure"):
@@ -160,13 +182,19 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import _paths  # noqa: E402
 import _rt  # noqa: E402  canonical Python -> daemon client
+import body_manners  # noqa: E402  (reason 7: whether this is a home, and when its run began)
 import standing_subject  # noqa: E402  (: a home's own goal gets a line, never a filing)
 from predicate import evaluate_all  # noqa: E402
 from cadence_signals import evaluate_cadence_signal  # noqa: E402  ()
 from _deferred_until import has_future_deferred_until  # noqa: E402  ()
-from _config_overlay import merged_config  # noqa: E402  (: drain-admission sentence reads the selector's own exemption bar through the overlay)
 
-DEFAULT_MULTIPLIER = 3.0
+# A goal is late at three times the pace it really keeps (its basis, gate 1 above).
+PACE_MULTIPLIER = 3.0
+# No goal is filed about it before this many of its DECLARED intervals: one more than where the
+# selector begins to offer a late goal first (its drain lane, from
+# 1 + substantive_demotion_overdue_exempt_ratio on). Until then it is about to run by itself: with
+# the pace rule alone, 16 goals were filed in eight weeks and none led to a repair.
+DEFAULT_MULTIPLIER = 7.0
 BASIS_WINDOW = 5
 BASIS_MIN_SAMPLES = 3
 # Statuses that mean "not silently starved": either already terminal, or
@@ -186,6 +214,14 @@ PARKED_STORE_NAME = "recurring-parked-at.json"
 STANDING_LATE_LOG = _paths.PROJECT_ROOT / "core" / "logs" / "standing-subject-late.jsonl"
 
 
+def limit_hours(interval_h: float, basis_h: float, multiplier: float = DEFAULT_MULTIPLIER,
+                home: bool = False) -> float:
+    """The age past which a recurring goal counts as stopped. A home's standing subject goal only
+    gets a line, no goal, so nothing waits for the selector there."""
+    pace = min(multiplier, PACE_MULTIPLIER) * basis_h
+    return pace if home else max(pace, multiplier * interval_h)
+
+
 def _hours_since(iso_ts) -> float | None:
     if not iso_ts:
         return None
@@ -194,6 +230,23 @@ def _hours_since(iso_ts) -> float | None:
         return (datetime.now() - datetime.fromisoformat(raw)).total_seconds() / 3600.0
     except Exception:
         return None
+
+
+def _run_start() -> str | None:
+    """When this home's present run began (reason 7). None for a fleet agent, and where the start
+    cannot be read."""
+    if _paths.AGENT_DIR is None or not body_manners.body_present():
+        return None
+    began = body_manners._run_started(_paths.AGENT_DIR)
+    return began.isoformat() if began else None
+
+
+def _awake_hours(since) -> float | None:
+    """How long this home's Mind has been awake since `since`, in its present run (reason 7). None as
+    for _run_start. The sweep that closes a healed alarm asks this too."""
+    if _paths.AGENT_DIR is None or not body_manners.body_present():
+        return None
+    return body_manners.awake_hours(_paths.AGENT_DIR, body_manners._when(since))
 
 
 def _recent_actual_p50(goal_id: str, breaks: dict) -> float | None:
@@ -558,7 +611,7 @@ def scan(multiplier: float, breaks: dict | None = None,
     starved: list = []
     stats = {"examined": 0, "shelved": 0, "cadence_parked": 0,
              "deferred_parked": 0, "box_local_parked": 0, "recently_parked": 0,
-             "gates_unevaluatable": 0,
+             "asleep": 0, "gates_unevaluatable": 0,
              "no_interval": 0, "basis_suppressed": 0, "shelve_anchored": 0,
              "unreadable_anchor": 0, "sources_seen": 0, "sources_unreadable": 0,
              "sources_empty_or_absent": 0, "sources_backend_fallback": 0,
@@ -576,6 +629,8 @@ def scan(multiplier: float, breaks: dict | None = None,
         by_agent: dict = {}
         break_actuals = _load_break_actuals(stats=stats, by_agent=by_agent)
         own_actuals = by_agent.get(os.environ.get("MIND_AGENT", "").strip(), {})
+    run_start = _run_start()
+    run_h = _hours_since(run_start)
     parked_at = _read_parked(parked_store)
     parked_dirty = False
     now_iso = datetime.now().replace(microsecond=0).isoformat()
@@ -687,16 +742,20 @@ def scan(multiplier: float, breaks: dict | None = None,
                         basis_reason = "lifetime_average"
                         basis_measured = True
 
-                if age_h <= multiplier * basis_h:
-                    if age_h > multiplier * float(interval):
+                home = standing_subject.in_home(asp, goal)
+                limit_h = limit_hours(float(interval), basis_h, multiplier, home)
+                if age_h <= limit_h:
+                    declared_limit_h = limit_hours(float(interval), float(interval), multiplier, home)
+                    if age_h > declared_limit_h:
                         # Would have fired on the declared interval alone;
                         # the demonstrated cadence explains it. Count it so
                         # the suppression is visible, not invisible.
                         stats["basis_suppressed"] += 1
                     _why(goal, source, "within-threshold",
-                         age_hours=round(age_h, 1), basis_hours=round(basis_h, 2),
+                         age_hours=round(age_h, 1), limit_hours=round(limit_h, 1),
+                         basis_hours=round(basis_h, 2),
                          basis_reason=basis_reason, basis_measured=basis_measured,
-                         basis_suppressed=age_h > multiplier * float(interval))
+                         basis_suppressed=age_h > declared_limit_h)
                     continue
 
                 park_key = f"{source}:{goal.get('id')}"
@@ -743,12 +802,14 @@ def scan(multiplier: float, breaks: dict | None = None,
                     _why(goal, source, "shelved", gate_type=gate_type)
                     continue
 
+                # The selector goes by this age, whichever clock is started below.
+                elapsed_h = age_h
                 # Reason 5: not parked now, but a park seen on this box after the
                 # anchor bounds how long the goal has had work to do.
                 park_ts = parked_at.get(park_key)
                 since_park = _hours_since(park_ts) if park_ts else None
                 if since_park is not None and since_park < age_h:
-                    if since_park <= multiplier * basis_h:
+                    if since_park <= limit_h:
                         stats["recently_parked"] += 1
                         _why(goal, source, "recently-parked", parked_at=park_ts,
                              hours_since_park=round(since_park, 1))
@@ -762,7 +823,7 @@ def scan(multiplier: float, breaks: dict | None = None,
                 # carry the strings so the reader can tell the two apart; the
                 # classification is deliberately unchanged ( remedy a).
                 prose = _prose_gates(goal)
-                if standing_subject.in_home(asp, goal):
+                if home:
                     # Late, and said so, but no goal is filed about it: see
                     # standing_subject.py. Out of `starved` so the battery does
                     # not hand the Mind a finding to disposition either.
@@ -774,6 +835,19 @@ def scan(multiplier: float, breaks: dict | None = None,
                     _why(goal, source, "standing-in-home",
                          age_hours=round(age_h, 1), basis_hours=round(basis_h, 2))
                     continue
+                awake_h = _awake_hours(anchor)
+                slept = awake_h is not None and awake_h < age_h
+                if slept:
+                    # Reason 7: a home's sleep is in that age, so only the hours
+                    # awake count. Within the limit: counted, so it stays visible.
+                    if awake_h <= limit_h:
+                        stats["asleep"] += 1
+                        _why(goal, source, "asleep", age_hours=round(age_h, 1),
+                             awake_hours=round(awake_h, 1), limit_hours=round(limit_h, 1))
+                        continue
+                    if run_h < age_h:
+                        anchor_field, anchor = "run_started", run_start
+                    age_h = awake_h
                 if prose:
                     stats["gates_unevaluatable"] += 1
 
@@ -796,6 +870,8 @@ def scan(multiplier: float, breaks: dict | None = None,
                     # used but never WHEN, and the key could not encode the
                     # episode it was deduping.
                     "anchor": anchor,
+                    # Reason 7: age_hours leaves out hours in which this home slept.
+                    "slept": slept,
                     "interval_hours": interval,
                     "basis_hours": round(basis_h, 2),
                     "basis_reason": basis_reason,
@@ -825,7 +901,7 @@ def scan(multiplier: float, breaks: dict | None = None,
                     # the filed body names no number for the bar and tells the reader
                     # to compare against the selector's exemption itself.
                     "selector_excess_ratio": round(
-                        max(age_h - float(interval), 0.0) / float(interval), 2),
+                        max(elapsed_h - float(interval), 0.0) / float(interval), 2),
                     "intended_agent": goal.get("intended_agent"),
                     # The dispatch lane the goal opted into (, which
                     # covers ): "always-run:<agent>" goals are pinned
@@ -1078,75 +1154,6 @@ def _summarize_refusal(raw) -> str:
     return f"{data.get('error', 'refused')} | " + " | ".join(parts)
 
 
-def _drain_admission_note(row: dict) -> str:
-    """Drain-lane admission sentence for the Unblock description ().
-
-    The detector fires at DEFAULT_MULTIPLIER 3.0 while the selector's drain
-    lane (goal-selector.py, apply_drain_lane; g-115-15652) admits a recurring goal only
-    past overdue_exemption_level >= 1.0 — with the shipped
-    substantive_demotion_overdue_exempt_ratio 5.0 on the selector's excess
-    scale, that is age >= 6 x interval_hours. The Unblock used to steer its
-    reader to the one remedy (correcting the declared cadence) that MOVES
-    that admission LATER without naming the rescue's own clock. This
-    sentence names the clock and the trade-off.
-
-    Follows the module's degrade-to-quiet discipline (basis_note,
-    routing_note): rows are hand-built by callers and tests, so a row with no
-    usable interval or anchor gets the empty string rather than a wrong
-    claim. The bar is read from the selector's OWN config through the
-    overlay (meta/config-overrides.yaml wins, same as goal-selector.py);
-    when it cannot be read the sentence omits the number instead of
-    asserting one.
-    """
-    interval = row.get("interval_hours")
-    anchor = row.get("anchor")
-    if not isinstance(interval, (int, float)) or interval <= 0 or not anchor:
-        return ""
-    try:
-        exempt_ratio = float(
-            (merged_config("aspirations.yaml")
-             .get("recurring", {})
-             .get("substantive_demotion_overdue_exempt_ratio")))
-    except Exception:  # noqa: BLE001 — config unreadable: omit the number, not the sentence
-        exempt_ratio = None
-    from _dt import parse_naive_iso
-
-    try:
-        anchor_dt = parse_naive_iso(anchor)
-        if anchor_dt is None:
-            return ""
-        admit_at = (anchor_dt
-                    + timedelta(hours=float(interval) * (1.0 + exempt_ratio)
-                                if exempt_ratio is not None else 0.0))
-    except Exception:  # noqa: BLE001 — unreadable anchor: degrade to the old text
-        return ""
-    if exempt_ratio is None:
-        return ""
-    try:
-        admit_iso = admit_at.replace(microsecond=0).isoformat()
-    except Exception:  # noqa: BLE001
-        return ""
-    mult = (1.0 + exempt_ratio)
-    # Hours AFTER THE ANCHOR (the anchor-to-admission span), not after now:
-    # the sentence anchors on the row's own stamp, and a reader computing
-    # "now + span" would land on a different date than the rendered one.
-    hours_after_anchor = round(float(interval) * mult * 24.0)
-    return (
-        f"The selector's drain lane admits a recurring goal past its "
-        f"overdue exemption — measured on the selector's excess scale "
-        f"((age - interval) / interval), with the shipped "
-        f"substantive_demotion_overdue_exempt_ratio {exempt_ratio:g} that is "
-        f"age >= {mult:g} x interval_hours. On this goal's anchor "
-        f"({row.get('anchor_field', '?').replace('_', ' ')}, {anchor}) that "
-        f"is {admit_iso} UTC — {hours_after_anchor} h after the anchor. "
-        f"WARNING: lengthening interval_hours moves that "
-        f"admission LATER (measured 2026-11-19 on g-115-1434: editing "
-        f"interval_hours 74.67 -> 168 moved admission 23.3 days later AND "
-        f"silenced this detector), so correcting the cadence must not be the "
-        f"first remedy for a goal this overdue.\n\n"
-    )
-
-
 def _file_unblock(row: dict, errors: list | None = None) -> str | None:
     """File one Unblock. Returns filed goal id, or None on failure.
 
@@ -1286,29 +1293,25 @@ def _file_unblock(row: dict, errors: list | None = None) -> str | None:
         f"the scorer computes, so a headline ratio can clear a documented "
         f"exemption the scorer never sees at that value.\n\n"
     )
-    # DRAIN-ADMISSION CLOCK (). The detector fires at 3.0x while
-    # the selector's drain lane admits at the overdue-exemption bar
-    # (excess ratio >= exempt_ratio, i.e. age >= (1 + exempt_ratio) x
-    # interval with the shipped 5.0 -> 6x). The old text steered its reader
-    # to correcting the declared cadence — the one remedy that MOVES that
-    # admission later — without naming the rescue's clock. Empty string on
-    # rows with no usable interval/anchor or an unreadable config (the
-    # module's degrade-to-quiet discipline); the test
-    # test_recurring_starvation_drain_admission.py pins both sentences.
-    drain_note = _drain_admission_note(row)
+    stamp = row["anchor_field"].replace("_", " ")
+    began = "when its present run began" if stamp == "run started" else f"the goal's {stamp} stamp"
+    since = (f"has not run in the {row['age_hours']}h that this home's Mind has been awake "
+             f"since {row['anchor']} ({began})" if row.get("slept") else
+             f"last ran {row['age_hours']}h ago, measured from its {stamp} stamp")
     payload = {
         "title": f"Unblock: recurring goal {goal_id} has stopped firing "
                  f"({row['age_hours']}h = {row['ratio']}x its expected cadence)",
         "description": (
-            f"{goal_id} ('{row['title']}') last ran {row['age_hours']}h ago, "
-            f"measured from its {row['anchor_field'].replace('_', ' ')} stamp.\n\n"
+            f"{goal_id} ('{row['title']}') {since}.\n\n"
             f"That is {row['ratio']}x a {row['basis_hours']}h expected cadence "
             f"(basis: {row['basis_reason'].replace('_', ' ')}{basis_note}), and "
             f"{row['declared_ratio']}x the {row['interval_hours']}h cadence the "
             f"goal declares for itself.\n\n"
             f"{routing_note}"
             f"{selector_note}"
-            f"{drain_note}"
+            f"From {DEFAULT_MULTIPLIER - 1:g} times the declared cadence on, the "
+            f"selector's drain lane puts the most overdue goal first, at most once "
+            f"every few picks.\n\n"
             f"No blocker, no defer, no claim, and no failing structured gate was "
             f"found. That is what was checked, and it does NOT establish that "
             f"nothing is parking this goal: the scorer can deliberately cap a "
@@ -1338,9 +1341,7 @@ def _file_unblock(row: dict, errors: list | None = None) -> str | None:
                 f"correction alone does not resolve this Unblock: it changes the "
                 f"episode key, so the detector re-reports while the goal is "
                 f"still over its corrected threshold and stays quiet once it is "
-                f"under. (A correction also moves the goal's drain-lane admission "
-                f"later — see the description's drain-admission sentence.) Close "
-                f"on the corrected reading, not on the edit."
+                f"under. Close on the corrected reading, not on the edit."
             ],
             "checks": [],
             "preconditions": [],
@@ -1440,6 +1441,8 @@ _EXPLAIN_MEANING = {
     "recently-parked": "NOT starved: parked on this box within the threshold",
     "standing-in-home": "LATE, but no goal is filed: it is a home's standing "
                         "subject goal, and the sweep writes a line instead",
+    "asleep": "NOT starved: a home is switched off between its runs and its Mind may "
+              "rest inside one, and it has not yet been awake for the threshold",
     "claimed": "NOT starved: claimed, and a claim does not advance "
                "lastAchievedAt until the close",
     "defer-reason": "NOT starved: carries a defer_reason, a visible and owned stall",
@@ -1956,7 +1959,9 @@ def _report_standing_late(row: dict, persist: bool) -> None:
 def main() -> int:
     ap = argparse.ArgumentParser(description="Detect silently-starved recurring goals.")
     ap.add_argument("--multiplier", type=float, default=DEFAULT_MULTIPLIER,
-                    help=f"Starved when age > N x basis (default {DEFAULT_MULTIPLIER}).")
+                    help=f"Starved past N declared intervals and past {PACE_MULTIPLIER:g} x "
+                         f"basis (default N {DEFAULT_MULTIPLIER:g}); an N of "
+                         f"{PACE_MULTIPLIER:g} or less is N x basis.")
     ap.add_argument("--apply", action="store_true",
                     help="File Unblock goals for the worst offenders.")
     ap.add_argument("--max-file", type=int, default=1,
@@ -2128,6 +2133,7 @@ def main() -> int:
               f"({stats['examined']} examined, {stats['shelved']} shelved, "
               f"{stats.get('box_local_parked', 0)} box-local-parked, "
               f"{stats.get('recently_parked', 0)} recently-parked, "
+              f"{stats.get('asleep', 0)} asleep, "
               f"{stats['basis_suppressed']} basis-suppressed, "
               f"basis_sources={stats.get('sources_seen', 0)}){caveat}")
         return 0
@@ -2137,6 +2143,7 @@ def main() -> int:
           f"cadence_parked={stats.get('cadence_parked', 0)} "
           f"box_local_parked={stats.get('box_local_parked', 0)} "
           f"recently_parked={stats.get('recently_parked', 0)} "
+          f"asleep={stats.get('asleep', 0)} "
           f"deferred_parked={stats.get('deferred_parked', 0)} "
           f"gates_unevaluatable={stats.get('gates_unevaluatable', 0)} "
           f"basis_suppressed={stats['basis_suppressed']} N={args.multiplier} "

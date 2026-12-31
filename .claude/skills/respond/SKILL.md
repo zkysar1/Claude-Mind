@@ -165,16 +165,8 @@ IF `priority_review` is non-empty:
 
 ### Fresh-Eyes Review Surfacing (check second — distinct pull from priority-review)
 
-IF `fresh_eyes` is non-empty (use its first entry's `id` as {pq.id}):
-  Surface prominently (once per conversation):
-  "I have a periodic fresh-eyes check waiting for you (id {pq.id}):
-    1. Is the current Self still right?
-    2. Are we working on the right problems?
-   Full briefing at `agents/<agent>/reports/{pq.id}.md`. Reply in this chat or via email;
-   a 'Self is still right' / 'shift focus to X' answer is enough — I'll route it."
-  (The fresh-eyes cadence gate fires every 25 completed goals. While this pq
-   is pending, the next cycle is blocked — resolving it unblocks the cadence.
-   See `.claude/skills/fresh-eyes-review/SKILL.md`.)
+IF `fresh_eyes` is non-empty (a legacy question type; nothing files one now): Read
+`core/config/respond-reference-digest.md` § Fresh-eyes review surfacing and surface it once per conversation.
 
 ### Pending Questions
 
@@ -348,7 +340,7 @@ goals inherit via `parent_aspiration:<asp-id>`.
 | Directive Type | Example | Action |
 |---------------|---------|--------|
 | Self update | "Change your purpose to..." / "You're actually a..." | Edit `agents/<agent>/self.md` body. In the same Edit, update front matter: `last_updated: <today (YYYY-MM-DD)>` AND `last_update_trigger: user-correction` (both fields mandatory — mirror sites: aspirations-spark sq-012, felt-sense-checkin Material lane, encode-session Lane 7, all collapsed per world/conventions/self-program-evolution.md to call the same evolution-complete primitive). The Phase 2 PostToolUse hook captured the Edit as a stub in `world/self-evolution.jsonl`. Finalize via `bash core/scripts/evolution-complete.sh --revision-id <stub-rev> --reasoning "<≥80-char rationale quoting the user directive verbatim and citing it as the trigger>" --signal-source user-directive --signal-evidence '[{"type":"user_correction","id":"<turn-id-or-respond-step>","outcome":"applied"}]'`. The primitive auto-posts to decisions board AND triggers a confirmation email (cross-agent visibility surface). Confirm change to user in your response. |
-| Maker's notice | "[Your maker changed …]" | Bash: load-conventions.sh maker-change; do as it says |
+| Maker's notice | "[Your maker changed …]", not in a perception | Bash: load-conventions.sh maker-change; follow it |
 | New aspiration | "Learn about cooking" | Invoke `/create-aspiration from-user` with the user's description |
 | Remove/pause aspiration | "Stop learning about politics" | Pause the aspiration via `aspirations-update.sh <asp-id> status paused`, then mark each of its goals `skipped` via `aspirations-update-goal.sh <goal-id> status skipped` |
 | Priority review | "Focus more on X than Y" / "show me priorities" / "reorder aspirations" / "asp-125 is most important" / response to priority-review pq | Invoke `/priority-review` with user's input. If a `type: priority-review` pending question exists with `status: pending`, pass its context to the skill. For simple single-aspiration priority changes (e.g., "make asp-125 HIGH"), update directly via `aspirations-update.sh <asp-id> priority <value>` (positional field-merge) without invoking the full skill. |
@@ -358,7 +350,7 @@ goals inherit via `parent_aspiration:<asp-id>`.
 | Remember fact/preference | "Remember I prefer Python" | PLACEMENT CHECK: route domain-specific stable values (endpoints, paths, service names, account IDs, brand names) to `world/conventions/*.md` per `.claude/rules/encode-stable-facts.md`. Route universal behavioral preferences to working memory or a guardrail. Only create or edit a `.claude/rules/*.md` file for universal behavioral rules that apply regardless of domain — never for a domain-specific operational fact. Then write to the chosen target (`/tree add`, `wm-set.sh domain_data`, or Edit on the appropriate convention file). NEVER use platform auto-memory. |
 | Recurring task | "Check news every week" | Add as recurring goal to an appropriate aspiration |
 | Skill creation request | "Make a skill for X" / "Create a skill" / "Forge a skill for Y" | Route through forge pipeline: pipe `{"find":"<description>"}` to `skill-gap-record.sh`, registering a gap there if none fits (`type` REQUIRED, g-115-3131), and queue a goal with `skill: "/forge-skill"`. The rest (goal fields, the generic and UNINITIALIZED cases): Read `core/config/respond-reference-digest.md` § Skill creation request (Step 5). |
-| Idea/suggestion | "What if we...?" / "I had an idea..." | Create idea goal: title `"Idea: {user's suggestion}"`, priority MEDIUM, in best-fit aspiration via `aspirations-add-goal.sh` |
+| Idea/suggestion | "What if we...?" / "I had an idea..." | Goal `"Idea: {user's suggestion}"`, priority MEDIUM, in best-fit aspiration via `aspirations-add-goal.sh` |
 | Observation / problem report | "The processor is running on CPU" / "Logs show errors" / "This is really slow" / "X isn't working" | User observations are implicit investigation requests. Create goal: `"Investigate: {user's observation (50 chars)}"`, priority **HIGH**, in best-fit aspiration via `aspirations-add-goal.sh`. Dedup against existing goals first. Capture user's exact words in description. No confirmation needed — acknowledge and act. In UNINITIALIZED state (no world/), acknowledge verbally only. |
 | Focus | "Focus on coding" / "explore more" / "save tokens" / "go back to normal" | Update `focus` in `agents/<agent>/profile.yaml` (null clears focus) |
 
@@ -403,48 +395,11 @@ extends knowledge in my tree?
 
 1. If the user provided a correction (e.g., "that's not how X works", fixing a
    misconception, providing updated information):
-   a. Identify affected tree nodes via _tree.yaml scan
-   a'. **Broad re-retrieve (G12 / R15)** — a `_tree.yaml` scan only finds
-       affected TREE NODES; reasoning-bank entries, guardrails and
-       pattern signatures that depend on the now-falsified knowledge are
-       invisible to that scan. Sister mechanism to G3 surprise→broad-retrieve
-       (review-hypotheses Step 3.5):
-         Bash: retrieve.sh --category "{correction topic}" --depth deep
-       From the returned JSON, identify entries that depend on or restate
-       the corrected belief. Append IDs to a reconciliation_candidates set:
-         { tree_nodes: [...], reasoning_bank: [rb-NNN, ...],
-           guardrails: [guard-NNN, ...],
-           pattern_signatures: [sig-NNN, ...] }
-       Pass this set into steps b-f below so the update covers ALL stores,
-       not just the tree nodes the scan found.
-       Fail-open: retrieve.sh error → empty reconciliation_candidates, proceed
-       with tree-only update. User correction must not block on retrieval.
-   b. Read those nodes
-   c. Update immediately — user corrections are authoritative
-   d. Set last_update_trigger: {type: "user-correction", session: N}
-   e. Log: "KNOWLEDGE UPDATE (user correction): {node_key} — {summary}"
-   e'. For each rb-NNN / guard-NNN / sig-NNN in
-       reconciliation_candidates whose content directly opposes the
-       correction, mark for review:
-         - rb-NNN: `bash core/scripts/reasoning-bank-update-field.sh <id> status retired`
-         - guard-NNN: `bash core/scripts/guardrails-update-field.sh <id> status retired`
-         - sig-NNN: re-evaluate trigger fit; retire if no longer valid via
-           `bash core/scripts/pattern-signatures-set-status.sh <id> retired`
-       The agent uses judgment — not every candidate IS contradicted; review
-       individually. Log retirements: "RETIRED via user-correction: {id}".
-   f. Archive user correction as experience (the script makes the id, writes the .md,
-      adds the row via `experience-add.sh` and reads it back; exit 0 landed, 4 no_claim:
-      the .md travels, do no more, 3 not landed: say so; `EXP` closes at line start):
-      bash core/scripts/experience-record.sh --type user_correction --slug "{node_key}" \
-        --category "{node category}" --summary "User corrected: {brief description}" \
-        --nodes "{affected node keys}" --anchor user-statement --anchor prior-belief --body-file - <<'EXP'
-      ## user-statement
-      {exact user message, verbatim}
-      ## prior-belief
-      {what the agent previously believed}
-      ## Impact
-      {which tree nodes were updated, and the impact}
-      EXP
+   Read `core/config/respond-reference-digest.md` § Step 6.1 and run its a to f:
+   the affected nodes, the **Broad re-retrieve (G12 / R15)** for the rb, guard
+   and sig entries a tree scan misses, the update, the retirements, and the
+   archive: one `experience-record.sh --type user_correction` call (it adds the
+   row through `experience-add.sh`).
 
 2. If the user provided new information that extends but doesn't contradict:
    a. Append insight to relevant node
@@ -652,9 +607,6 @@ Rationale (why a nudge): `core/config/rationale/respond.md`
 
 3. If the JSON's "nudge" is not null, make that line the LAST paragraph of the
    response, before the terminal Bash call. One line: do not derail the response.
-
-4. Counter reset on /encode-session: that skill's terminal call sets
-   assistant_turn_count back to 0, so the next cadence starts fresh.
 Bash: echo "respond phase complete"
 ```
 

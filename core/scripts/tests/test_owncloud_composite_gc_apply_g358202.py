@@ -23,8 +23,9 @@ Coverage:
      and the segment directory; gzip encoding and metadata are archived verbatim
   3. an object the archive cannot verifiably hold is kept: bytes that do not hash to their name, a body that
      claims gzip and is not, a copy that reads back different; an archive that cannot be written deletes nothing
-  4. the head is re-read before each batch (a re-referenced name is kept); a head that stops being a composite
-     head abandons the deletes; a head that commits after the last re-read is repaired from the archive
+  4. the head is re-read before each delete (a re-referenced name is kept), the object's HEAD last; a head that stops
+     being a composite head abandons the deletes; a head that commits after the last re-read is repaired from the
+     archive; at its time budget the pass stops deleting and keeps the run whole
   5. a refused delete raises and the receipt says so; a delete that does not take effect is not counted;
      max_delete caps the pass; a store with nothing to collect is not written to
   6. restore: only what the head names and the store lacks, idempotent, needs no flag, refuses a copy that no
@@ -263,14 +264,16 @@ def test_the_default_grace_is_the_floor_so_the_default_is_always_allowed():
     assert not comp.gc_grace_ok(comp.GC_GRACE_S - 1)
 
 
-def test_a_head_that_moves_during_the_enumeration_stops_the_pass_with_nothing_done(s3, tmp_path, gc_on):
-    w = _world(tmp_path, s3)
-    w.tap.rule("list_objects_v2", lambda kw: True,
-               lambda kw: _publish(s3, w.key, _state((2, 100), (1, 5)), old_head=w.head))
+def test_a_head_that_moves_during_the_enumeration_still_collects_and_keeps_what_the_new_head_names(s3, tmp_path, gc_on):
+    w = _world(tmp_path, s3, changes=((2, 100), (3, 50)))
+    later = _state((2, 100))  # names the third aspiration's first object again
+    (again,) = _names(later) - w.final
+    (gone,) = set(w.orphans) - {again}
+    w.tap.rule("list_objects_v2", lambda kw: True, lambda kw: _commit_head_of(w, later))
     out = _apply(w)
-    assert out.stopped == "head-moved-during-enumeration" and out.deleted == [] and out.run_id is None
-    assert "list_objects_v2" in w.tap.ops() and "put_object" not in w.tap.ops() and "delete_object" not in w.tap.ops()
-    assert _exists(s3, _seg(w, w.orphans[0]))
+    assert out.stopped is None and out.plan.delete == [gone] and out.deleted == [gone]
+    assert _exists(s3, _seg(w, again)) and again not in out.ledger
+    assert w.be.read_authoritative_bytes(w.p) == later
 
 
 @pytest.mark.parametrize("breakage, why", [("missing", "head-missing"), ("whole", "not-a-head")])
@@ -416,7 +419,7 @@ def test_an_archive_that_cannot_be_written_stops_the_pass_before_any_delete(s3, 
 
 
 # --- 4. the head is re-read; the window is repaired ---------------------------------------------------------
-def test_a_name_the_head_lists_again_before_the_batch_is_kept(s3, tmp_path, gc_on):
+def test_a_name_the_head_lists_again_before_its_delete_is_kept(s3, tmp_path, gc_on):
     w = _world(tmp_path, s3)
     orphan = w.orphans[0]
     w.tap.rule("put_object", _is_receipt, lambda kw: _commit_head_of(w, w.raw0), when="after")
@@ -561,6 +564,15 @@ def test_a_delete_that_does_not_take_effect_is_not_counted_as_deleted(s3, tmp_pa
     assert _exists(s3, _seg(w, w.orphans[0])) and w.orphans[0] in out.ledger
 
 
+def test_a_part_an_older_stored_table_names_is_kept_while_the_grace_since_it_was_dropped_runs(s3, tmp_path, gc_on):
+    w = _world(tmp_path, s3, changes=((2, 100), (1, 5)))
+    long_dropped, just_dropped = w.orphans  # an older stored table names each; neither the last one
+    now = time.time() + GRACE + 10  # both are old by last_modified, so only the first sighting can keep one
+    out = _apply(w, ledger=_aged(w, [long_dropped]), now=now, max_delete=comp.GC_MAX_DELETE)
+    assert out.deleted == [long_dropped] and _exists(s3, _seg(w, just_dropped))
+    assert out.ledger[just_dropped] == now  # its grace starts at this first sighting
+
+
 def test_max_delete_caps_the_pass_and_the_rest_waits_in_the_ledger(s3, tmp_path, gc_on):
     w = _world(tmp_path, s3, changes=((2, 100), (3, 50)))
     out = _apply(w, max_delete=1)
@@ -571,16 +583,46 @@ def test_max_delete_caps_the_pass_and_the_rest_waits_in_the_ledger(s3, tmp_path,
     assert again.deleted == [left]
 
 
-@pytest.mark.parametrize("batch, head_read_between_deletes", [(1, True), (50, False)])
-def test_the_head_is_re_read_before_each_batch_of_deletes(s3, tmp_path, gc_on, batch, head_read_between_deletes):
-    w = _world(tmp_path, s3, changes=((2, 100), (3, 50)))
+def test_each_delete_follows_a_look_at_the_table_and_then_a_head_of_the_object(s3, tmp_path, gc_on):
+    w = _world(tmp_path, s3, changes=((2, 100), (3, 50), (1, 5)))
     mark = len(w.tap.calls)
-    out = _apply(w, batch=batch)
+    out = _apply(w)
     calls = w.tap.calls[mark:]
     deletes = [i for i, (op, _k) in enumerate(calls) if op == "delete_object"]
-    assert len(deletes) == 2 and sorted(out.deleted) == w.orphans
-    between = [k for op, k in calls[deletes[0]:deletes[1]] if op == "get_object" and k == w.key]
-    assert bool(between) is head_read_between_deletes
+    assert len(deletes) == len(w.orphans) == 3 and sorted(out.deleted) == w.orphans
+    assert all(calls[i - 2] in (("head_object", w.key), ("get_object", w.key)) and calls[i - 1] == ("head_object", calls[i][1])
+               for i in deletes)
+
+
+def test_a_pass_stops_deleting_at_its_deadline_and_keeps_the_run_whole(s3, tmp_path, gc_on, monkeypatch):
+    w = _world(tmp_path, s3, changes=((2, 100), (3, 50), (1, 5)))
+    clock = [1000.0]
+    monkeypatch.setattr(time, "monotonic", lambda: clock[0])
+    w.tap.rule("delete_object", lambda kw: True, lambda kw: clock.__setitem__(0, 2000.0))  # the first delete runs past it
+    out = _apply(w, deadline=1500.0)
+    first, *rest = w.orphans
+    assert (out.stopped, out.deleted, out.skipped) == ("time-budget", [first], dict.fromkeys(rest, "time-budget"))
+    assert all(_exists(s3, _seg(w, n)) for n in rest) and not _exists(s3, _seg(w, first))
+    assert sorted(out.ledger) == rest  # what it did not reach stays first-sighted, for the next pass
+    receipt = json.loads(_body(s3, comp.gc_receipt_key(ENV_ROOT, out.run_id)))
+    assert (receipt["status"], receipt["deleted"], receipt["skipped"]) == ("done", [first], out.skipped)  # so it prunes
+    assert _apply(w, ledger=out.ledger).deleted == rest  # the control: with no deadline the next pass takes the rest
+
+
+def test_a_name_the_table_takes_back_after_an_earlier_delete_is_kept(s3, tmp_path, gc_on):
+    w = _world(tmp_path, s3, changes=((2, 100), (3, 50)))
+    heads = {n: s for s in (_state((2, 100)), _state((3, 50))) for n in _names(s) - w.final}  # a head naming each orphan
+    assert sorted(heads) == w.orphans
+
+    def take_back_the_other(kw):
+        (other,) = [n for n in w.orphans if _seg(w, n) != kw["Key"]]
+        _commit_head_of(w, heads[other])
+
+    w.tap.rule("delete_object", lambda kw: True, take_back_the_other)
+    out = _apply(w)
+    assert out.stopped is None and len(out.deleted) == 1 and out.restored == []
+    ((kept, why),) = out.skipped.items()
+    assert why == "re-referenced" and kept != out.deleted[0] and _exists(s3, _seg(w, kept))
 
 
 @pytest.mark.parametrize("age", ["young", "none"])
@@ -699,6 +741,41 @@ def test_restore_with_the_archive_copy_gone_is_not_the_no_receipt_error(s3, tmp_
     assert not isinstance(caught.value, ClientError)  # so no caller can read a NoSuchKey code off it
     assert copy in str(caught.value) and out.run_id in str(caught.value) and w.orphans[0] in str(caught.value)
     assert not _exists(s3, _seg(w, w.orphans[0]))  # nothing was put back
+
+
+def test_a_bad_archive_copy_does_not_keep_the_rest_of_the_names_from_being_restored(s3, tmp_path, gc_on):
+    """ note 2(b): the restore raised on the FIRST name it could not put back, so one bad copy in front of
+    another in sort order blocked the rest forever — and the scheduled pass could never get past it either. Now the
+    good name goes back, and the bad one is reported by name with its reason."""
+    w = _world(tmp_path, s3, changes=((2, 100), (3, 200)))
+    assert len(w.orphans) == 2, w.orphans  # the control: two names to restore, not one
+    out = _apply(w)
+    assert sorted(out.deleted) == w.orphans
+    bad = w.orphans[0]  # sorts first, so the old code raised here and never reached w.orphans[1]
+    copy = _archive_key(out, bad)
+    s3.put_object(Bucket=BUCKET, Key=copy, Body=b"tampered\n")  # the control: its archive copy is now wrong
+    _commit_head_of(w, w.raw0)  # a late head names both deleted objects
+    with pytest.raises(comp.PartialRestoreError) as caught:
+        w.be.composite_gc_restore(w.p, out.run_id)
+    good = w.orphans[1]
+    assert caught.value.restored == [good] and list(caught.value.failures) == [bad]
+    assert _exists(s3, _seg(w, good)) and not _exists(s3, _seg(w, bad))  # the good one is back, the bad one is not
+    assert bad in str(caught.value) and out.run_id in str(caught.value)  # the refusal names what it could not do
+
+
+def test_a_restore_that_puts_nothing_back_still_raises_a_plain_refusal(s3, tmp_path, gc_on):
+    """The other half of note 2(b): when NOTHING can be restored there is no partial to report, and a caller must
+    still read a refusal."""
+    w = _world(tmp_path, s3, changes=((2, 100), (3, 200)))
+    out = _apply(w)
+    for name in w.orphans:
+        s3.put_object(Bucket=BUCKET, Key=_archive_key(out, name), Body=b"tampered\n")
+    _commit_head_of(w, w.raw0)
+    with pytest.raises(comp.CompositeError) as caught:
+        w.be.composite_gc_restore(w.p, out.run_id)
+    assert not isinstance(caught.value, comp.PartialRestoreError)
+    assert all(name not in (_seg(w, n) for n in w.orphans) for name in [])  # and nothing was put back
+    assert not any(_exists(s3, _seg(w, n)) for n in w.orphans)
 
 
 def test_restore_of_a_run_with_no_receipt_is_an_error_not_an_empty_answer(s3, tmp_path):

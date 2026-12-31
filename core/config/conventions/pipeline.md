@@ -106,8 +106,11 @@ STRICTER than the add-time schema. Populate these BEFORE the move or it is
 rejected with `formation_quality_failed`:
 
 - **`claim` >=20 chars** — required for ANY non-discovered stage; the testable
-  assertion. (Discovered stage is exempt when `claim` is absent — it falls back
-  to `title` — but a present-yet-<20-char `claim` is rejected even at discovered.)
+  assertion. (Discovered stage is exempt when `claim` is absent or blank. There
+  is NO fallback to `title`: both validators read `claim` alone, so a record whose
+  prediction sits only in `title`/`position` is refused at the move until `claim`
+  is filled (g-115-3909). A non-blank `claim` under 20 chars is rejected even at
+  discovered.)
 - **`resolves_by` + a resolution method** — short/long-horizon records must name
   a resolution date (`resolves_by`) AND >=10 chars in one of
   `resolution_criteria` / `resolution_method` / `rationale` (HOW the outcome gets

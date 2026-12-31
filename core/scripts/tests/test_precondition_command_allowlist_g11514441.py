@@ -91,6 +91,21 @@ def test_introduced_only_stored_entry_passes():
     assert err is None, f"stored (introduced-only) entry was refused: {err}"
 
 
+def test_a_time_limit_does_not_make_a_stored_entry_a_new_one():
+    """The daemon sets a stored wait's time limit itself (net_at, ), so an entry
+    given back without it, or an old one that gets one, is still the stored entry."""
+    bad = _pc("gh pr view 1095 --json merged")
+    limited = dict(bad, net_at="2027-01-01T00:00:00")
+    for stored, given in ((limited, bad), (bad, limited)):
+        err = command_succeeds_allowlist_error(_verification(given), "g-TEST-LIMIT",
+                                               stored_preconditions=[stored])
+        assert err is None, f"a time limit made a stored entry new: {err}"
+    err = command_succeeds_allowlist_error(
+        _verification(dict(limited, command="gh pr view 1096 --json merged")), "g-TEST-LIMIT",
+        stored_preconditions=[limited])
+    assert err is not None, "a changed command passed as the stored entry"
+
+
 def test_introduced_only_new_entry_still_refused():
     """Introduced-only must not become an escape hatch: a SECOND bad entry,
     not present in the stored list, is still refused even when the first one

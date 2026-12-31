@@ -24,7 +24,7 @@ skill-reloads.jsonl is not read: the gate writes it only for the loop skills,
 which are dropped below.
 
 THE SET. Names lose a leading "/" and any params. Dropped: the loop's own
-skills (aspirations, aspirations-*, worker-loop, character-loop: the gate's
+skills (aspirations, aspirations-*, worker-loop, character-loop, v2-run: the gate's
 orchestrator list, loaded every iteration) and respond (routes each user turn,
 not goal work). Then the goal's own skill is added, as the phase did. With two
 or more names, `skill-relations.sh co-invoke --goal <id> --skills <sorted,list>`
@@ -54,7 +54,7 @@ PROJECT_ROOT = SCRIPT_DIR.parents[1]
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
-DROPPED = {"aspirations", "worker-loop", "character-loop", "respond"}
+DROPPED = {"aspirations", "worker-loop", "character-loop", "v2-run", "respond"}
 EXECUTE_PHASE = "phase-4-execute"
 
 

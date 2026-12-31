@@ -10,8 +10,8 @@ learns the same thing. The registry now carries the scope as `path_needles` and 
     paths (Windows and mixed separators, case, suffixes, newlines, non-ASCII) and seeded random compositions, and declines to judge
     what it cannot read (not JSON, no file_path, a path that is not a string, one over PATH_LIMIT, a lone surrogate), which leaves
     the child in.
-  * THE REGISTRY. Only the three PreToolUse `tree-write-fence.sh check` entries, the Read, Grep and Glob rewrite (`read-path-resolve-hook.sh`, g-115-8127,
-    g-378-17410) and the three PostToolUse `write-time-lint.sh` entries (g-306-795) declare path needles, and the port reads them. The rewrite's
+  * THE REGISTRY. Only the three PreToolUse `tree-write-fence.sh check` entries, the Read, Grep, Glob and LS rewrite (`read-path-resolve-hook.sh`,
+    g-115-8127, g-378-17410, g-391-424) and the three PostToolUse `write-time-lint.sh` entries (g-306-795) declare path needles, and the port reads them. The rewrite's
     needle and the lint's are each a necessary condition of the hook, proved over its own corpus.
   * THE DISPATCHER. A child whose path needles the path lacks is not started, under both harness semantics; the sequential chain
     judges each child on the path the earlier rewrites left; a hook that declares raw needles too is left out when either says so.
@@ -283,7 +283,8 @@ def test_only_the_known_entries_declare_path_needles():
     assert [d for d in declared if d[2] not in (FENCE_CHECK, LINT, WORLD_WRITE)] == [
         ("PreToolUse", "Read", READ_RESOLVE),
         ("PreToolUse", "Grep", READ_RESOLVE),
-        ("PreToolUse", "Glob", READ_RESOLVE)
+        ("PreToolUse", "Glob", READ_RESOLVE),
+        ("PreToolUse", "LS", READ_RESOLVE)
     ], (
         "a new declaration needs its own proof that the gate does nothing for a path outside its needles; add it here with the proof")
     assert [d for d in declared if d[2] == LINT] == [("PostToolUse", tool, LINT) for tool in FENCE_TOOLS], (
@@ -300,12 +301,12 @@ READ_SPELLINGS = [lambda rel: rel, lambda rel: "./" + rel, lambda rel: READ_ROOT
                   lambda rel: (READ_ROOT + "/" + rel).replace("/", "\\"), lambda rel: "/other/" + rel]
 
 
-@pytest.mark.parametrize("tool", ["Read", "Grep", "Glob"])
+@pytest.mark.parametrize("tool", ["Read", "Grep", "Glob", "LS"])
 def test_the_read_rewrite_does_nothing_for_a_path_its_needles_lack(tool):
-    """The path needles of read-path-resolve-hook.py (Read: `(^|/)(world|meta)/`; Grep and Glob: `(^|/)world(/|$)` and `(^|/)meta(/|$)`) are a
+    """The path needles of read-path-resolve-hook.py (Read: `(^|/)(world|meta)/`; Grep, Glob and LS: `(^|/)world(/|$)` and `(^|/)meta(/|$)`) are a
     NECESSARY condition of the hook, not its decision (g-115-8127): wherever the hook would act on a path, the needles admit it, so the
     dispatcher never leaves out a call the hook would have rewritten. The hook's own `virtual_parts` answers "would it act", over the fence
-    corpus plus the spellings a Read arrives in. Grep and Glob take a DIRECTORY, so for them the bare root is a path the hook acts on and their
+    corpus plus the spellings a Read arrives in. Grep, Glob and LS take a DIRECTORY, so for them the bare root is a path the hook acts on and their
     needles end in `(/|$)` to admit it (g-378-17922); a Read of the bare root is not rewritten."""
     spec = next(r for r in hr.select_children(REGISTRY, "PreToolUse", tool) if r["command"] == READ_RESOLVE)
     loaded = importlib.util.spec_from_file_location("read_path_resolve_hook", SCRIPTS / "read-path-resolve-hook.py")
@@ -451,6 +452,17 @@ def test_the_sequential_chain_judges_a_child_on_the_path_the_rewrite_before_it_l
     assert rig.names() == ["setpath"]  # the original is a node and the rewrite is not
     _dispatch(rig, ["setpath", "see"], "parallel", "/srv/w/knowledge/tree/n.md", path_needles={"see": NEEDLES})
     assert sorted(rig.names()) == ["see", "setpath"]
+
+
+@pytest.mark.parametrize("semantics", ["parallel", "sequential"])
+@pytest.mark.parametrize("tool", ["Grep", "Glob", "LS"])
+def test_the_directory_of_a_tool_that_takes_one_is_judged_under_both_semantics(rig, semantics, tool):
+    """These tools carry a directory in `path` and no `file_path`, so can_fire has to be told which tool called. The one-after-another chain did
+    not tell it, could then not judge the call, and started the child for every directory (g-391-424)."""
+    for path, started in (("core/scripts", []), ("worldly", []), ("world", ["ok"]), ("/srv/acme-mind/meta/a", ["ok"])):
+        raw = json.dumps(payload_for(tool, {"path": path}, cwd=str(rig.root))).encode()
+        _dispatch(rig, ["ok"], semantics, "", tool=tool, path_needles={"ok": ["(^|/)world(/|$)", "(^|/)meta(/|$)"]}, raw=raw)
+        assert rig.names() == started, path
 
 
 @pytest.mark.parametrize("semantics", ["parallel", "sequential"])

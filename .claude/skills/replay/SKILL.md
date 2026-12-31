@@ -61,7 +61,7 @@ Default (no args): equivalent to `--sharp-wave --reverse`
 # block FAILED or absent: by hand, pipeline-read.sh --replay-candidates > F,
 # then replay-batch.sh --pool F with the same flags.
 Bash: replay-open.sh --pool-out <scratch>/replay-pool.json [--category <cat>] [--n <max_replay_items>]
-Bash: wm-read.sh encoding_queue --json  (if --selective mode: replay those instead)
+--selective only: Bash: wm-read.sh encoding_queue --json, and replay those instead
 
 The output's `picks` are the batch, each with the rule that chose it:
   rule2_high_impact (surprise >= 7) > rule1_violation_s6, _s5 (surprise 5-6)

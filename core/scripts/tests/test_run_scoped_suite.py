@@ -11,7 +11,6 @@ The module name is hyphenated, so it loads by file location rather than import.
 from __future__ import annotations
 
 import importlib.util
-import os
 import re
 import subprocess
 import sys
@@ -150,17 +149,22 @@ def test_select_reports_unmapped_when_nothing_references_the_file(mod):
     assert unmapped == ["core/scripts/never-referenced.py"]
 
 
-def test_discover_changed_filters_to_source_and_test_files(mod, monkeypatch):
+def test_discover_changed_leaves_out_only_files_no_test_is_about(mod, monkeypatch):
+    """main() names what it drops from this list, so the config file and CLAUDE.md stay in it ()."""
     monkeypatch.setattr(mod, "_git", lambda args: (
+        " M CLAUDE.md\n"
+        " M agents/a/journal.jsonl\n"              # an agent's own file, left out
+        " M core/config/aspirations.yaml\n"
         " M core/scripts/foo.py\n"
-        "?? core/scripts/tests/test_foo.py\n"      # an edited test runs itself
-        " M core/scripts/tests/_kit.py\n"          # a helper beside the tests, excluded
-        " M core/config/aspirations.yaml\n"        # not a source suffix
-        " M docs/readme.md\n"                      # not a source prefix
+        " M core/scripts/tests/_kit.py\n"
+        "?? core/scripts/tests/test_foo.py\n"
+        " M docs/readme.md\n"                      # under no reported root, left out
+        " M docs/kit/test_kit.py\n"                # a test, wherever it stands
         " M mind_api/src/bar.py\n"
     ))
-    got = mod.discover_changed(None)
-    assert got == ["core/scripts/foo.py", "core/scripts/tests/test_foo.py", "mind_api/src/bar.py"]
+    assert mod.discover_changed(None) == [
+        "CLAUDE.md", "core/config/aspirations.yaml", "core/scripts/foo.py", "core/scripts/tests/_kit.py",
+        "core/scripts/tests/test_foo.py", "docs/kit/test_kit.py", "mind_api/src/bar.py"]
 
 
 def test_discover_changed_keeps_a_git_hook(mod, monkeypatch):
@@ -168,7 +172,7 @@ def test_discover_changed_keeps_a_git_hook(mod, monkeypatch):
         " M core/githooks/pre-push\n"
         " M core/githooks.md\n"                     # beside the directory, not in it
     ))
-    assert mod.discover_changed(None) == ["core/githooks/pre-push"]
+    assert [f for f in mod.discover_changed(None) if mod._is_source(f)] == ["core/githooks/pre-push"]
 
 
 def test_discover_changed_handles_renames(mod, monkeypatch):
@@ -272,26 +276,21 @@ def test_json_output_carries_the_population_control():
 # hand-runs (sq-019, ). An untested PASS is the worst gap this file
 # could carry, because PASS is what licenses skipping the full suite.
 #
-# It needs a RECURSION GUARD rather than a careful choice of target. The map is
-# TEXTUAL, so any real source path named in this file makes the tier select THIS
-# file — measured: `--changed core/scripts/dependency-timeout-check.py` selects
-# 6 files and test_run_scoped_suite.py is one of them — and a nested run would
-# re-enter this same test forever. run_pytest hands the child `dict(os.environ)`
-# (run-scoped-suite.py:219), so a sentinel set here reaches the nested pytest.
-_SELFTEST_ENV = "MIND_SCOPED_SUITE_SELFTEST"
+# It runs in a repository of its own (_repo_with_runner), never in this one: here a
+# source change also brings every tree scanner, so the case took 589 s on a busy
+# machine, the 600 s watchdog of pytest.ini then ended the whole file with it, and
+# the run could pick THIS file and re-enter itself (, 2026-12-26).
 
 
-@pytest.mark.skipif(
-    os.environ.get(_SELFTEST_ENV) == "1",
-    reason="nested run inside the tier's own PASS-path test",
-)
-def test_pass_path_runs_pytest_for_real_and_returns_zero():
-    env = dict(os.environ)
-    env[_SELFTEST_ENV] = "1"
+def test_pass_path_runs_pytest_for_real_and_returns_zero(tmp_path):
+    root = _repo_with_runner(tmp_path, {
+        "core/scripts/zz_mod.py": "VALUE = 1\n",
+        "core/scripts/tests/test_zz_mod.py": "def test_zz_mod():\n    assert True\n",
+    })
     r = subprocess.run(
-        [sys.executable, str(MODULE_PATH),
-         "--changed", "core/scripts/dependency-timeout-check.py"],
-        cwd=PROJECT_ROOT, env=env, capture_output=True, text=True, timeout=600,
+        [sys.executable, str(root / "core/scripts/run-scoped-suite.py"),
+         "--changed", "core/scripts/zz_mod.py"],
+        cwd=root, capture_output=True, text=True, timeout=300,
     )
     assert r.returncode == 0, r.stdout + r.stderr
     assert "VERDICT: PASS" in r.stdout
@@ -995,6 +994,40 @@ def test_a_test_that_uses_an_edited_test_s_helper_runs_too(tmp_path):
     rc, out = _cli_in(root, "--since", "HEAD~1")
     assert (rc, out["verdict"]) == (1, "FAIL"), out
     assert out["selected"] == ["core/scripts/tests/test_kit.py", "core/scripts/tests/test_user.py"]
+
+
+@pytest.mark.parametrize("how", ["--since", "uncommitted"])
+def test_a_found_change_names_the_files_nothing_checked(tmp_path, how):
+    """: only --changed named them, so a PASS over a change that held a config file was silent about it."""
+    root = _repo_with_runner(tmp_path, {
+        "CLAUDE.md": "old\n", "agents/a/journal.jsonl": "{}\n", "core/config/zz.yaml": "a: 1\n",
+        "core/scripts/zz_mod.py": "X = 1\n",
+        "core/scripts/tests/test_zz_mod.py": "def test_mod():\n    assert True\n"})
+    for rel in ("CLAUDE.md", "agents/a/journal.jsonl", "core/config/zz.yaml", "core/scripts/zz_mod.py"):
+        (root / rel).write_text("# new\n", encoding="utf-8")
+    if how == "--since":
+        _commit_all(root)
+    rc, out = _cli_in(root, *(["--since", "HEAD~1"] if how == "--since" else []))
+    assert (rc, out["verdict"], out["changed_files"]) == (0, "PASS", ["core/scripts/zz_mod.py"]), out
+    assert out["dropped_inputs"] == ["CLAUDE.md", "core/config/zz.yaml"]
+
+
+def test_new_files_in_a_new_folder_are_found(tmp_path):
+    root = _repo_with_runner(tmp_path, {})
+    _tree(root, {"core/scripts/zz_dir/notes.md": "n\n", "core/scripts/zz_dir/zz_new.py": "X = 1\n",
+                 "core/scripts/tests/test_zz_new.py": "def test_new():\n    assert True\n"})
+    rc, out = _cli_in(root)
+    assert (rc, out["verdict"]) == (0, "PASS"), out
+    assert out["changed_files"] == ["core/scripts/tests/test_zz_new.py", "core/scripts/zz_dir/zz_new.py"]
+    assert out["dropped_inputs"] == ["core/scripts/zz_dir/notes.md"]
+
+
+def test_a_change_of_prose_alone_names_the_file_nothing_checked(tmp_path):
+    root = _repo_with_runner(tmp_path, {"core/config/zz.md": "old\n"})
+    (root / "core/config/zz.md").write_text("new\n", encoding="utf-8")
+    rc, out = _cli_in(root)
+    assert (rc, out["verdict"]) == (2, "INCONCLUSIVE"), out
+    assert "the 1 changed path(s) was DROPPED" in out["reason"] and "core/config/zz.md" in out["reason"]
 
 
 def test_a_deleted_test_file_is_named_as_dropped(tmp_path):

@@ -65,9 +65,11 @@ fi
 # without a loop step, so it re-enters exactly like the two above; zakcode
 # reports its use_skill tool to this hook as Skill. Contract:
 # core/config/conventions/character-loop.md.
+#
+# `v2-run` is the loop of a Mind that runs v2: the stop hook and the compaction banner name it in the same way.
 orchestrator_exempt=0
 case "$skill_name" in
-    aspirations|aspirations-*|worker-loop|character-loop) orchestrator_exempt=1 ;;
+    aspirations|aspirations-*|worker-loop|character-loop|v2-run) orchestrator_exempt=1 ;;
 esac
 
 # Resolve the bound agent from session_id for per-agent telemetry ().

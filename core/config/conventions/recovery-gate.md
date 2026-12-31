@@ -90,7 +90,7 @@ that difference decides which questions each can answer:
 
 | artifact | sync_tier | scope | use it for |
 |---|---|---|---|
-| `recovery-notice` | `machine_local` | THIS box only, one-shot (`/prime` cats then deletes it) | "did recovery fire on the box I am sitting on, just now?" |
+| `recovery-notice` | `machine_local` | THIS box only, one-shot (`/prime` cats then deletes it; where a start skipped `/prime`, the loop's entry battery hands out the same command, row `recovery_notice`) | "did recovery fire on the box I am sitting on, just now?" |
 | `recovery-log.jsonl` | `continuity` | fleet-wide, append-only, durable | "how often has Path D fired, on which agents, and were those firings correct?" |
 
 **Never triage a cross-box or historical question with `recovery-notice`.**
